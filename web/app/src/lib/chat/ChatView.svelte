@@ -7,6 +7,7 @@
   import { onMount, onDestroy, tick } from 'svelte'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages } from './chatMarkdown.js'
+  import { formatMessageTime } from './chatTime.js'
 
   export let sessionName
   export let windowIndex
@@ -30,6 +31,11 @@
   let inputEl
   let stickToBottom = true
   let copiedKey = ''
+  let copyErrorKey = ''
+  let copyNotice = ''
+  let copyTimer
+  let copyAttempt = 0
+  let disposed = false
 
   const STATUS = {
     live: { label: 'Live', dot: 'bg-emerald-400' },
@@ -124,11 +130,21 @@
   }
 
   async function copyCode(key, text) {
+    const attempt = ++copyAttempt
+    clearTimeout(copyTimer)
+    copiedKey = ''
+    copyErrorKey = ''
+    copyNotice = ''
     try {
       await navigator.clipboard.writeText(text)
+      if (disposed || attempt !== copyAttempt) return
       copiedKey = key
-      setTimeout(() => { if (copiedKey === key) copiedKey = '' }, 1200)
-    } catch { /* clipboard unavailable — ignore */ }
+      copyNotice = 'Copied to clipboard'
+      copyTimer = setTimeout(() => { copiedKey = ''; copyNotice = '' }, 1500)
+    } catch {
+      if (disposed || attempt !== copyAttempt) return
+      copyErrorKey = key
+    }
   }
 
   function toolSummary(group) {
@@ -156,6 +172,8 @@
   })
 
   onDestroy(() => {
+    disposed = true
+    clearTimeout(copyTimer)
     chat.destroy()
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibility)
     if (typeof window !== 'undefined') {
@@ -178,11 +196,12 @@
       <div class="relative group my-4 rounded-xl border border-white/[0.06] bg-[#0d1220] overflow-hidden">
         <div class="flex items-center justify-between px-3 py-1 border-b border-white/[0.06] text-[12px] text-gray-500">
           <span>{block.lang || 'text'}</span>
-          <button type="button" class="min-h-[32px] px-2 rounded-md text-gray-400 hover:text-gray-100" on:click={() => copyCode(`${key}:${bi}`, block.text)}>
+          <button type="button" class="min-h-[44px] min-w-[44px] px-2 rounded-md text-gray-400 hover:text-gray-100 focus-visible:outline-2 focus-visible:outline-cyan-400" on:click={() => copyCode(`${key}:${bi}`, block.text)}>
             {copiedKey === `${key}:${bi}` ? 'Copied' : 'Copy'}
           </button>
         </div>
         <pre class="font-mono overflow-x-auto p-3 text-[13px] leading-[1.55] text-gray-200"><code>{block.text}</code></pre>
+        {#if copyErrorKey === `${key}:${bi}`}<p class="px-3 pb-3 text-[13px] text-amber-200" role="alert">Couldn’t copy. Select the code text to copy manually.</p>{/if}
       </div>
     {:else if block.type === 'heading'}
       <p class="mt-6 mb-2 font-semibold text-gray-50 {block.level <= 2 ? 'text-[18px]' : 'text-[16px]'}">{@render inline(block.inline)}</p>
@@ -206,7 +225,29 @@
   {/each}
 {/snippet}
 
+{#snippet messageFooter(message, key, isUser)}
+  {@const stamp = formatMessageTime(message.timestamp)}
+  <div class="flex items-center gap-2 min-h-[44px] text-[12px] text-gray-400 {isUser ? 'justify-end' : ''}">
+    {#if message.streaming}
+      <span aria-label={s.connected ? 'Streaming response' : 'Response paused'} role="status" aria-live="polite" class="flex items-center gap-2">
+        {#if s.connected}<span class="inline-block w-1.5 h-3 rounded-sm bg-gray-400" aria-hidden="true"></span>{/if}
+        {s.connected ? 'Streaming response…' : 'Response paused'}
+      </span>
+    {:else}
+      {#if stamp}<time datetime={stamp.iso} title={stamp.title} aria-label={stamp.title}>{stamp.label}</time>{/if}
+      <button type="button" aria-label={message.truncated ? 'Copy visible text' : isUser ? 'Copy message' : 'Copy response'}
+        on:click={() => copyCode(`message:${key}`, message.text)}
+        class="inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-2 rounded-lg text-gray-400 hover:text-gray-100 hover:bg-white/[0.04] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400">
+        {#if copiedKey === `message:${key}`}<span aria-hidden="true">✓</span> Copied{:else}<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>Copy{/if}
+      </button>
+    {/if}
+  </div>
+  {#if message.truncated}<p class="text-[12px] text-gray-400 mb-2">Long message shortened. Full text is available in Terminal.</p>{/if}
+  {#if copyErrorKey === `message:${key}`}<p class="text-[13px] text-amber-200 mb-2" role="alert">Couldn’t copy. Select the message text to copy manually.</p>{/if}
+{/snippet}
+
 <section class="flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="Pi chat for {sessionName}">
+  <span class="sr-only" role="status" aria-live="polite">{copyNotice}</span>
   <!-- Header: connection state, model, escape hatch to the terminal. -->
   <header class="flex items-center gap-2.5 px-4 py-2.5 border-b border-white/[0.06] bg-[#0a0e1a] shrink-0">
     <span class="w-1.5 h-1.5 rounded-full shrink-0 {status.dot}" aria-hidden="true"></span>
@@ -247,7 +288,7 @@
     >
       <div class="max-w-[44rem] mx-auto space-y-6 {items.length === 0 && !s.echo ? 'h-full' : ''}">
         {#if snap?.truncated}
-          <p class="text-center text-[13px] text-gray-500">Earlier messages are hidden — open the terminal for the full history.</p>
+          <p class="text-center text-[13px] text-gray-400">Some history or long output is shortened. Open Terminal for the full conversation.</p>
         {/if}
 
         {#if items.length === 0 && !s.echo}
@@ -288,14 +329,15 @@
               </div>
             </details>
           {:else if item.message.role === 'user'}
-            <div class="flex justify-end">
-              <div class="max-w-[85%] rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] whitespace-pre-wrap break-words">{item.message.text}</div>
-            </div>
-          {:else}
-            <div class="max-w-full break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}">
-              {@render markdown(item.message.text, item.id)}
-              {#if item.message.streaming}<span class="inline-block w-2 h-[1.1em] rounded-sm align-[-0.15em] bg-gray-300/70 animate-pulse" aria-label="Pi is typing"></span>{/if}
-            </div>
+            <article class="flex flex-col items-end" aria-label="Your message">
+              <div class="max-w-[85%] rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] whitespace-pre-wrap break-words" data-message-text>{item.message.text}</div>
+              {@render messageFooter(item.message, item.id, true)}
+            </article>
+          {:else if item.message.text}
+            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="Pi response" aria-busy={!!item.message.streaming && s.connected}>
+              <div data-message-text>{@render markdown(item.message.text, item.id)}</div>
+              {@render messageFooter(item.message, item.id, false)}
+            </article>
           {/if}
         {/each}
 

@@ -36,6 +36,7 @@ afterEach(() => {
   for (const m of mounted) unmount(m.component)
   mounted = []
   document.body.innerHTML = ''
+  delete navigator.clipboard
 })
 
 function render(props = {}, handler = () => json({ request_id: 'req-1', state: 'accepted' })) {
@@ -72,6 +73,50 @@ function type(el, value) {
 }
 
 describe('ChatView', () => {
+  it('copies raw completed messages, shows real timestamps, and reports clipboard failure', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const { target, ES } = render()
+    ES.instances[0].emit('snapshot', snapshot({ revision: 2, messages: [
+      { id: 'u1', role: 'user', text: 'Please explain', timestamp: '2026-11-26T20:30:00.000Z' },
+      { id: 'a1', role: 'assistant', text: '**Hello**\n\n`world`', timestamp: '2026-11-26T20:30:01.000Z' },
+      { id: 'a2', role: 'assistant', text: 'Old history without a timestamp' },
+    ] }))
+    flushSync()
+    const responses = target.querySelectorAll('article[aria-label="Pi response"]')
+    expect(responses).toHaveLength(2)
+    expect(responses[0].querySelector('time')?.dateTime).toBe('2026-11-26T20:30:01.000Z')
+    expect(responses[1].querySelector('time')).toBeNull()
+    byLabel(responses[0], 'Copy response').click()
+    await flush()
+    expect(writeText).toHaveBeenLastCalledWith('**Hello**\n\n`world`')
+    expect(byLabel(responses[0], 'Copy response').textContent).toContain('Copied')
+    byLabel(target, 'Copy message').click()
+    await flush()
+    expect(writeText).toHaveBeenLastCalledWith('Please explain')
+    writeText.mockRejectedValueOnce(new Error('permission denied'))
+    byLabel(responses[1], 'Copy response').click()
+    await flush()
+    expect(responses[1].textContent).toMatch(/select.*text.*copy/i)
+  })
+
+  it('streams incremental text without offering partial-copy and labels shortened output honestly', () => {
+    const { target, ES } = render()
+    const stream = ES.instances[0]
+    stream.emit('snapshot', snapshot({ revision: 2, state: 'running', activity: 'writing', run_id: 'run-1', messages: [{ id: 'a1', role: 'assistant', text: 'Hello', streaming: true }] }))
+    flushSync()
+    expect(byLabel(target, 'Copy response')).toBeNull()
+    expect(target.textContent).toContain('Streaming response')
+    stream.emit('snapshot', snapshot({ revision: 3, state: 'running', activity: 'writing', run_id: 'run-1', messages: [{ id: 'a1', role: 'assistant', text: 'Hello world', streaming: true }] }))
+    flushSync()
+    expect(target.querySelectorAll('article[aria-label="Pi response"]')).toHaveLength(1)
+    expect(target.textContent).toContain('Hello world')
+    stream.emit('snapshot', snapshot({ revision: 4, messages: [{ id: 'a1', role: 'assistant', text: 'Hello world', truncated: true }] }))
+    flushSync()
+    expect(target.textContent).not.toContain('Streaming response')
+    expect(byLabel(target, 'Copy visible text')).toBeTruthy()
+    expect(target.textContent).toMatch(/full.*terminal/i)
+  })
   it('shows live activity near the composer and removes stale activity on disconnect, waiting and idle', () => {
     const { target, ES } = render()
     const stream = ES.instances[0]

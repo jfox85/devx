@@ -56,6 +56,8 @@ type piChatMessage struct {
 	Name      string `json:"name,omitempty"`
 	Error     bool   `json:"error,omitempty"`
 	Streaming bool   `json:"streaming,omitempty"`
+	Timestamp string `json:"timestamp,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 type piChatWaiting struct {
 	Kind  string `json:"kind"`

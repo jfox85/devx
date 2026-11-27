@@ -160,3 +160,92 @@ test('a stale process/session cannot reuse an earlier command id',t=>{
  assert.equal(f.chat.command({...send(),session_id:'new-session'}).state,'rejected');
  assert.equal(f.calls.length,1);
 });
+
+test('long assistant answers continue streaming beyond 8KiB without clipping the visible answer',t=>{
+ const f=fixture(t), at=Date.UTC(2026,10,26,12,0,0);
+ f.chat.event('message_start',{message:{role:'assistant',timestamp:at,content:[]}},f.ctx);
+ const first='a'.repeat(12000), second=first+'\ncontinuing after the old limit';
+ f.chat.event('message_update',{message:{role:'assistant',timestamp:at,content:[{type:'text',text:first}]},assistantMessageEvent:{type:'text_delta'}},f.ctx);
+ assert.equal(f.chat.snapshot().messages.at(-1).text,first);
+ f.chat.event('message_update',{message:{role:'assistant',timestamp:at,content:[{type:'thinking',thinking:'PRIVATE REASONING'},{type:'text',text:second}]},assistantMessageEvent:{type:'text_delta'}},f.ctx);
+ const current=f.chat.snapshot().messages.at(-1);
+ assert.equal(current.text,second);assert.equal(current.streaming,true);assert.equal(current.truncated,undefined);
+ assert.ok(!JSON.stringify(f.chat.snapshot()).includes('PRIVATE REASONING'));
+});
+test('actual message timestamp stays stable over live updates, settlement, and reconstructed history',t=>{
+ const f=fixture(t), at=Date.UTC(2026,10,26,12,0,0), expected=new Date(at).toISOString();
+ f.chat.event('message_start',{message:{role:'assistant',timestamp:at,content:[]}},f.ctx);
+ assert.equal(f.chat.snapshot().messages.at(-1).timestamp,expected);
+ f.chat.event('message_update',{message:{role:'assistant',timestamp:at+60000,content:[{type:'text',text:'partial'}]}},f.ctx);
+ assert.equal(f.chat.snapshot().messages.at(-1).timestamp,expected);
+ f.chat.event('message_end',{message:{role:'assistant',content:[{type:'text',text:'final'}]}},f.ctx);
+ assert.equal(f.chat.snapshot().messages.at(-1).timestamp,expected);
+ f.setEntries([{type:'message',id:'settled',timestamp:'2026-11-26T12:00:45.000Z',message:{role:'assistant',timestamp:at,content:[{type:'text',text:'final'}]}}]);
+ f.chat.event('agent_settled',{},f.ctx);
+ assert.equal(f.chat.snapshot().messages[0].timestamp,expected);
+ // Recreate the projection as a process reconnect would, from Pi-owned history.
+ const resumed=new ChatSession(f.chat.pi,f.ctx,{instance:'resumed',receiptPath:join(f.dir,'resumed.json')});
+ assert.equal(resumed.snapshot().messages[0].timestamp,expected);
+});
+test('impossible persisted clock times are omitted rather than normalized into another day',t=>{
+ const f=fixture(t);
+ f.setEntries(['2026-11-26T24:00:00Z','2026-11-26T12:60:00Z','2026-11-26T12:00:60Z'].map((timestamp,id)=>({type:'message',id:String(id),timestamp,message:{role:'assistant',content:'history'}})));
+ f.chat.syncHistory();
+ for(const m of f.chat.snapshot().messages) assert.equal(m.timestamp,undefined);
+});
+test('persisted timestamps fall back to valid entry timestamps, never invented current time',t=>{
+ const f=fixture(t);
+ f.setEntries([
+  {type:'message',id:'fallback',timestamp:'2026-11-26T12:34:56.123Z',message:{role:'user',content:'old user'}},
+  {type:'message',id:'no-time',message:{role:'assistant',content:'no timestamp'}},
+  {type:'message',id:'invalid',timestamp:'not a time',message:{role:'assistant',timestamp:Infinity,content:'invalid'}},
+  {type:'message',id:'invalid-number',message:{role:'assistant',timestamp:NaN,content:'invalid number'}},
+  {type:'message',id:'wrong-type',message:{role:'assistant',timestamp:'2026-11-26T00:00:00.000Z',content:'message timestamps are numbers'}},
+  {type:'custom_message',id:'custom',timestamp:'2026-11-26T12:35:00.000Z',display:true,content:'visible custom'},
+  {type:'compaction',id:'compact',timestamp:'2026-11-26T12:36:00.000Z',summary:'summary'}
+ ]);
+ f.chat.event('session_tree',{},f.ctx);
+ const messages=f.chat.snapshot().messages;
+ assert.equal(messages[0].timestamp,'2026-11-26T12:34:56.123Z');
+ for(const m of messages.slice(1,5)) assert.equal(m.timestamp,undefined);
+ assert.equal(messages[5].timestamp,'2026-11-26T12:35:00.000Z');
+ assert.equal(messages[6].timestamp,'2026-11-26T12:36:00.000Z');
+ for(const invalid of [null,undefined,NaN,Infinity,-Infinity,1e30,'bad',{},true]) {
+  f.chat.event('message_start',{message:{role:'assistant',timestamp:invalid,content:'live no time'}},f.ctx);
+  assert.equal(f.chat.snapshot().messages.at(-1).timestamp,undefined);
+ }
+});
+test('assistant/user limits are64KiB, tool limits8KiB, with individual UTF8-safe truncation flags',t=>{
+ const f=fixture(t), long='🙂'.repeat(20000);
+ f.setEntries([
+  {type:'message',id:'user',message:{role:'user',content:long}},
+  {type:'message',id:'assistant',message:{role:'assistant',content:[{type:'text',text:long},{type:'thinking',thinking:'secret internal plan'}]}},
+  {type:'message',id:'tool',message:{role:'toolResult',toolCallId:'large',toolName:'bash',content:[{type:'text',text:long}]}}
+ ]);
+ f.chat.event('session_tree',{},f.ctx);
+ const snapshot=f.chat.snapshot();assert.equal(snapshot.truncated,true);
+ for(const m of snapshot.messages){
+  assert.equal(m.truncated,true);assert.ok(!m.text.includes('\ufffd'));
+  const limit=m.role==='tool'?8192:65536;
+  assert.ok(Buffer.byteLength(m.text)<=limit);assert.ok(Buffer.byteLength(m.text)>=limit-3);
+ }
+ assert.ok(!JSON.stringify(snapshot).includes('secret internal plan'));
+});
+
+test('many64KiB answers retain a maximal newest suffix within the encoded snapshot budget',t=>{
+ const f=fixture(t), text='\u0001'.repeat(64*1024), budget=3*1024*1024;
+ f.setEntries(Array.from({length:200},(_,i)=>({type:'message',id:String(i),message:{role:'assistant',content:[{type:'text',text}]}})));
+ f.chat.event('session_tree',{},f.ctx);
+ const started=performance.now(), snapshot=f.chat.snapshot(), elapsed=performance.now()-started;
+ assert.ok(Buffer.byteLength(JSON.stringify(snapshot))<=budget);
+ assert.equal(snapshot.truncated,true);
+ assert.ok(snapshot.messages.length>0&&snapshot.messages.length<200);
+ assert.equal(snapshot.messages.at(-1).id,'199');
+ assert.deepEqual(snapshot.messages.map(m=>Number(m.id)),Array.from({length:snapshot.messages.length},(_,i)=>200-snapshot.messages.length+i));
+ for(const message of snapshot.messages){assert.equal(message.text,text);assert.equal(message.truncated,undefined)}
+ const previous={id:String(199-snapshot.messages.length),role:'assistant',text};
+ assert.ok(Buffer.byteLength(JSON.stringify({...snapshot,messages:[previous,...snapshot.messages]}))>budget,'do not drop an older answer that still fits');
+ // This is an intentionally escape-heavy real transcript. The limit keeps a
+ // single browser refresh from serializing gigabytes while shedding history.
+ assert.ok(elapsed<2000,`snapshot took ${elapsed.toFixed(0)}ms for13MiB of text`);
+});

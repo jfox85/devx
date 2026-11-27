@@ -11,7 +11,7 @@ mkdirSync(outputDir, {recursive:true});
 const browser = await chromium.launch({headless:true});
 let page;
 try {
- const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block',extraHTTPHeaders:{Authorization:'Bearer e2e-private-token'}});
+ const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block',permissions:['clipboard-read','clipboard-write'],extraHTTPHeaders:{Authorization:'Bearer e2e-private-token'}});
  await context.addInitScript(()=>{
   localStorage.setItem('devx_authed','1');
   const NativeEventSource=window.EventSource;
@@ -41,6 +41,15 @@ try {
  await page.getByRole('button',{name:'Send',exact:true}).click();
  await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeEnabled({timeout:10000});
  await expect(page.getByText(/ECHO: SLOW browser-real-stream/)).toBeVisible();
+ const streamingArticle=page.getByRole('article',{name:'Pi response',exact:true}).filter({hasText:'ECHO: SLOW browser-real-stream'});
+ const streamingBody=streamingArticle.locator('[data-message-text]');
+ const firstStreamText=await streamingBody.innerText();
+ await expect.poll(async()=>await streamingBody.innerText().then(text=>text.length),{timeout:10000}).toBeGreaterThan(firstStreamText.length+100);
+ await expect(streamingArticle.getByLabel('Streaming response')).toBeVisible();
+ await expect(streamingArticle.getByRole('button',{name:'Copy response',exact:true})).toHaveCount(0);
+ await expect(streamingArticle.locator('[class*="animate-pulse"], [class*="animate-blink"]')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeEnabled();
+
  await expect.poll(async()=>await page.getByText(/ECHO: SLOW browser-real-stream/).innerText().then(t=>t.length),{timeout:10000}).toBeGreaterThan(600);
  await expect(page.locator('[aria-label="Pi activity"]')).toContainText('Writing…');
  await page.screenshot({timeout:4000,path:join(outputDir,'mobile-real-stream.png')});
@@ -113,6 +122,57 @@ try {
  expect(settledSnapshot.activity).toBeUndefined();
  expect(JSON.stringify(settledSnapshot.messages)).not.toContain('ACTIVITY_PRIVATE_THOUGHT');
  console.log('Real activity e2e passed: Thinking → Working(activity_probe) → Writing; no private reasoning, no tool output in activity, no stale offline/settled activity.');
+ // Completed message copy uses the exact raw Markdown, not rendered text,
+ // and timestamps come from Pi's persisted message records across reload.
+ await composer.fill('MESSAGE_POLISH browser raw Markdown');
+ await page.getByRole('button',{name:'Send',exact:true}).click();
+ let rawMessage;
+ await expect.poll(async()=>{
+  const res=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');
+  const snap=(await res.json()).snapshot;
+  rawMessage=snap?.messages.find(message=>message.role==='assistant'&&message.text.startsWith('## Message polish complete'));
+  return snap?.state==='idle'&&!!rawMessage;
+ },{timeout:15000}).toBe(true);
+ expect(rawMessage.text.length).toBeGreaterThan(8192);
+ expect(rawMessage.truncated).not.toBe(true);
+ expect(rawMessage.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+ const response=page.getByRole('article',{name:'Pi response',exact:true}).filter({hasText:'Message polish complete'});
+ const originalTimestamp=rawMessage.timestamp;
+ await expect(response.locator('time')).toHaveAttribute('datetime',originalTimestamp);
+ await response.getByRole('button',{name:'Copy response',exact:true}).click();
+ expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(rawMessage.text);
+ const userMessage=page.getByRole('article',{name:'Your message',exact:true}).filter({hasText:'MESSAGE_POLISH browser raw Markdown'});
+ await userMessage.getByRole('button',{name:'Copy message',exact:true}).click();
+ expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe('MESSAGE_POLISH browser raw Markdown');
+ // Explicit clipboard denial must produce feedback, never claim success.
+ await page.evaluate(()=>{
+  const original=navigator.clipboard.writeText.bind(navigator.clipboard);
+  window.__restoreTestClipboard=()=>Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:original});
+  Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:async()=>{throw new DOMException('Denied by test','NotAllowedError')}});
+ });
+ await response.getByRole('button',{name:'Copy response',exact:true}).click();
+ await expect(response.getByRole('alert')).toContainText(/copy|clipboard/i);
+ await expect(response.getByRole('button',{name:'Copy response',exact:true})).not.toHaveText('Copied');
+ await page.evaluate(()=>window.__restoreTestClipboard());
+ await page.reload();
+ await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
+ await expect(composer).toBeVisible({timeout:15000});
+ await expect(response.locator('time')).toHaveAttribute('datetime',originalTimestamp);
+ const reloadedResponse=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');
+ const reloadedMessage=(await reloadedResponse.json()).snapshot.messages.find(message=>message.id===rawMessage.id);
+ expect(reloadedMessage.timestamp).toBe(originalTimestamp);
+ expect(reloadedMessage.text).toBe(rawMessage.text);
+ await response.getByRole('button',{name:'Copy response',exact:true}).click();
+ expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(rawMessage.text);
+ for(const width of [320,390,768]){
+  await page.setViewportSize({width,height:844});
+  await response.locator('time').scrollIntoViewIfNeeded();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+  expect((await response.getByRole('button',{name:'Copy response',exact:true}).boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await page.screenshot({timeout:4000,path:join(outputDir,`message-polish-${width}.png`)});
+ }
+ await page.setViewportSize({width:390,height:844});
+ console.log('Message polish e2e passed: multiple live text increments, stable caret/status, no completed-copy during stream, exact raw Markdown clipboard >8KiB, explicit clipboard denial, persisted actual timestamps after reload, no overflow at320/390/768.');
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw new Error('mobile document overflows horizontally');
  await page.screenshot({timeout:4000,path:join(outputDir,'mobile-real-reconnected.png')});
  if(errors.length)throw new Error('browser errors: '+errors.join('; '));

@@ -44,6 +44,11 @@ providers, tools or global extension discovery. Stop Pi normally to disconnect.
   with active tool names. Thinking is shown only when Pi emits a thinking
   event; reasoning text is never displayed. Idle and disconnected sessions
   hide the activity row, while input prompts use the existing Terminal banner.
+- Responses update live from Pi snapshots (up to four times per second), with
+  a streaming marker while connected. Completed user and assistant messages
+  offer Copy, preserving the original Markdown text, and show Pi's actual
+  timestamp in your local timezone. Historical messages without timestamps
+  omit the time. Clipboard failures offer a manual selection hint.
 - Send admits text only while Pi is idle, with no queued input, open UI prompt or
   unsent terminal editor text. This slice does not provide busy-time steering,
   attachments or a model picker. Slash commands and custom widgets use Terminal.
@@ -59,9 +64,11 @@ providers, tools or global extension discovery. Stop Pi normally to disconnect.
 - This initial implementation supports human-owned host sessions. Container and
   MCP-managed agent sessions retain their terminal experience; the launcher
   rejects them instead of changing an automation lease or resuming a second Pi.
-- The displayed transcript is bounded to the newest 200 messages and 8,192
-  characters per message, with an overall serialized limit. Truncation is
-  explicit; the complete underlying Pi session remains available in Terminal.
+- The displayed transcript is bounded to the newest 200 messages, 64 KiB of
+  UTF-8 text per user/assistant message and 8 KiB per tool message, with an
+  overall serialized limit. Shortened output is explicitly labeled; shortened
+  user/assistant messages offer Copy visible text. The full Pi session remains
+  available in Terminal.
 
 ## Transport and identity
 

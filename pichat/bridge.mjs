@@ -6,9 +6,33 @@ import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypt
 import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
-const MAX_TEXT = 8192;
+const MAX_MESSAGE_TEXT = 64 * 1024;
+const MAX_TOOL_TEXT = 8192;
 const MAX_MESSAGES = 200;
 const textOf = content => typeof content === 'string' ? content : (content ?? []).map(p => p.type === 'text' ? p.text : p.type === 'image' ? '[Image]' : '').filter(Boolean).join('\n');
+// Pi messages carry epoch milliseconds; session entries carry ISO timestamps.
+// Never substitute the current clock for missing historical data.
+function timestampOf(messageTimestamp, entryTimestamp) {
+  if (typeof messageTimestamp === 'number' && Number.isFinite(messageTimestamp)) {
+    const date = new Date(messageTimestamp);
+    if (Number.isFinite(date.getTime())) return date.toISOString();
+  }
+  if (typeof entryTimestamp !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(entryTimestamp)) return undefined;
+  const [year, month, day] = entryTimestamp.slice(0,10).split('-').map(Number);
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, month - 1, day);
+  if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) return undefined;
+  const date = new Date(entryTimestamp);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+function boundedText(text, limit) {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= limit) return null;
+  let end = limit;
+  // Do not split a multi-byte code point when enforcing the UTF-8 byte cap.
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.subarray(0,end).toString('utf8');
+}
 function atomic(path, value) {
   const temp = `${path}.${randomUUID()}.tmp`;
   writeFileSync(temp, JSON.stringify(value), {mode:0o600, flag:'wx'});
@@ -25,18 +49,20 @@ export class ChatSession {
   }
   syncHistory() {
     this.history = this.ctx.sessionManager.getBranch().flatMap(entry => {
-      if (entry.type === 'message') return [this.message(entry.message, entry.id)];
-      if (entry.type === 'custom_message' && entry.display) return [this.message({role:'custom',content:entry.content},entry.id)];
-      if (entry.type === 'compaction' || entry.type === 'branch_summary') return [{id:entry.id,role:'assistant',text:`[${entry.type === 'compaction' ? 'Context compacted' : 'Branch summary'}]\n${entry.summary ?? ''}`}];
+      const timestamp=timestampOf(undefined,entry.timestamp);
+      if (entry.type === 'message') return [this.message(entry.message, entry.id, entry.timestamp)];
+      if (entry.type === 'custom_message' && entry.display) return [this.message({role:'custom',content:entry.content},entry.id,entry.timestamp)];
+      if (entry.type === 'compaction' || entry.type === 'branch_summary') return [{id:entry.id,role:'assistant',...(timestamp ? {timestamp} : {}),text:`[${entry.type === 'compaction' ? 'Context compacted' : 'Branch summary'}]\n${entry.summary ?? ''}`}];
       return [];
     }).filter(Boolean);
     this.live=[];
   }
-  message(m, id) {
+  message(m, id, entryTimestamp) {
     if (!m || !['user','assistant','toolResult','custom'].includes(m.role) || (m.role==='custom' && m.display===false)) return null;
     const tool=m.role==='toolResult';
+    const timestamp=timestampOf(m.timestamp,entryTimestamp);
     const text=textOf(m.content) || (m.errorMessage ? m.errorMessage : '');
-    return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
+    return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(timestamp ? {timestamp} : {}),...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
   }
   snapshot() {
     // sendUserMessage is fire-and-forget; an extension may handle input
@@ -49,15 +75,25 @@ export class ChatSession {
     }
     let truncated=this.history.length+this.live.length>MAX_MESSAGES;
     const messages=[...this.history,...this.live].slice(-MAX_MESSAGES).map(m=>{
-      if(m.text.length>MAX_TEXT){truncated=true;return {...m,text:m.text.slice(0,MAX_TEXT)+'\n[Output truncated]'}}
+      const text=boundedText(m.text,m.role==='tool'?MAX_TOOL_TEXT:MAX_MESSAGE_TEXT);
+      if(text!==null){truncated=true;return {...m,text,truncated:true}}
       return {...m};
     });
     const snapshot = {instance:this.instance,session_id:this.sessionId,revision:this.revision,state:this.waiting?'waiting':this.runId||this.pending||!this.ctx.isIdle()?'running':'idle',run_id:this.runId,model:this.ctx.model ? `${this.ctx.model.provider}/${this.ctx.model.id}` : '',messages,...(this.waiting?{waiting:{...this.waiting}}:{}),...(truncated?{truncated:true}:{})};
     // Activity is metadata only. Thinking content never enters the transcript.
     if(snapshot.state==='running') snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
-    while(Buffer.byteLength(JSON.stringify(snapshot)) > 3*1024*1024 && snapshot.messages.length) {
-      snapshot.messages.shift();snapshot.truncated=true;
+    // Budget the wire representation once per retained message. Serializing the
+    // shrinking whole transcript repeatedly makes large-history refreshes
+    // quadratic, even though the browser only needs the newest fitting suffix.
+    const limit=3*1024*1024;
+    let bytes=Buffer.byteLength(JSON.stringify({...snapshot,messages:[],truncated:true}));
+    let first=messages.length;
+    for(let i=messages.length-1;i>=0;i--) {
+      const added=Buffer.byteLength(JSON.stringify(messages[i]))+(first<messages.length?1:0);
+      if(bytes+added>limit) break;
+      bytes+=added;first=i;
     }
+    if(first>0) {snapshot.messages=messages.slice(first);snapshot.truncated=true;}
     return snapshot;
   }
   event(name,e,ctx) {
@@ -93,7 +129,7 @@ export class ChatSession {
     if(name==='message_update'||name==='message_end') {
       const m=this.message(e.message,'');
       const target=[...this.live].reverse().find(x=>x.role===m?.role && (m?.role!=='tool'||x.id===m.id));
-      if(m&&target) Object.assign(target,m,{id:target.id,streaming:name==='message_update'});
+      if(m&&target) Object.assign(target,m,{id:target.id,...(target.timestamp ? {timestamp:target.timestamp} : {}),streaming:name==='message_update'});
     }
     if(name.startsWith('tool_execution_')) {
       this.activity='working';

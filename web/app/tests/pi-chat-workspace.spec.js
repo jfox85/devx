@@ -137,3 +137,81 @@ test('mobile chat uses readable prose while code and long output remain containe
     expect((await send.boundingBox()).height).toBeGreaterThanOrEqual(44)
   }
 })
+
+function stableConversationEvents(page, conversation) {
+  return page.addInitScript(data => {
+    window.EventSource = class {
+      constructor() { this.closed = false }
+      addEventListener(type, callback) {
+        if (type === 'snapshot') setTimeout(() => { if (!this.closed) callback({ data: JSON.stringify(data) }) }, 0)
+      }
+      close() { this.closed = true }
+    }
+  }, conversation)
+}
+
+const rawUserMessage = '# Raw user\n\nKeep **literal markup**, `inline code`, and exact spacing.\n'
+const rawPiResponse = '## A clear response\n\n**Keep Markdown** and [the link](https://example.com).\n\n```js\nconst answer = "' + 'an-unbroken-code-line-'.repeat(40) + '"\n```\n\nFinal paragraph.\n'
+const messagePolishSnapshot = {
+  ...snapshot,
+  state: 'running', run_id: 'message-polish-run', activity: 'writing',
+  messages: [
+    { id: 'legacy-user', role: 'user', text: 'Legacy message without a timestamp' },
+    { id: 'dated-user', role: 'user', text: rawUserMessage, timestamp: '2026-11-26T22:03:04.000Z' },
+    { id: 'dated-response', role: 'assistant', text: rawPiResponse, timestamp: '2026-11-26T22:03:05.000Z' },
+    { id: 'bad-date', role: 'assistant', text: 'Older history with an invalid timestamp', timestamp: 'not-a-date' },
+    { id: 'streaming-response', role: 'assistant', text: 'Partial output while the response is streaming', timestamp: '2026-11-26T22:03:06.000Z', streaming: true },
+  ],
+}
+
+test('message footers copy exact raw text and preserve actual timestamps across reload', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await stableConversationEvents(page, messagePolishSnapshot)
+  await setup(page, { conversation: messagePolishSnapshot })
+  const user = page.getByRole('article', { name: 'Your message', exact: true }).filter({ hasText: 'Raw user' })
+  const response = page.getByRole('article', { name: 'Pi response', exact: true }).filter({ hasText: 'A clear response' })
+  await expect(user).toBeVisible()
+  await user.getByRole('button', { name: 'Copy message', exact: true }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(rawUserMessage)
+  await response.getByRole('button', { name: 'Copy response', exact: true }).click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(rawPiResponse)
+  await expect(user.locator('time')).toHaveAttribute('datetime', '2026-11-26T22:03:04.000Z')
+  await expect(response.locator('time')).toHaveAttribute('datetime', '2026-11-26T22:03:05.000Z')
+  await expect(page.getByRole('article', { name: 'Your message', exact: true }).filter({ hasText: 'Legacy message' }).locator('time')).toHaveCount(0)
+  await expect(page.getByRole('article', { name: 'Pi response', exact: true }).filter({ hasText: 'invalid timestamp' }).locator('time')).toHaveCount(0)
+  const partial = page.getByRole('article', { name: 'Pi response', exact: true }).filter({ hasText: 'Partial output' })
+  await expect(partial.getByRole('button', { name: 'Copy response', exact: true })).toHaveCount(0)
+  await expect(partial.getByLabel('Streaming response')).toBeAttached()
+  await expect(partial.locator('[class*="animate-pulse"], [class*="animate-blink"]')).toHaveCount(0)
+  await page.reload()
+  await page.getByRole('button', { name: /^Chat test/ }).click()
+  await expect(user.locator('time')).toHaveAttribute('datetime', '2026-11-26T22:03:04.000Z')
+  await expect(response.locator('time')).toHaveAttribute('datetime', '2026-11-26T22:03:05.000Z')
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 844 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
+    const copy = response.getByRole('button', { name: 'Copy response', exact: true })
+    expect((await copy.boundingBox()).height).toBeGreaterThanOrEqual(44)
+  }
+})
+
+test('clipboard denial gives actionable feedback and leaves the message readable', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async () => { throw new DOMException('Clipboard permission denied', 'NotAllowedError') } },
+    })
+  })
+  await stableConversationEvents(page, messagePolishSnapshot)
+  await setup(page, { conversation: messagePolishSnapshot })
+  const response = page.getByRole('article', { name: 'Pi response', exact: true }).filter({ hasText: 'A clear response' })
+  const copy = response.getByRole('button', { name: 'Copy response', exact: true })
+  await copy.click()
+  await expect(response.getByRole('alert')).toContainText(/copy|clipboard/i)
+  await expect(copy).not.toHaveText('Copied')
+  await expect(response.getByText('Final paragraph.', { exact: true })).toBeVisible()
+  for (const width of [320, 390, 768]) {
+    await page.setViewportSize({ width, height: 844 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
+  }
+})

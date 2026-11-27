@@ -327,3 +327,27 @@ func TestPiChatStreamsReplacementSnapshotAndOffline(t *testing.T) {
 		t.Fatalf("stale binding did not close: %s", frame)
 	}
 }
+
+func TestPiChatSnapshotPreservesMessageTimestampAndTruncation(t *testing.T) {
+	f := setupPiChat(t)
+	f.snapshot.Store(`{"instance":"launch-a","session_id":"pi-session-a","revision":2,"state":"running","model":"faux","messages":[{"id":"answer","role":"assistant","text":"visible answer","timestamp":"2026-11-26T12:34:56.123Z","truncated":true,"streaming":true}]}`)
+	w := piChatRequest(t, "GET", f.target("/api/pi-chat"), "")
+	if w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var result struct {
+		Snapshot struct {
+			Messages []map[string]any `json:"messages"`
+		} `json:"snapshot"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Snapshot.Messages) != 1 {
+		t.Fatalf("messages: %#v", result)
+	}
+	message := result.Snapshot.Messages[0]
+	if message["timestamp"] != "2026-11-26T12:34:56.123Z" || message["truncated"] != true {
+		t.Fatalf("lost message metadata: %#v", message)
+	}
+}
