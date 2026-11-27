@@ -3,12 +3,13 @@
 import { createServer } from 'node:http';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync, statSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
 const MAX_TOOL_TEXT = 8192;
 const MAX_MESSAGES = 200;
+const MAX_QUEUE_BYTES=8*1024*1024,MAX_QUEUE_TEXT=512*1024;
 const textOf = content => typeof content === 'string' ? content : (content ?? []).map(p => p.type === 'text' ? p.text : p.type === 'image' ? '[Image]' : '').filter(Boolean).join('\n');
 // Pi messages carry epoch milliseconds; session entries carry ISO timestamps.
 // Never substitute the current clock for missing historical data.
@@ -61,7 +62,7 @@ function fitMessages(object,limit=3*1024*1024) {
   if(first>0){object.messages=messages.slice(first);object.truncated=true;}
 }
 function commandFingerprint(c) {
-  const fields=[c.action,c.text??'',c.run_id??'',c.delivery??'',c.prompt_id??'',c.value??null,c.provider??'',c.model_id??'',c.level??'',(c.images??[]).map(i=>[i?.type,i?.mimeType,i?.data]),(c.attachments??[]).map(f=>[f?.name,f?.mimeType,f?.text])];
+  const fields=[c.action,c.text??'',c.run_id??'',c.delivery??'',c.prompt_id??'',c.value??null,c.provider??'',c.model_id??'',c.level??'',c.queue_id??'',c.expected_version??null,c.acknowledge_unknown??false,(c.images??[]).map(i=>[i?.type,i?.mimeType,i?.data]),(c.attachments??[]).map(f=>[f?.name,f?.mimeType,f?.text])];
   return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 }
 function sendContent(c,model) {
@@ -88,14 +89,58 @@ function sendContent(c,model) {
 }
 
 export class ChatSession {
-  constructor(pi, ctx, { instance, receiptPath, supportedThinkingLevels, readOnly=false, managedState=null }) {
+  constructor(pi, ctx, { instance, receiptPath, supportedThinkingLevels, readOnly=false, managedState=null, queueOwner='local' }) {
     this.origin=new AsyncLocalStorage();this.supportedThinkingLevels=supportedThinkingLevels;
     this.readOnly=readOnly;this.managedState=managedState;
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
-    this.receiptPath=receiptPath; this.receipts={}; this.revision=1; this.live=[];
+    this.receiptPath=receiptPath;this.queueOwner=queueOwner;this.queuePath=join(dirname(receiptPath),'owned-'+createHash('sha256').update(queueOwner+'\0'+this.sessionId).digest('hex').slice(0,32)+'.queue.json');this.settledReady=ctx.isIdle();this.followups=[];this.queuePaused=false;this.disposed=false;this.queueTimer=null; this.receipts={}; this.revision=1; this.live=[];
     this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];
     this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
-    this.syncHistory();if(!this.readOnly)this.installQuestions(ctx);
+    this.syncHistory();if(!this.readOnly){this.restoreQueue();this.installQuestions(ctx);}
+  }
+  queueDocument(items=this.followups) {return {protocol:1,instance:this.instance,session_id:this.sessionId,owner:this.queueOwner,paused:this.queuePaused,items};}
+  persistQueue(items=this.followups,claim=false) {
+    if(this.queueStorageBlocked)throw Error('The saved queue needs recovery before it can be changed. Check Terminal.');
+    if(!claim){try{const doc=JSON.parse(readFileSync(this.queuePath,'utf8'));if(doc.instance!==this.instance)throw Error('Queue belongs to a newer Pi connection');}catch(error){if(error.code!=='ENOENT')throw error;}}
+    if(items.length>50||items.reduce((n,item)=>n+Buffer.byteLength(item.text),0)>MAX_QUEUE_TEXT||Buffer.byteLength(JSON.stringify(this.queueDocument(items)))>MAX_QUEUE_BYTES)throw new Error('The follow-up queue is full (50 messages, 512 KiB of text, or 8 MiB with attachments)');
+    atomic(this.queuePath,this.queueDocument(items));this.queueStatus(items);
+  }
+  restoreQueue() {
+    let doc;
+    try{if(statSync(this.queuePath).size>MAX_QUEUE_BYTES)throw Error('Queue file is too large');doc=JSON.parse(readFileSync(this.queuePath,'utf8'));}catch(error){if(error.code!=='ENOENT'){this.queueStorageBlocked=true;this.queueError='The saved queue could not be read. Nothing will be replayed.';this.queuePaused=true;}return;}
+    if(doc.protocol!==1||doc.session_id!==this.sessionId||doc.owner!==this.queueOwner||!Array.isArray(doc.items)||doc.items.length>50){this.queueStorageBlocked=true;this.queueError='The saved queue identity is invalid. Nothing will be replayed.';this.queuePaused=true;return;}
+    this.queuePaused=!!doc.paused;
+    for(const item of doc.items){
+      if(!item||typeof item.id!=='string'||!/^[a-zA-Z0-9_-]{8,80}$/.test(item.id)||!Number.isSafeInteger(item.version)||item.version<1||typeof item.text!=='string'||Buffer.byteLength(item.text)>65536||!item.command||item.command.request_id!==item.id||item.command.session_id!==this.sessionId||!['queued','dispatching','unknown'].includes(item.status)){this.queueStorageBlocked=true;this.queueError='A saved queue entry is invalid. Check Terminal before continuing.';this.queuePaused=true;continue;}
+      try{sendContent({...item.command,text:item.text},{input:['text','image']});}catch{this.queueStorageBlocked=true;this.queueError='A saved attachment could not be read. Check Terminal before continuing.';this.queuePaused=true;continue;}
+      this.followups.push({...item,status:doc.instance===this.instance&&item.status==='queued'?'queued':'unknown',...(doc.instance===this.instance&&item.status==='queued'?{}:{error:'A previous connection may have sent this message. Check Terminal before dismissing; it will not be retried.'})});
+    }
+    if(this.queueStorageBlocked)return;
+    if(this.followups.some(item=>item.status==='unknown'))this.queuePaused=true;
+    try{this.persistQueue(this.followups,true)}catch{this.followups=this.followups.map(item=>({...item,status:'unknown',error:'Queue recovery could not be recorded. Check Terminal before dismissing.'}));this.queuePaused=true;this.queueError='Queue recovery could not be saved. Nothing will be replayed.';}
+    if(this.followups.length)this.watchQueue();
+  }
+  queueStatus(items=this.followups) {if(this.readOnly)return;try{this.ctx.ui?.setStatus?.('devx-chat-queue',items.length?`${items.length} follow-up${items.length===1?'':'s'} in DevX${this.queuePaused?' (paused)':''}`:undefined);}catch{}}
+  watchQueue() {if(!this.queueTimer&&!this.disposed){this.queueTimer=setInterval(()=>this.drainQueue(),100);this.queueTimer.unref?.();}}
+  confirmFollowup(id) {
+    const item=this.followups.find(item=>item.id===id&&item.status==='dispatching');if(!item)return;
+    this.followups=this.followups.filter(current=>current.id!==id);
+    try{this.persistQueue()}catch{this.queueError='Pi admitted the message, but queue cleanup could not be saved. Recovered drafts will not be retried.';}
+    if(this.pending?.request_id===id)this.pending=null;
+    if(!this.runId&&!this.settledReady)this.queueAdmission={id,at:Date.now()};this.revision++;
+  }
+  drainQueue() {
+    if(!this.readOnly&&!this.disposed&&this.queueAdmission&&Date.now()-this.queueAdmission.at>2000&&!this.runId&&this.ctx.isIdle()&&!this.ctx.hasPendingMessages()){
+      this.queueAdmission=null;
+      if(this.followups.length){this.queuePaused=true;this.settledReady=true;this.queueError='Pi admitted the previous follow-up without starting a turn. Resume the remaining queue when ready.';try{this.persistQueue()}catch{}this.revision++;}
+    }
+    if(this.readOnly||this.disposed||this.queueStorageBlocked||!this.settledReady||this.queuePaused||!this.followups.length||this.runId||this.pending||this.controlPending||this.waiting||this.question||!this.ctx.isIdle()||this.ctx.hasPendingMessages()||(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim())||this.ctx.sessionManager.getSessionId()!==this.sessionId)return;
+    const item=this.followups[0];if(item.status!=='queued')return;
+    let content;try{content=sendContent({...item.command,text:item.text},this.ctx.model);}catch(error){item.status='unknown';item.version++;item.error=String(error.message);this.queuePaused=true;try{this.persistQueue()}catch{}this.revision++;return;}
+    item.status='dispatching';item.version++;
+    try{this.persistQueue()}catch{item.status='queued';item.version--;this.queuePaused=true;this.queueError='Could not save queue dispatch. Nothing was sent. Resume the queue after storage is available.';this.queueStatus();this.revision++;return;}
+    this.pending={request_id:item.id,sent_at:Date.now(),queued_id:item.id};this.settledReady=false;this.revision++;
+    try{this.origin.run(item.id,()=>this.pi.sendUserMessage(content));}catch{item.status='unknown';item.error='Delivery is uncertain. Check Terminal before dismissing.';this.queuePaused=true;this.pending=null;try{this.persistQueue()}catch{}this.revision++;}
   }
   syncHistory() {
     this.history = this.ctx.sessionManager.getBranch().flatMap(entry => {
@@ -126,7 +171,8 @@ export class ChatSession {
     // without starting a run. Do not keep admission locked forever or retry it.
     if(this.pending && !this.runId && this.ctx.isIdle() && Date.now()-this.pending.sent_at>2000) {
       const id=this.pending.request_id;
-      this.receipts[id].receipt.error='Pi did not confirm a turn. Check Terminal before sending again.';
+      if(this.receipts[id])this.receipts[id].receipt.error='Pi did not confirm a turn. Check Terminal before sending again.';
+      const queued=this.followups.find(item=>item.id===id&&item.status==='dispatching');if(queued){queued.status='unknown';queued.version++;queued.error='Pi did not confirm delivery. Check Terminal before dismissing.';this.queuePaused=true;try{this.persistQueue()}catch{}}
       try {this.persist()} catch {}
       this.pending=null;this.revision++;
     }
@@ -136,8 +182,9 @@ export class ChatSession {
     const truncated=this.history.length+this.live.length>MAX_MESSAGES||messages.some(m=>m.truncated);
     const snapshot = {instance:this.instance,session_id:this.sessionId,revision:this.revision,state:this.waiting?'waiting':this.runId||this.pending||!this.ctx.isIdle()?'running':'idle',run_id:this.runId,model:this.ctx.model ? `${this.ctx.model.provider}/${this.ctx.model.id}` : '',messages,...(this.waiting?{waiting:{...this.waiting}}:{}),...(truncated?{truncated:true}:{})};
     if(snapshot.state==='running')snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
-    snapshot.capabilities={commands:true,questions:this.questionWrappers.length>0,queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true};
-    if(this.readOnly){snapshot.read_only=true;snapshot.capabilities={commands:false,questions:false,queue:false,models:false,thinking:false,history:true,images:false,text_attachments:false};if(this.managedState)snapshot.managed={agent_id:this.managedState.agent_id,lease:this.managedState.lease};}
+    snapshot.capabilities={commands:true,questions:this.questionWrappers.length>0,queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true,queue_edit:true};
+    if(this.readOnly){snapshot.read_only=true;snapshot.capabilities={commands:false,questions:false,queue:false,models:false,thinking:false,history:true,images:false,text_attachments:false,queue_edit:false};if(this.managedState)snapshot.managed={agent_id:this.managedState.agent_id,lease:this.managedState.lease};}
+    snapshot.queued_followups=this.followups.map(({id,version,text,status,error,command})=>({id,version,text,status,...(error?{error}:{}),image_count:command.images?.length??0,text_attachment_count:command.attachments?.length??0}));snapshot.queue_paused=this.queuePaused;snapshot.native_pending=!!this.ctx.hasPendingMessages();if(this.queueError)snapshot.queue_error=this.queueError;
     snapshot.thinking_level=this.pi.getThinkingLevel?.()??this.ctx.thinkingLevel??'off';
     snapshot.queue=this.queue.map(q=>({...q}));
     snapshot.history_generation=this.historyGeneration;
@@ -156,15 +203,19 @@ export class ChatSession {
   event(name,e,ctx) {
     this.ctx=ctx;
     if(name==='input'&&!this.readOnly&&e.source==='extension'){
+      if(e.streamingBehavior===undefined)this.confirmFollowup(this.origin.getStore());
       const id=this.origin.getStore(),queued=this.queue.find(q=>q.request_id===id&&q.delivery===e.streamingBehavior);
       // Correlated input admission is Pi's acknowledgement of an explicit
       // queue request. Its eventual turn may run outside this async context.
       if(queued&&this.receipts[id]?.receipt.state==='unknown'){queued.status='accepted';this.complete(id,'accepted');}
     }
-    if(name==='session_tree'||name==='session_compact')this.historyGeneration++;
-    if(name==='agent_start') {this.syncHistory();this.runId=randomUUID();this.activity='working';}
+    if(name==='session_tree'||name==='session_compact'){this.historyGeneration++;if(this.followups.length&&!this.readOnly){this.queuePaused=true;this.queueError='The conversation branch or context changed. Review and resume the queued follow-ups when ready.';try{this.persistQueue()}catch{this.queueError+=' The pause could not be saved.';}}}
+    if(name==='agent_start') {this.queueAdmission=null;this.settledReady=false;this.syncHistory();this.runId=randomUUID();this.activity='working';}
     if(['session_tree','session_compact','turn_end','agent_settled'].includes(name)) this.syncHistory();
     if(name==='agent_settled') {
+      this.queueAdmission=null;this.settledReady=true;
+      const unconfirmed=this.followups.find(item=>item.id===this.pending?.queued_id&&item.status==='dispatching');if(unconfirmed){unconfirmed.status='unknown';unconfirmed.version++;unconfirmed.error='Pi settled without confirming delivery. Check Terminal before dismissing.';this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue uncertainty could not be saved.';}}
+      if(e.aborted&&this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. The queue remains paused in this connection.';}}
       this.runId=null;this.pending=null;this.activity=null;
       this.queue=this.queue.filter(q=>q.status!=='accepted').map(q=>{if(q.status==='queued'){q.status='unknown';const entry=this.receipts[q.request_id];if(entry?.receipt.state==='unknown')entry.receipt.error='Pi settled without a correlated receipt. Check the transcript before sending again.';}return q;});
       try{this.persist()}catch{}
@@ -182,6 +233,7 @@ export class ChatSession {
       // Correlate across async input handlers using request context, not
       // prompt equality (extensions may transform or handle user input).
       const requestId=this.origin.getStore();
+      if(e.message.role==='user')this.confirmFollowup(requestId);
       if(e.message.role==='user' && requestId && this.receipts[requestId]) {
         this.receipts[requestId].receipt={request_id:requestId,state:'accepted'};
         try {this.persist()} catch { /* Live confirmation is valid; disk remains conservatively unknown. */ }
@@ -319,6 +371,7 @@ export class ChatSession {
     }
   }
   dispose() {
+    this.disposed=true;if(this.queueTimer)clearInterval(this.queueTimer);this.queueTimer=null;if(!this.readOnly){try{this.ctx.ui?.setStatus?.('devx-chat-queue',undefined)}catch{}}
     this.question?.answer(null);
     for(const {ui,kind,original,wrapper} of this.questionWrappers) if(ui[kind]===wrapper)ui[kind]=original;
     this.questionWrappers=[];
@@ -383,7 +436,7 @@ export class ChatSession {
     throw new Error('Unsupported native Pi operation');
   }
   persist() { atomic(this.receiptPath,this.receipts); }
-  receipt(id) { return this.receipts[id]?.receipt; }
+  receipt(id) {const item=this.followups.find(item=>item.id===id);return item?{request_id:id,state:'accepted'}:this.receipts[id]?.receipt; }
   command(c) {
     const reject=error=>({request_id:c?.request_id??'',state:'rejected',error});
     if(this.readOnly)return reject('This managed Pi chat is read only. Use its normal agent controls to take control.');
@@ -391,8 +444,10 @@ export class ChatSession {
     if(!/^[a-zA-Z0-9_-]{8,80}$/.test(c.request_id??''))return reject('Invalid request id');
     let fingerprint;
     try{fingerprint=commandFingerprint(c)}catch{return reject('Invalid command attachments');}
+    const owned=this.followups.find(item=>item.id===c.request_id);
+    if(owned)return c.action==='send'&&fingerprint===(owned.fingerprint??commandFingerprint(owned.command))?{request_id:c.request_id,state:'accepted'}:reject('Request id already belongs to a queued message');
     const previous=this.receipts[c.request_id];
-    if(previous)return previous.fingerprint===fingerprint?previous.receipt:reject('Request id was already used for a different command');
+    if(previous)return previous.fingerprint===fingerprint?this.receipt(c.request_id):reject('Request id was already used for a different command');
     if(Object.keys(this.receipts).length>=2000)return reject('Command journal is full. Resume Pi to start a fresh connection.');
     let content;
     const idle=()=>!this.waiting&&!this.pending&&!this.runId&&!this.controlPending&&this.ctx.isIdle()&&!this.ctx.hasPendingMessages()&&!(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim());
@@ -403,6 +458,11 @@ export class ChatSession {
         if(c.text.trimStart().startsWith('/'))return reject('Use the command action for slash commands');
         if(c.delivery){if(this.waiting||this.controlPending||this.pending||(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim()))return reject('Pi is waiting for input or admission');}
         else if(!idle())return reject('Pi is busy or has unsent terminal input. Use Terminal or wait until idle.');
+      } else if(['queue_update','queue_remove','queue_resume'].includes(c.action)) {
+        if(c.action==='queue_resume'){if(!this.queuePaused||this.followups.some(item=>item.status!=='queued'))return reject('Resolve uncertain messages before resuming the queue');}
+        else {const item=this.followups.find(item=>item.id===c.queue_id);if(!item||!Number.isSafeInteger(c.expected_version)||item.version!==c.expected_version)return reject('The queued message changed or has already left the queue. Refresh before editing.');
+          if(item.status!=='queued'&&!(c.action==='queue_remove'&&item.status==='unknown'&&c.acknowledge_unknown===true))return reject('That message may already have been sent. Check Terminal before dismissing.');
+          if(c.action==='queue_update'){if(typeof c.text!=='string'||Buffer.byteLength(c.text)>65536||c.text.trimStart().startsWith('/'))return reject('Queued follow-ups must be messages, not slash commands');sendContent({...item.command,text:c.text},this.ctx.model);}}
       } else if(c.action==='stop') {
         if(!c.run_id||c.run_id!==this.runId)return reject('That run has already ended.');
       } else if(c.action==='answer') {
@@ -413,7 +473,7 @@ export class ChatSession {
         if(q.prompt.kind==='input'&&c.value!==null&&(typeof c.value!=='string'||Buffer.byteLength(c.value)>65536))return reject('Input must be at most 64 KiB');
       } else if(['command','set_model','set_thinking'].includes(c.action)) {
         if(!idle())return reject('Wait until Pi is idle and its editor is empty');
-        if(c.action==='command'){const parsed=parseCommand(c.text);if(!parsed||!this.commands().some(x=>x.name===parsed.name&&x.native))return reject('This slash command requires Terminal or is unknown');}
+        if(c.action==='command'){const parsed=parseCommand(c.text);if(this.followups.length&&['new','compact'].includes(parsed?.name))return reject('Send or remove the queued follow-ups before starting a new conversation or compacting.');if(!parsed||!this.commands().some(x=>x.name===parsed.name&&x.native))return reject('This slash command requires Terminal or is unknown');}
         if(c.action==='set_model'&&!(this.ctx.modelRegistry?.getAvailable?.()??[]).some(x=>x.provider===c.provider&&x.id===c.model_id))return reject('Choose an available Pi model');
         if(c.action==='set_thinking'&&!THINKING_LEVELS.includes(c.level))return reject('Invalid thinking level');
       } else return reject('Unsupported command');
@@ -422,10 +482,22 @@ export class ChatSession {
     try{this.persist()}catch{delete this.receipts[c.request_id];return reject('Could not record command; nothing was sent.');}
     try {
       if(c.action==='send'){
+        if(c.delivery==='followUp'&&(!this.ctx.isIdle()||this.runId||this.ctx.hasPendingMessages())){
+          const item={id:c.request_id,fingerprint,version:1,text:c.text,status:'queued',command:{...c},created_at:new Date().toISOString()};
+          try{this.persistQueue([...this.followups,item])}catch(error){this.complete(c.request_id,'rejected',String(error.message));return this.receipt(c.request_id);}
+          this.settledReady=false;this.followups.push(item);this.watchQueue();this.complete(c.request_id,'accepted');return this.receipt(c.request_id);
+        }
         if(c.delivery&&(!this.ctx.isIdle()||this.runId)){if(this.queue.length>=50)return this.complete(c.request_id,'rejected','At most 50 queued web messages are allowed'),this.receipt(c.request_id);this.queue.push({request_id:c.request_id,delivery:c.delivery,text:c.text.slice(0,500),status:'queued'});}
-        else this.pending={...c,sent_at:Date.now()};
+        else {this.pending={...c,sent_at:Date.now()};this.settledReady=false;}
         this.origin.run(c.request_id,()=>this.pi.sendUserMessage(content,c.delivery?{deliverAs:c.delivery}:undefined));
-      } else if(c.action==='stop'){this.ctx.abort();receipt.state='accepted';this.persist();}
+      } else if(['queue_update','queue_remove','queue_resume'].includes(c.action)){
+        const before=this.followups,paused=this.queuePaused;let next=before;
+        if(c.action==='queue_resume')this.queuePaused=false;
+        else if(c.action==='queue_remove')next=before.filter(item=>item.id!==c.queue_id);
+        else next=before.map(item=>item.id===c.queue_id?{...item,text:c.text,command:{...item.command,text:c.text},version:item.version+1}:item);
+        try{this.persistQueue(next)}catch(error){this.queuePaused=paused;this.complete(c.request_id,'rejected',String(error.message));return this.receipt(c.request_id);}
+        this.followups=next;this.queueError=null;this.complete(c.request_id,'accepted');this.watchQueue();
+      } else if(c.action==='stop'){if(this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. It remains paused in this connection.';}}this.ctx.abort();receipt.state='accepted';this.persist();}
       else if(c.action==='answer'){this.question.answer(c.value);receipt.state='accepted';this.persist();}
       else {
         this.controlPending=c.request_id;this.jobs.set(c.request_id,{command:c,dispatched:false,sent_at:Date.now()});
@@ -471,7 +543,7 @@ export default async function(pi) {
     const instance=randomUUID(),token=randomBytes(32).toString('hex');
     socket=`/tmp/devx-pi-chat-${randomBytes(16).toString('hex')}.sock`;
     registry=join(dir,`${pane.slice(1)}.json`);
-    chat=new ChatSession(pi,ctx,{instance,receiptPath:join(dir,`${instance}.requests.json`),supportedThinkingLevels,readOnly,managedState});
+    chat=new ChatSession(pi,ctx,{instance,receiptPath:join(dir,`${instance}.requests.json`),supportedThinkingLevels,readOnly,managedState,queueOwner:pane});
     const current=generation;
     server=createServer(async(req,res)=>{
       const auth=Buffer.from(req.headers.authorization??'');const expected=Buffer.from(`Bearer ${token}`);

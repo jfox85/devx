@@ -104,7 +104,21 @@ func validPiChatCommand(c piChatCommand) bool {
 	if c.Action != "send" && (c.Delivery != "" || len(c.Images) > 0 || len(c.Attachments) > 0) {
 		return false
 	}
+	queueAction := c.Action == "queue_update" || c.Action == "queue_remove" || c.Action == "queue_resume"
+	if !queueAction && (c.QueueID != "" || c.ExpectedVersion != 0 || c.AcknowledgeUnknown) {
+		return false
+	}
 	switch c.Action {
+	case "queue_update", "queue_remove":
+		if !piChatRequestID.MatchString(c.QueueID) || c.ExpectedVersion < 1 || c.ExpectedVersion > 9007199254740991 {
+			return false
+		}
+		if c.Action == "queue_remove" {
+			return c.Text == ""
+		}
+		return !c.AcknowledgeUnknown && !strings.HasPrefix(strings.TrimSpace(c.Text), "/")
+	case "queue_resume":
+		return c.QueueID == "" && c.ExpectedVersion == 0 && !c.AcknowledgeUnknown && c.Text == ""
 	case "send":
 		return (strings.TrimSpace(c.Text) != "" || len(c.Images) > 0 || len(c.Attachments) > 0) && (c.Delivery == "" || c.Delivery == "steer" || c.Delivery == "followUp") && validPiChatAttachments(c)
 	case "stop":

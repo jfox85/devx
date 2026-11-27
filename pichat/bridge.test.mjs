@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatSession } from './bridge.mjs';
@@ -13,6 +13,7 @@ function fixture(t) {
   const pi={sendUserMessage:text=>calls.push(text)};
   ctx.abort=()=>{aborts++};
   const chat=new ChatSession(pi,ctx,{instance:'launch-one',receiptPath:join(dir,'requests.json')});
+  t.after(()=>chat.dispose());
   return {chat,ctx,calls,dir,setEntries:x=>entries=x,setIdle:x=>idle=x,setEditor:x=>editor=x,get aborts(){return aborts}};
 }
 const send=(id='00000000-0000-4000-8000-000000000001',text='hello')=>({instance:'launch-one',session_id:'pi-one',request_id:id,action:'send',text});
@@ -351,10 +352,10 @@ test('inline select validates options and input supports cancellation',async t=>
 });
 test('explicit followup/steering use Pi delivery API and idempotency includes delivery mode',t=>{
  const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);
- const cmd=action('send',{text:'after this',delivery:'followUp'});f.chat.command(cmd);f.chat.command(cmd);
+ const cmd=action('send',{text:'after this',delivery:'steer'});f.chat.command(cmd);f.chat.command(cmd);
  assert.equal(f.calls.filter(x=>x.content==='after this').length,1);
- assert.equal(f.calls.at(-1).options.deliverAs,'followUp');
- assert.equal(f.chat.command({...cmd,delivery:'steer'}).state,'rejected');
+ assert.equal(f.calls.at(-1).options.deliverAs,'steer');
+ assert.equal(f.chat.command({...cmd,delivery:'followUp'}).state,'rejected');
  assert.equal(f.chat.snapshot().queue[0].request_id,cmd.request_id);
 });
 test('older history pages are active-branch bounded and preserve ascending order',t=>{
@@ -366,12 +367,12 @@ test('older history pages are active-branch bounded and preserve ascending order
 });
 test('explicit queued sends receive correlated Pi input admission without matching prompt text',t=>{
  const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);
- const cmd=action('send',{text:'queued request',delivery:'followUp'});
+ const cmd=action('send',{text:'queued request',delivery:'steer'});
  f.chat.command(cmd);
  assert.equal(f.chat.receipt(cmd.request_id).state,'unknown');
- f.chat.event('input',{source:'interactive',streamingBehavior:'followUp',text:'unrelated'},f.ctx);
+ f.chat.event('input',{source:'interactive',streamingBehavior:'steer',text:'unrelated'},f.ctx);
  assert.equal(f.chat.receipt(cmd.request_id).state,'unknown');
- f.chat.origin.run(cmd.request_id,()=>f.chat.event('input',{source:'extension',streamingBehavior:'followUp',text:'transformed queued request'},f.ctx));
+ f.chat.origin.run(cmd.request_id,()=>f.chat.event('input',{source:'extension',streamingBehavior:'steer',text:'transformed queued request'},f.ctx));
  assert.equal(f.chat.receipt(cmd.request_id).state,'accepted');
  assert.equal(f.chat.snapshot().queue[0].status,'accepted');
  assert.equal(f.calls.filter(x=>x.content==='queued request').length,1);
@@ -422,4 +423,79 @@ test('command catalog documents native usage and preserves actual extension desc
  assert.match(catalog.commands.find(c=>c.name==='settings').description,/settings/i);
  assert.equal(review.description,'Review a patch; --base <ref> is provided by this extension.');
  assert.equal(review.usage,undefined);assert.equal(review.argument_hint,undefined);assert.equal(review.completions,undefined);
+});
+
+const qid=n=>`55555555-5555-4555-8555-${String(n).padStart(12,'0')}`;
+const queuedSend=(n,text='original',extra={})=>action('send',{text,delivery:'followUp',...extra},qid(n));
+const queueAction=(n,kind,fields)=>action(kind,fields,qid(n));
+test('owned followups stage durably, edit with CAS, preserve attachments and dispatch once after settlement',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);
+ const command=queuedSend(1,'original',{attachments:[{name:'notes.txt',mimeType:'text/plain',text:'attached'}]});
+ assert.equal(f.chat.command(command).state,'accepted');assert.equal(f.calls.length,0);
+ assert.equal(f.chat.snapshot().queued_followups[0].text,'original');
+ assert.equal(f.chat.command(queueAction(2,'queue_update',{queue_id:qid(1),expected_version:1,text:'edited'})).state,'accepted');
+ assert.equal(f.chat.command(queueAction(3,'queue_update',{queue_id:qid(1),expected_version:1,text:'stale'})).state,'rejected');
+ assert.equal(f.chat.command(queueAction(4,'queue_update',{queue_id:qid(1),expected_version:2,text:'/new'})).state,'rejected');
+ f.setIdle(true);f.chat.runId=null;f.chat.drainQueue();assert.equal(f.calls.length,0,'idle gap is not settlement');
+ f.chat.event('agent_settled',{aborted:false},f.ctx);f.chat.drainQueue();assert.equal(f.calls.length,1);assert.match(f.calls[0].content,/edited/);assert.match(f.calls[0].content,/attached/);
+ assert.equal(f.chat.snapshot().queued_followups[0].status,'dispatching');
+ assert.equal(f.chat.command(queueAction(5,'queue_remove',{queue_id:qid(1),expected_version:3})).state,'rejected');
+ f.chat.drainQueue();assert.equal(f.calls.length,1);
+ f.chat.origin.run(qid(1),()=>f.chat.event('input',{source:'extension'},f.ctx));assert.deepEqual(f.chat.snapshot().queued_followups,[]);
+ f.chat.command(command);assert.equal(f.calls.length,1);
+});
+test('owned followup removal survives repeated bridge restarts without resurrection',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.command(queuedSend(10,'never resurrect'));f.chat.dispose();
+ const create=instance=>{const chat=new ChatSession(f.chat.pi,f.ctx,{instance,receiptPath:join(f.dir,instance+'.requests.json')});t.after(()=>chat.dispose());return chat};
+ const b=create('launch-two');assert.equal(b.snapshot().queued_followups[0].status,'unknown');
+ const dismiss={...queueAction(11,'queue_remove',{queue_id:qid(10),expected_version:1,acknowledge_unknown:true}),instance:'launch-two'};
+ assert.equal(b.command({...dismiss,acknowledge_unknown:false}).state,'rejected');assert.equal(b.command(dismiss).state,'accepted');b.dispose();
+ const c=create('launch-three');assert.deepEqual(c.snapshot().queued_followups,[]);assert.equal(f.calls.length,0);
+});
+test('Stop and terminal abort pause owned followups until explicit resume',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command(queuedSend(20));
+ assert.equal(f.chat.command(action('stop',{run_id:f.chat.runId},qid(21))).state,'accepted');assert.equal(f.chat.snapshot().queue_paused,true);
+ f.setIdle(true);f.chat.event('agent_settled',{aborted:true},f.ctx);f.chat.drainQueue();assert.equal(f.calls.length,0);
+ assert.equal(f.chat.command(queueAction(22,'queue_resume',{})).state,'accepted');f.chat.drainQueue();assert.equal(f.calls.length,1);
+ const g=richFixture(t);g.setIdle(false);g.chat.event('agent_start',{},g.ctx);g.chat.command(queuedSend(23));g.setIdle(true);g.chat.event('agent_settled',{aborted:true},g.ctx);g.chat.drainQueue();assert.equal(g.calls.length,0);assert.equal(g.chat.snapshot().queue_paused,true);
+});
+test('owned queue persistence errors fail closed before admission or native dispatch',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.persistQueue=()=>{throw Error('disk full')};
+ assert.equal(f.chat.command(queuedSend(30)).state,'rejected');assert.equal(f.calls.length,0);assert.deepEqual(f.chat.snapshot().queued_followups,[]);
+ const g=richFixture(t);g.setIdle(false);g.chat.event('agent_start',{},g.ctx);g.chat.command(queuedSend(31));g.chat.persistQueue=()=>{throw Error('disk full')};g.setIdle(true);g.chat.event('agent_settled',{aborted:false},g.ctx);g.chat.drainQueue();assert.equal(g.calls.length,0);assert.equal(g.chat.snapshot().queued_followups[0].status,'queued');
+});
+test('unacknowledged native dispatch remains unknown and is never replayed',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command(queuedSend(40));f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);f.chat.drainQueue();assert.equal(f.calls.length,1);
+ f.chat.pending.sent_at=Date.now()-3000;assert.equal(f.chat.snapshot().queued_followups[0].status,'unknown');f.chat.drainQueue();assert.equal(f.calls.length,1);
+ assert.equal(f.chat.command(queueAction(41,'queue_resume',{})).state,'rejected');
+});
+test('corrupt saved queue fails closed without discarding or overwriting drafts',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.command(queuedSend(50));f.chat.dispose();
+ const document=JSON.parse(readFileSync(f.chat.queuePath,'utf8'));document.items[0].command.attachments=[{name:'../bad',mimeType:'text/plain',text:'keep evidence'}];const bytes=JSON.stringify(document);writeFileSync(f.chat.queuePath,bytes);
+ const restored=new ChatSession(f.chat.pi,f.ctx,{instance:'next-launch',receiptPath:join(f.dir,'next.requests.json')});t.after(()=>restored.dispose());
+ assert.match(restored.snapshot().queue_error,/saved|attachment/i);assert.equal(readFileSync(f.chat.queuePath,'utf8'),bytes);
+ assert.equal(restored.command({...queuedSend(51),instance:'next-launch'}).state,'rejected');assert.equal(readFileSync(f.chat.queuePath,'utf8'),bytes);assert.equal(f.calls.length,0);
+});
+test('admitted followup handled without a turn pauses the rest with explicit resume recovery',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command(queuedSend(60,'handled'));f.chat.command(queuedSend(61,'next'));
+ f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);f.chat.drainQueue();assert.equal(f.calls.length,1);
+ f.chat.origin.run(qid(60),()=>f.chat.event('input',{source:'extension'},f.ctx));
+ assert.ok(f.chat.queueAdmission);f.chat.queueAdmission.at=Date.now()-3000;f.chat.drainQueue();assert.equal(f.chat.snapshot().queue_paused,true);assert.match(f.chat.snapshot().queue_error,/without starting a turn/);assert.equal(f.calls.length,1);
+ assert.equal(f.chat.command(queueAction(62,'queue_resume',{})).state,'accepted');f.chat.drainQueue();assert.equal(f.calls.length,2);assert.equal(f.calls[1].content,'next');
+});
+test('branch changes and compaction pause owned followups and storage is private',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command(queuedSend(70));assert.equal(statSync(f.chat.queuePath).mode&0o777,0o600);
+ f.chat.event('session_tree',{},f.ctx);assert.equal(f.chat.snapshot().queue_paused,true);f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);f.chat.drainQueue();assert.equal(f.calls.length,0);
+});
+test('recovered queue IDs cannot be admitted twice or reused for a different payload',t=>{
+ const f=richFixture(t);f.setIdle(false);const original=queuedSend(80);f.chat.command(original);f.chat.dispose();
+ const restored=new ChatSession(f.chat.pi,f.ctx,{instance:'restored-launch',receiptPath:join(f.dir,'restored.requests.json')});t.after(()=>restored.dispose());
+ assert.equal(restored.command({...original,instance:'restored-launch'}).state,'accepted');assert.equal(restored.snapshot().queued_followups.length,1);
+ assert.equal(restored.command({...original,instance:'restored-launch',text:'different'}).state,'rejected');assert.equal(restored.snapshot().queued_followups.length,1);assert.equal(f.calls.length,0);
+});
+test('dispatch storage failure publishes a new paused revision and retries only after explicit resume',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command(queuedSend(90));f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);
+ const save=f.chat.persistQueue.bind(f.chat),revision=f.chat.snapshot().revision;let attempts=0;f.chat.persistQueue=()=>{attempts++;throw Error('disk full')};
+ f.chat.drainQueue();const snapshot=f.chat.snapshot();assert.equal(snapshot.queue_paused,true);assert.ok(snapshot.revision>revision);assert.match(snapshot.queue_error,/save queue dispatch/);f.chat.drainQueue();assert.equal(attempts,1);assert.equal(f.calls.length,0);
+ f.chat.persistQueue=save;assert.equal(f.chat.command(queueAction(91,'queue_resume',{})).state,'accepted');f.chat.drainQueue();assert.equal(f.calls.length,1);
 });

@@ -146,10 +146,12 @@ test('mobile chat uses readable prose while code and long output remain containe
 
 function stableConversationEvents(page, conversation) {
   return page.addInitScript(data => {
+    const listeners=[]
+    window.__emitPiSnapshot = next => listeners.forEach(({source,callback})=>{if(!source.closed)callback({data:JSON.stringify(next)})})
     window.EventSource = class {
       constructor() { this.closed = false }
       addEventListener(type, callback) {
-        if (type === 'snapshot') setTimeout(() => { if (!this.closed) callback({ data: JSON.stringify(data) }) }, 0)
+        if (type === 'snapshot') { listeners.push({source:this,callback});setTimeout(() => { if (!this.closed) callback({ data: JSON.stringify(data) }) }, 0) }
       }
       close() { this.closed = true }
     }
@@ -318,4 +320,56 @@ test.describe('touch command selection', () => {
   })
 }
 
+})
+
+test('older live Pi bridge explains missing slash commands without sending or restarting it', async ({ page }) => {
+  await stableConversationEvents(page, snapshot)
+  const requests = await setup(page, { conversation: snapshot })
+  const composer = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+  await composer.fill('/')
+  await expect(page.getByText(/This Pi connection needs an update for slash commands and editable queues/)).toBeVisible()
+  await expect(page.getByText(/When its current turn finishes, exit Pi normally and resume with/)).toContainText('devx pi --continue')
+  await expect(page.getByRole('listbox', { name: 'Slash command suggestions' })).toHaveCount(0)
+  await expect(composer).toHaveValue('/')
+  expect(requests.commandPosts).toHaveLength(0)
+  expect(requests).toHaveLength(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
+  const evidence=resolve('..','..','.artifacts','pi-chat','queue')
+  mkdirSync(evidence,{recursive:true})
+  await page.screenshot({path:resolve(evidence,'legacy-bridge-mobile.png')})
+})
+
+
+test('queue editor preserves unsent edits when another client wins and gates uncertain items', async ({ page }) => {
+  const conversation = { ...snapshot, capabilities: { queue: true, queue_edit: true, commands: true }, queue_paused: true, queued_followups: [
+    { id: 'q1', version: 1, text: 'First queued follow-up', status: 'queued', image_count: 1, text_attachment_count: 2 },
+    { id: 'q2', version: 1, text: 'Already starting', status: 'dispatching' },
+    { id: 'q3', version: 1, text: 'Delivery needs checking', status: 'unknown' },
+  ] }
+  await stableConversationEvents(page, conversation)
+  const requests = await setup(page, { conversation, catalog: autocompleteCatalog })
+  const region=page.getByRole('region',{name:'Queued messages',exact:true})
+  await region.locator('summary').click()
+  await expect(region.getByRole('button',{name:'Resume queue',exact:true})).toBeVisible()
+  await expect(region.getByRole('article',{name:'Queued message 1',exact:true})).toContainText('1 images · 2 files')
+  await expect(region.getByRole('button',{name:'Edit queued message 2',exact:true})).toHaveCount(0)
+  await expect(region.getByRole('button',{name:'Edit queued message 3',exact:true})).toHaveCount(0)
+  const dismiss=region.getByRole('button',{name:'Dismiss uncertain queued message 3',exact:true})
+  await expect(dismiss).toBeDisabled()
+  await region.getByRole('checkbox',{name:"I've checked Terminal",exact:true}).check()
+  await expect(dismiss).toBeEnabled()
+  await region.getByRole('button',{name:'Edit queued message 1',exact:true}).click()
+  const editor=page.getByRole('textbox',{name:'Edit queued message',exact:true})
+  await editor.fill('My local edit must survive the race')
+  const updated={...conversation,revision:2,queued_followups:conversation.queued_followups.map(item=>item.id==='q1'?{...item,version:2,text:'Changed on another client'}:item)}
+  await page.evaluate(next=>window.__emitPiSnapshot(next),updated)
+  await expect(region.getByText('This message changed or may have started. Your edit has not been sent.')).toBeVisible()
+  await expect(editor).toHaveValue('My local edit must survive the race')
+  await expect(region.getByRole('button',{name:'Save queued message',exact:true})).toBeDisabled()
+  expect(requests.commandPosts).toHaveLength(0)
+  await region.getByRole('button',{name:'Copy edit to composer',exact:true}).click()
+  await expect(page.getByRole('combobox',{name:'Message Pi',exact:true})).toHaveValue('My local edit must survive the race')
+  await expect(editor).toHaveCount(0)
+  expect(requests.commandPosts).toHaveLength(0)
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
 })

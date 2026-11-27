@@ -44,6 +44,11 @@
   let settingsOpen = false, modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
   let searchOpen = false, searchQuery = '', searchInput
   let focusedPrompt = '', answerText = '', answerChoice = null, questionElement
+  let queueEdit = null, queueEditor, queueOpen = false, queueAcknowledgements = {}
+  $: followups = snap?.queued_followups || []
+  $: editedItem = queueEdit ? followups.find(item=>item.id===queueEdit.id) : null
+  $: editCurrent = !!editedItem && editedItem.status==='queued' && editedItem.version===queueEdit?.version && s.binding?.instance===queueEdit?.instance
+  $: editTooLong = queueEdit && new TextEncoder().encode(queueEdit.text).length>65536
   $: flags = snap?.capabilities || {}
   $: inlineQuestion = flags.questions && snap?.waiting?.id ? snap.waiting : null
   $: suggestions = commandMatches(commandsOpen && slashName(s.draft)===null ? '' : s.draft, s.catalog?.commands || [])
@@ -202,6 +207,18 @@
     chat.setDraft('/'+command.name+' ');commandsOpen=false;paletteHidden=true
     tick().then(()=>inputEl?.focus())
     if(!command.native)chat.showError('This command needs Terminal. Keep it in the composer and choose Terminal to run it.')
+  }
+  function editQueued(item){
+    queueOpen=true;queueEdit={...item,instance:s.binding.instance};tick().then(()=>queueEditor?.focus())
+  }
+  async function saveQueued(){
+    if(!queueEdit||!editCurrent||editTooLong)return
+    const edit={...queueEdit}
+    if(await chat.updateQueued(edit.id,edit.version,edit.text) && queueEdit?.id===edit.id && queueEdit.version===edit.version && queueEdit.text===edit.text){queueEdit=null;tick().then(()=>inputEl?.focus())}
+  }
+  function preserveQueueEdit(){
+    if(!queueEdit)return
+    chat.setDraft(s.draft ? s.draft+'\n\n'+queueEdit.text : queueEdit.text);queueEdit=null;tick().then(()=>inputEl?.focus())
   }
   function openSettings(){settingsTrigger=document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>settingsElement?.querySelector('input,select,button')?.focus())}
   function closeSettings(){settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
@@ -366,6 +383,11 @@
     </div>
   {/if}
 
+  {#if s.connected && snap && (!snap.capabilities || (flags.queue && !flags.queue_edit)) && !snap.read_only}
+    <div role="status" aria-label="Pi connection update" class="shrink-0 px-4 py-3 text-[13px] text-amber-200 bg-amber-950/20 border-y border-amber-900/30">
+      This Pi connection needs an update for {flags.commands ? 'editable queues' : 'slash commands and editable queues'}. When its current turn finishes, exit Pi normally and resume with <code>devx pi --continue</code>, then refresh.
+    </div>
+  {/if}
   {#if s.error}
     <div class="flex items-start gap-2 px-4 py-2.5 text-[14px] leading-[1.45] border-b shrink-0 {s.phase === 'offline' || s.phase === 'error' ? 'bg-red-950/30 border-red-900/50 text-red-300' : 'bg-amber-950/20 border-amber-900/40 text-amber-200'}" role="alert">
       <span class="flex-1 min-w-0 break-words">{s.error}</span>
@@ -530,7 +552,41 @@
   {#if s.commandResult}<div role="status" class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10 max-h-40 overflow-auto"><pre class="whitespace-pre-wrap break-words font-sans">{s.commandResult}</pre><button type="button" class="min-h-[44px] underline" on:click={()=>chat.clearCommandResult()}>Dismiss result</button></div>{/if}
   {#if s.commandHandoff}<div class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10"><p>This command needs Terminal: <code class="break-all">{s.commandHandoff}</code></p><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>onTerminal?.()}>Open in Terminal</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.clearCommandResult()}>Cancel</button></div>{/if}
   {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure Pi finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
-  {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Follow-ups and redirects ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'} · {queued.delivery==='steer'?'Redirect':'Follow-up'}</span><br />{queued.text}</p>{/each}</details>{/if}
+  {#if flags.queue_edit && (followups.length || queueEdit)}
+    <section aria-label="Queued messages" class="shrink-0 px-4 py-2 border-t border-white/10 text-[13px] max-h-[45vh] overflow-auto">
+      <details bind:open={queueOpen}>
+        <summary class="min-h-[44px] flex items-center justify-between cursor-pointer"><span>Queued messages ({followups.length})</span><span class="text-gray-400">{snap.queue_paused?'Paused':'After this turn'} ▾</span></summary>
+        <p class="text-gray-400 pb-2">Follow-ups wait here until Pi is ready. You can edit them before they start. Stopping Pi also pauses this queue.</p>
+        {#if snap.queue_paused}<div class="flex items-center gap-3 mb-2"><span role="status">Queue paused</span><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/15" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.resumeQueue()}>Resume queue</button></div>{/if}
+        {#each followups as queued,index (queued.id)}
+          <article aria-label={'Queued message '+(index+1)} class="py-3 border-t border-white/10">
+            <p class="text-gray-400">{index+1} · {queued.status==='queued'?'Queued':queued.status==='dispatching'?'Starting · cannot edit':'Delivery uncertain · check Terminal'}</p>
+            <p class="whitespace-pre-wrap break-words mt-1 max-h-28 overflow-auto">{queued.text}</p>
+            {#if queued.error}<p class="text-amber-200 mt-1">{queued.error}</p>{/if}
+            {#if queued.image_count || queued.text_attachment_count}<p class="text-gray-400 mt-1">{queued.image_count || 0} images · {queued.text_attachment_count || 0} files · attachments preserved when editing</p>{/if}
+            {#if queued.status==='queued'}<div class="flex gap-2"><button type="button" aria-label={'Edit queued message '+(index+1)} class="min-h-[44px] px-3 underline" disabled={!s.connected || !!s.controlPending} on:click={()=>editQueued(queued)}>Edit</button><button type="button" aria-label={'Remove queued message '+(index+1)} class="min-h-[44px] px-3 text-gray-400 underline" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.removeQueued(queued.id,queued.version)}>Remove</button></div>
+            {:else if queued.status==='unknown'}
+              <button type="button" class="min-h-[44px] px-3 underline" on:click={()=>copyCode('queue:'+queued.id,queued.text)}>{copiedKey === 'queue:'+queued.id ? 'Copied' : 'Copy queued text'}</button>{#if copyErrorKey === 'queue:'+queued.id}<p role="alert">Couldn’t copy. Select the queued text to copy manually.</p>{/if}
+              <label class="flex items-center gap-2 min-h-[44px]"><input type="checkbox" bind:checked={queueAcknowledgements[queued.id]} />I've checked Terminal</label>
+              <p class="text-gray-400">Dismissing does not cancel input Pi may already have received.</p>
+              <button type="button" aria-label={'Dismiss uncertain queued message '+(index+1)} class="min-h-[44px] underline" disabled={!queueAcknowledgements[queued.id] || !s.connected || !!s.controlPending} on:click={()=>chat.removeQueued(queued.id,queued.version,true)}>Dismiss uncertain item</button>
+            {/if}
+          </article>
+        {/each}
+      </details>
+      {#if queueEdit}
+        <div class="py-3 border-t border-white/10 space-y-2">
+          <label class="block">Edit queued message<textarea bind:this={queueEditor} aria-label="Edit queued message" bind:value={queueEdit.text} rows="3" class="block w-full min-w-0 mt-2 p-3 rounded-xl bg-[#141b2b] text-[16px] leading-relaxed" /></label>
+          {#if !editCurrent}<p role="status" class="text-amber-200">This message changed or may have started. Your edit has not been sent.</p>{/if}
+          {#if editTooLong}<p role="alert">Message is over 64 KiB.</p>{/if}
+          <div class="flex flex-wrap gap-2"><button type="button" class="min-h-[44px] px-3 rounded-lg bg-gray-100 text-gray-900 disabled:opacity-40" disabled={!editCurrent || editTooLong || !s.connected || !!s.controlPending} on:click={saveQueued}>Save queued message</button><button type="button" class="min-h-[44px] px-3 underline" on:click={()=>{queueEdit=null;inputEl?.focus()}}>Cancel queue edit</button>{#if !editCurrent}<button type="button" class="min-h-[44px] px-3 underline" on:click={preserveQueueEdit}>Copy edit to composer</button>{/if}</div>
+        </div>
+      {/if}
+    </section>
+  {/if}
+  {#if snap?.queue_error}<p role="alert" class="shrink-0 px-4 py-2 text-[13px] text-amber-200">{snap.queue_error} Check Terminal before repeating an uncertain message.</p>{/if}
+  {#if snap?.native_pending}<p class="shrink-0 px-4 py-2 text-[13px] text-gray-400">Pi also has pending input. Manage messages queued in Terminal there.</p>{/if}
+  {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Redirect delivery ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'}</span><br />{queued.text}</p>{/each}</details>{/if}
   {#if s.attachments.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each s.attachments as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
   {#if paletteVisible}
     <div aria-label="Pi commands" class="shrink-0 px-3 py-2 border-t border-white/10 max-h-64 overflow-auto">

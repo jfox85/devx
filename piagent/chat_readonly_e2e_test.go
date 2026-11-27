@@ -128,7 +128,7 @@ export default function(pi){let timer;pi.on('session_start',(_event,ctx)=>{
 		if status != 200 || json.Unmarshal(data, &snap) != nil || !snap.ReadOnly || snap.Managed.AgentID != first.AgentID || snap.Managed.Lease.Holder != want {
 			t.Fatal("managed Chat did not expose the exact read-only broker identity")
 		}
-		for _, capability := range []string{"commands", "questions", "queue", "models", "thinking", "images", "text_attachments"} {
+		for _, capability := range []string{"commands", "questions", "queue", "queue_edit", "models", "thinking", "images", "text_attachments"} {
 			if snap.Capabilities[capability] {
 				t.Fatalf("managed Chat advertised write capability %q", capability)
 			}
@@ -148,7 +148,7 @@ export default function(pi){let timer;pi.on('session_start',(_event,ctx)=>{
 			t.Fatal(loadErr)
 		}
 		priorTasks, _ := json.Marshal(tasks)
-		for i, action := range []string{"send", "stop", "command", "answer", "set_model", "set_thinking"} {
+		for i, action := range []string{"send", "stop", "command", "answer", "set_model", "set_thinking", "queue_update", "queue_remove", "queue_resume"} {
 			status, data := request(http.MethodPost, "/commands", map[string]any{"instance": chat.Instance, "session_id": chat.SessionID, "request_id": fmt.Sprintf("11111111-1111-4111-8111-%012d", i), "action": action, "text": "/new", "run_id": "existing-run", "prompt_id": "11111111-1111-4111-8111-111111111111", "value": true, "provider": "devx-faux", "model_id": "faux-1", "level": "high"})
 			var receipt struct {
 				State string `json:"state"`

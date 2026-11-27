@@ -85,7 +85,7 @@ function validCommand(c) {
     && typeof c.request_id === 'string' && c.request_id !== ''
     && typeof c.instance === 'string' && c.instance !== ''
     && typeof c.session_id === 'string'
-    && ['send','stop','command','answer','set_model','set_thinking'].includes(c.action)
+    && ['send','stop','command','answer','set_model','set_thinking','queue_update','queue_remove','queue_resume'].includes(c.action)
 }
 
 export function createPendingStore({ storage = globalThis.sessionStorage, logger = console } = {}) {

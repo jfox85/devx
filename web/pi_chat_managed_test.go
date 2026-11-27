@@ -59,6 +59,9 @@ func TestPiChatManagedReadOnlyDiscoveryAndWriteGuard(t *testing.T) {
 				{"action": "answer", "prompt_id": "6074803c-b397-4dc6-a50e-67ac59c72ead", "value": true},
 				{"action": "set_model", "provider": "faux", "model_id": "two"},
 				{"action": "set_thinking", "level": "high"},
+				{"action": "queue_update", "queue_id": "6074803c-b397-4dc6-a50e-67ac59c72ead", "expected_version": 1, "text": "mutate"},
+				{"action": "queue_remove", "queue_id": "6074803c-b397-4dc6-a50e-67ac59c72ead", "expected_version": 1},
+				{"action": "queue_resume"},
 			} {
 				command["instance"] = "launch-a"
 				command["session_id"] = "pi-session-a"

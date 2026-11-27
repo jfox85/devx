@@ -71,6 +71,10 @@ type piChatWaiting struct {
 	Placeholder string   `json:"placeholder,omitempty"`
 }
 type piChatSnapshot struct {
+	QueuedFollowups   []piChatFollowup    `json:"queued_followups,omitempty"`
+	QueuePaused       bool                `json:"queue_paused,omitempty"`
+	NativePending     bool                `json:"native_pending,omitempty"`
+	QueueError        string              `json:"queue_error,omitempty"`
 	Instance          string              `json:"instance"`
 	SessionID         string              `json:"session_id"`
 	Revision          int64               `json:"revision"`
@@ -90,21 +94,33 @@ type piChatSnapshot struct {
 	ReadOnly          bool                `json:"read_only,omitempty"`
 	Managed           *piChatManagedState `json:"managed,omitempty"`
 }
+type piChatFollowup struct {
+	ID                  string `json:"id"`
+	Version             int64  `json:"version"`
+	Text                string `json:"text"`
+	Status              string `json:"status"`
+	Error               string `json:"error,omitempty"`
+	ImageCount          int    `json:"image_count"`
+	TextAttachmentCount int    `json:"text_attachment_count"`
+}
 type piChatCommand struct {
-	Instance    string                 `json:"instance"`
-	SessionID   string                 `json:"session_id"`
-	RequestID   string                 `json:"request_id"`
-	Action      string                 `json:"action"`
-	Text        string                 `json:"text,omitempty"`
-	RunID       string                 `json:"run_id,omitempty"`
-	Delivery    string                 `json:"delivery,omitempty"`
-	Images      []piChatImage          `json:"images,omitempty"`
-	Attachments []piChatTextAttachment `json:"attachments,omitempty"`
-	PromptID    string                 `json:"prompt_id,omitempty"`
-	Value       json.RawMessage        `json:"value,omitempty"`
-	Provider    string                 `json:"provider,omitempty"`
-	ModelID     string                 `json:"model_id,omitempty"`
-	Level       string                 `json:"level,omitempty"`
+	QueueID            string                 `json:"queue_id,omitempty"`
+	ExpectedVersion    int64                  `json:"expected_version,omitempty"`
+	AcknowledgeUnknown bool                   `json:"acknowledge_unknown,omitempty"`
+	Instance           string                 `json:"instance"`
+	SessionID          string                 `json:"session_id"`
+	RequestID          string                 `json:"request_id"`
+	Action             string                 `json:"action"`
+	Text               string                 `json:"text,omitempty"`
+	RunID              string                 `json:"run_id,omitempty"`
+	Delivery           string                 `json:"delivery,omitempty"`
+	Images             []piChatImage          `json:"images,omitempty"`
+	Attachments        []piChatTextAttachment `json:"attachments,omitempty"`
+	PromptID           string                 `json:"prompt_id,omitempty"`
+	Value              json.RawMessage        `json:"value,omitempty"`
+	Provider           string                 `json:"provider,omitempty"`
+	ModelID            string                 `json:"model_id,omitempty"`
+	Level              string                 `json:"level,omitempty"`
 }
 type piChatReceipt struct {
 	RequestID string               `json:"request_id"`

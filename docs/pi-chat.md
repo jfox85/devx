@@ -23,15 +23,27 @@ your selected view is remembered.
 
 Existing Pi processes are not adopted or restarted. Finish their current turn,
 exit normally, and resume through `devx pi --continue` in the same directory.
-Refresh DevX after updating. Startup templates can use `devx pi -c` for future
+Refresh DevX after updating. Chat displays an update hint when the running
+Pi bridge lacks command or editable-queue capabilities; a frontend update alone
+cannot hot-reload an already running Pi process. Startup templates can use `devx pi -c` for future
 sessions without interrupting existing ones.
 
 ## Conversation features
 
 - Streamed Markdown, visible tool activity, Thinking / Writing / Working status,
   timestamps and completed-message Copy buttons. Private reasoning is omitted.
-- Send and run-bound Stop. While working, queue a follow-up or redirect the
-  current turn through Pi's native input API.
+- Send and run-bound Stop. While working, queue follow-ups or redirect the
+  current turn. Queued follow-ups are durably held by DevX until Pi settles;
+  expand Queued messages to edit or remove them before they start. Edits and
+  removals are bound to an item version, so a race cannot change another input.
+  Attached files are retained when editing text. Redirects use Pi's native
+  input API immediately and cannot be edited after admission.
+- Stop pauses the DevX follow-up queue. Resume queue explicitly when ready.
+  Native messages queued in Terminal remain managed there; DevX never clears
+  or rebuilds Pi's queue. A connection restart preserves unresolved queued
+  drafts as uncertain, without replaying them. Check Terminal before explicitly
+  dismissing an uncertain item. An edit that loses a race remains available
+  to copy back to the composer.
 - Type `/` or open Commands to discover extension commands, skills and prompt
   templates. Suggestions rank command-name prefixes first. Use ↑/↓ to select,
   Tab or Enter to complete, or tap a suggestion; completing never sends. Escape
@@ -104,8 +116,10 @@ carry authenticated requests. Reads reject insecure or symlinked registry data.
 Discovery and commands validate session creation/instance, selected pane, Pi
 session and launch identity. Returning to a shell disconnects the chat.
 
-Launchers exclude `/.devx/pi-chat/` in Git's local `info/exclude`. Private journals
-contain hashes and receipts rather than a duplicate transcript. Do not remove
+Launchers exclude `/.devx/pi-chat/` in Git's local `info/exclude`. Private receipt journals
+contain hashes and receipts rather than a duplicate transcript. Separate private
+queue files retain unsent message text and attachments for recovery; they use
+mode 0600 and the same local runtime exclusion. Do not remove
 runtime files while Pi is running. Browser APIs use DevX's authenticated boundary.
 
 ## Verification

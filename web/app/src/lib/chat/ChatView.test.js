@@ -312,3 +312,33 @@ describe('inline slash autocomplete',()=>{
   const m=await ready(),box=byLabel(m.target,'Message Pi');type(box,'/na');const option=m.target.querySelector('[role="option"][aria-selected="true"]');expect(option).toBeTruthy();expect(box.getAttribute('aria-activedescendant')).toBe(option.id);option.click();await flush();expect(box.value).toBe('/name ');expect(byLabel(m.target,'Command documentation')).toBeTruthy();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
  })
 })
+
+describe('editable follow-up queue',()=>{
+ const queued={id:'queued-one',version:1,text:'Original follow-up',status:'queued'}
+ const queuedSnapshot=patch=>snapshot({revision:2,state:'running',run_id:'run-one',capabilities:{queue:true,queue_edit:true},queued_followups:[queued],...patch})
+ async function ready(handler){const m=render({},handler|| (req=>json({request_id:req.body?.request_id,state:'accepted'})));m.ES.instances[0].emit('snapshot',queuedSnapshot());await flush();return m}
+ it('edits only the selected version, keeping the composer and attachment payload untouched',async()=>{
+  const m=await ready();type(byLabel(m.target,'Message Pi'),'Next draft');byLabel(m.target,'Edit queued message 1').click();await flush();type(byLabel(m.target,'Edit queued message'),'Revised follow-up');buttonByText(m.target,'Save queued message').click();await flush();expect(m.fetchFn.calls.find(c=>c.method==='POST').body).toMatchObject({action:'queue_update',queue_id:'queued-one',expected_version:1,text:'Revised follow-up'});expect(byLabel(m.target,'Message Pi').value).toBe('Next draft')
+ })
+ it('retains an edit if the message starts while editing instead of resending it',async()=>{
+  const m=await ready();byLabel(m.target,'Edit queued message 1').click();await flush();type(byLabel(m.target,'Edit queued message'),'Keep this edit');m.ES.instances[0].emit('snapshot',queuedSnapshot({revision:3,queued_followups:[]}));await flush();expect(byLabel(m.target,'Edit queued message').value).toBe('Keep this edit');expect(buttonByText(m.target,'Save queued message').disabled).toBe(true);expect(buttonByText(m.target,'Copy edit to composer')).toBeTruthy();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+ it('shows pause/resume and sends a version-bound removal',async()=>{
+  const m=await ready();m.ES.instances[0].emit('snapshot',queuedSnapshot({revision:3,queue_paused:true}));await flush();expect(buttonByText(m.target,'Resume queue')).toBeTruthy();byLabel(m.target,'Remove queued message 1').click();await flush();expect(m.fetchFn.calls.find(c=>c.method==='POST').body).toMatchObject({action:'queue_remove',queue_id:'queued-one',expected_version:1})
+ })
+ it('explains why slash commands are unavailable on an older live bridge',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2}));await flush();expect(m.target.textContent).toContain('devx pi --continue');expect(m.target.textContent).toContain('needs an update');expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+})
+
+it('keeps text typed after a queue save while its receipt is delayed',async()=>{
+ let resolveSend;const reply=new Promise(resolve=>{resolveSend=resolve})
+ const m=render({},req=>req.method==='POST'?reply:json({request_id:'req-1',state:'unknown'}))
+ m.ES.instances[0].emit('snapshot',snapshot({revision:2,state:'running',capabilities:{queue:true,queue_edit:true},queued_followups:[{id:'q',version:1,text:'original',status:'queued'}]}));await flush()
+ byLabel(m.target,'Edit queued message 1').click();await flush();type(byLabel(m.target,'Edit queued message'),'submitted edit');buttonByText(m.target,'Save queued message').click();await flush();type(byLabel(m.target,'Edit queued message'),'newer unsaved edit');resolveSend(json({request_id:'req-1',state:'accepted'}));await flush();expect(byLabel(m.target,'Edit queued message').value).toBe('newer unsaved edit')
+})
+
+it('keeps prepared attachments visible and removable alongside the editable queue',async()=>{
+ const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities:{queue:true,queue_edit:true,text_attachments:true},queued_followups:[{id:'q',version:1,status:'queued',text:'later'}]}));await flush()
+ await m.component.addFiles([{name:'notes.md',type:'text/markdown',size:4,text:async()=> 'note'}]);await flush();expect(byLabel(m.target,'Attachments')).toBeTruthy();expect(byLabel(m.target,'Remove notes.md')).toBeTruthy();byLabel(m.target,'Remove notes.md').click();await flush();expect(byLabel(m.target,'Attachments')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+})

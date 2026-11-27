@@ -535,7 +535,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   }
   async function controlCommand(fields) {
     if(destroyed||!state.connected||!state.binding||state.snapshot?.read_only||state.controlPending)return false
-    const flag={answer:'questions',set_model:'models',set_thinking:'thinking'}[fields.action]
+    const flag={answer:'questions',set_model:'models',set_thinking:'thinking',queue_update:'queue_edit',queue_remove:'queue_edit',queue_resume:'queue_edit'}[fields.action]
     if(flag&&!state.snapshot?.capabilities?.[flag])return false
     const command={instance:state.binding.instance,session_id:state.binding.session_id,request_id:uuid(),...fields}
     const record={command,draft:'',createdAt:now(),channel:'control'}
@@ -619,6 +619,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     },
     setModel: (provider,modelId) => state.snapshot?.state==='idle' ? controlCommand({action:'set_model',provider,model_id:modelId}) : Promise.resolve(false),
     setThinking: level => state.snapshot?.state==='idle' ? controlCommand({action:'set_thinking',level}) : Promise.resolve(false),
+    updateQueued: (id,version,text) => controlCommand({action:'queue_update',queue_id:id,expected_version:version,text}),
+    removeQueued: (id,version,acknowledgeUnknown=false) => controlCommand({action:'queue_remove',queue_id:id,expected_version:version,...(acknowledgeUnknown?{acknowledge_unknown:true}:{})}),
+    resumeQueue: () => controlCommand({action:'queue_resume'}),
     setDelivery: delivery => {if(['steer','followUp'].includes(delivery))set({delivery})},
     addAttachment: file => {
       if(state.pending){set({error:'Resolve the previous send before changing its attachments.'});return false}

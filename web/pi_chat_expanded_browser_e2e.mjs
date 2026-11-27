@@ -6,6 +6,8 @@ import { randomUUID } from 'node:crypto';
 
 const [baseURL, outputDir] = process.argv.slice(2);
 mkdirSync(outputDir, { recursive: true });
+const queueOutputDir=join(outputDir,'..','..','queue');
+mkdirSync(queueOutputDir,{recursive:true});
 writeFileSync(join(outputDir,'progress.log'),'');
 const progress=message=>{appendFileSync(join(outputDir,'progress.log'),message+'\n');console.log(message)};
 const browser = await chromium.launch();
@@ -114,12 +116,16 @@ try {
  // A real file input and FileReader path, not a synthetic command payload.
  // Valid 16x16 RGB PNG, including checked chunk CRCs (not a corrupt tiny fixture).
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGNQmVZBEmIY1TCqYfhqAABafDIQkT+pqAAAAABJRU5ErkJggg==','base64');
- await composer.evaluate((element,data)=>{
+ await composer.focus();
+ const pasteDiagnostic=await composer.evaluate((element,data)=>{
   const transfer=new DataTransfer();
   const bytes=Uint8Array.from(atob(data),character=>character.charCodeAt(0));
   transfer.items.add(new File([bytes],'pasted.png',{type:'image/png'}));
-  element.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:transfer}));
+  const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:transfer});
+  element.dispatchEvent(event);
+  return {files:event.clipboardData.files.length,handled:event.defaultPrevented};
  },png.toString('base64'));
+ progress('EXPANDED: PNG paste event '+JSON.stringify(pasteDiagnostic));
  await expect(page.getByLabel('Remove pasted.png',{exact:true})).toHaveCount(1);
  expect(terminalWrites).toHaveLength(0);
  await page.getByLabel('Remove pasted.png',{exact:true}).click();
@@ -162,17 +168,80 @@ try {
  await expect(composer).toHaveValue('new draft survives the interrupted upload');
  expect(commandPosts.filter(command=>command.text===uncertainText)).toHaveLength(1);
  progress('EXPANDED: ambiguous attachment reload retained receipt/files/draft and reconciled without duplicate POST');
- // Queue a follow-up during a real stream and prove it is delivered once.
- await submit('SLOW queue delivery scenario');
+ // DevX owns these follow-ups until Pi is idle, so edits/removals must
+ // never deliver obsolete text into Pi's native queue.
+ await submit('VERYSLOW editable queue ownership scenario');
  await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeEnabled();
- await composer.fill('queued from the Pixel composer');
- await page.getByLabel('Message delivery',{exact:true}).selectOption('followUp');
- await page.getByRole('button',{name:'Queue',exact:true}).click();
- await expect.poll(async()=> (await snapshot()).messages.filter(message=>message.role==='user'&&message.text==='queued from the Pixel composer').length,{timeout:25000}).toBe(1);
+ const originalFirst='queued ORIGINAL first must never execute';
+ const editedFirst='queued EDITED first executes once';
+ const removedSecond='queued REMOVED second must never execute';
+ const third='queued THIRD executes second';
+ for(const text of [originalFirst,removedSecond,third]){
+  await composer.fill(text);
+  await page.getByLabel('Message delivery',{exact:true}).selectOption('followUp');
+  await page.getByRole('button',{name:'Queue',exact:true}).click();
+  await expect(composer).toHaveValue('');
+ }
+ await expect.poll(async()=> (await snapshot()).queued_followups?.length).toBe(3);
+ const staged=await snapshot();
+ expect(staged.capabilities.queue_edit).toBe(true);
+ expect(staged.queued_followups.map(item=>item.text)).toEqual([originalFirst,removedSecond,third]);
+ expect(staged.queued_followups.every(item=>item.status==='queued')).toBe(true);
+ expect(staged.messages.filter(message=>message.role==='user'&&[originalFirst,removedSecond,third].includes(message.text))).toHaveLength(0);
+ const first=staged.queued_followups[0],second=staged.queued_followups[1];
+ const queued=page.getByRole('region',{name:'Queued messages',exact:true});
+ await expect(queued).toBeVisible();
+ const summary=queued.locator('summary');
+ if(await summary.count())await summary.click();
+ await page.getByRole('button',{name:'Edit queued message 1',exact:true}).click();
+ await page.getByRole('textbox',{name:'Edit queued message',exact:true}).fill(editedFirst);
+ await page.screenshot({path:join(queueOutputDir,'queue-edit-mobile.png')});
+ await queued.evaluate(element=>{element.scrollTop=0});
+ await page.screenshot({path:join(queueOutputDir,'queued-mobile.png')});
+ await page.getByRole('button',{name:'Save queued message',exact:true}).click();
+ await expect.poll(async()=> (await snapshot()).queued_followups?.[0]?.text).toBe(editedFirst);
+ const edited=await snapshot();
+ expect(edited.queued_followups[0].version).toBe(first.version+1);
+ // A second browser holding the original version loses the edit race.
+ const stale=await context.request.post(baseURL+'/api/pi-chat/commands?name=pi-chat-e2e&window=0',{headers:{Origin:baseURL},data:{instance:edited.instance,session_id:edited.session_id,request_id:randomUUID(),action:'queue_update',queue_id:first.id,expected_version:first.version,text:'STALE EDIT must never execute'}});
+ expect(stale.status()).toBe(200);expect((await stale.json()).state).toBe('rejected');
+ expect((await snapshot()).queued_followups[0].text).toBe(editedFirst);
+ await page.getByRole('button',{name:'Remove queued message 2',exact:true}).click();
+ await expect.poll(async()=> (await snapshot()).queued_followups?.length).toBe(2);
+ const afterRemove=await snapshot();
+ const staleRemoval=await context.request.post(baseURL+'/api/pi-chat/commands?name=pi-chat-e2e&window=0',{headers:{Origin:baseURL},data:{instance:afterRemove.instance,session_id:afterRemove.session_id,request_id:randomUUID(),action:'queue_remove',queue_id:second.id,expected_version:second.version}});
+ expect(staleRemoval.status()).toBe(200);expect((await staleRemoval.json()).state).toBe('rejected');
+ await page.reload();
+ await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
+ await expect(composer).toBeVisible();
+ await expect.poll(async()=> (await snapshot()).queued_followups?.map(item=>item.text)).toEqual([editedFirst,third]);
+ const restoredQueue=page.getByRole('region',{name:'Queued messages',exact:true});
+ await expect(restoredQueue).toBeVisible();
+ await restoredQueue.locator('summary').click();
+ await expect(restoredQueue).toContainText(editedFirst);
+ await expect(restoredQueue).toContainText(third);
+ await page.screenshot({path:join(outputDir,'editable-queue-mobile.png')});
+ // Stop pauses owned follow-ups instead of unexpectedly starting new work.
+ await page.getByRole('button',{name:'Stop',exact:true}).click();
+ await expect.poll(async()=> (await snapshot()).queue_paused).toBe(true);
  await idle();
- await composer.fill('verify composer remains available after queued admission');
+ expect((await snapshot()).messages.filter(message=>message.role==='user'&&[editedFirst,third].includes(message.text))).toHaveLength(0);
+ await expect(page.getByText('Queue paused',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Resume queue',exact:true})).toBeVisible();
+ await page.screenshot({path:join(queueOutputDir,'queue-paused-mobile.png')});
+ await page.getByRole('button',{name:'Resume queue',exact:true}).click();
+ await expect.poll(async()=> (await snapshot()).messages.filter(message=>message.role==='user'&&message.text===third).length,{timeout:25000}).toBe(1);
+ await idle();
+ const delivered=await snapshot();
+ expect(delivered.messages.filter(message=>message.role==='user'&&message.text===editedFirst)).toHaveLength(1);
+ expect(delivered.messages.filter(message=>message.role==='user'&&[originalFirst,removedSecond,'STALE EDIT must never execute'].includes(message.text))).toHaveLength(0);
+ const order=delivered.messages.filter(message=>message.role==='user'&&[editedFirst,third].includes(message.text)).map(message=>message.text);
+ expect(order).toEqual([editedFirst,third]);
+ await expect.poll(async()=> (await snapshot()).queued_followups?.length??0).toBe(0);
+ await composer.fill('verify composer remains available after queued dispatch');
  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled();
  await expect(page.getByRole('button',{name:'Checked Terminal — edit',exact:true})).toHaveCount(0);
+ progress('EXPANDED: owned queue edit/remove stale races, reconnect, and FIFO dispatch passed; originals never reached Pi');
  // Steer uses the same live Pi queue but interrupts at a tool boundary.
  await submit('SLOW redirect delivery scenario');
  await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeEnabled();
