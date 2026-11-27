@@ -13,7 +13,7 @@
   import { providerLogo } from './providerLogos.js'
   import { modelDisplayName } from './modelDisplayName.js'
   import { imageKey } from './chatImages.js'
-  import { noticeSummary, noticeMetrics } from './subagentNotices.js'
+  import { noticeSummary, noticeMetrics, noticeBadge, resultBadge, resultRuns, noticeDuration, continuationSummary } from './subagentNotices.js'
 
   export let sessionName
   export let windowIndex
@@ -245,6 +245,8 @@
     if(!queueEdit)return
     chat.setDraft(s.draft ? s.draft+'\n\n'+queueEdit.text : queueEdit.text);queueEdit=null;tick().then(()=>inputEl?.focus())
   }
+  const noticeBorder=tone=>tone==='error'?'border-red-400/20 bg-red-400/[0.035]':tone==='success'?'border-emerald-400/20 bg-emerald-400/[0.035]':tone==='warning'?'border-amber-400/20 bg-amber-400/[0.035]':'border-white/10 bg-white/[0.025]'
+  const noticePill=tone=>tone==='error'?'bg-red-400/10 text-red-200':tone==='success'?'bg-emerald-400/10 text-emerald-200':tone==='warning'?'bg-amber-400/10 text-amber-200':'bg-white/5 text-gray-300'
   const sentImages=message=>Array.isArray(message?.images)?message.images.slice(0,8).filter(image=>Number.isInteger(image?.index)&&image.index>=0&&image.index<8):[]
   function observeMessageImages(node,value){
     let current=value,visible=typeof IntersectionObserver==='undefined'
@@ -368,7 +370,16 @@
 
 {#snippet markdown(text, key)}
   {#each parseMarkdown(text) as block, bi}
-    {#if block.type === 'code'}
+    {#if block.type === 'table'}
+      <div role="region" aria-label="Table" aria-description="Scroll horizontally to view additional columns" tabindex="0" class="my-4 max-w-full min-w-0 overflow-x-auto rounded-xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-cyan-400">
+        <table class="w-max min-w-full border-collapse text-[14px] leading-6">
+          <thead class="bg-white/[0.035]"><tr>{#each block.headers as header,column}<th scope="col" style:text-align={block.align[column] || 'left'} class="min-w-[7rem] max-w-[28rem] whitespace-normal break-words px-3 py-2.5 border-b border-white/10 align-top font-medium text-gray-200">{@render inline(header)}</th>{/each}</tr></thead>
+          <tbody>{#each block.rows as row}<tr class="border-b border-white/[0.06] last:border-b-0 even:bg-white/[0.015]">{#each row as cell,column}<td style:text-align={block.align[column] || 'left'} class="min-w-[7rem] max-w-[28rem] whitespace-normal break-words px-3 py-2.5 align-top text-gray-300">{@render inline(cell)}</td>{/each}</tr>{/each}</tbody>
+        </table>
+      </div>
+    {:else if block.type === 'preformatted'}
+      <pre aria-label="Plain text table" tabindex="0" style="tab-size:8" class="my-4 max-w-full overflow-x-auto rounded-xl border border-white/10 bg-white/[0.025] p-3 font-mono text-[13px] leading-6 whitespace-pre">{block.text}</pre>
+    {:else if block.type === 'code'}
       <div class="relative group my-4 rounded-xl border border-white/[0.06] bg-[#0d1220] overflow-hidden">
         <div class="flex items-center justify-between px-3 py-1 border-b border-white/[0.06] text-[12px] text-gray-500">
           <span>{block.lang || 'text'}</span>
@@ -540,7 +551,7 @@
                       {#if tool.streaming}<span class="text-cyan-300/80 animate-pulse">running</span>{/if}
                     </div>
                     {#if tool.text}
-                      <pre class="font-mono max-h-48 overflow-auto whitespace-pre-wrap break-words text-[12px] leading-[1.55] {tool.error ? 'text-red-300/90' : 'text-gray-400'}">{tool.text}</pre>
+                      <pre style="tab-size:8" class="font-mono max-h-48 overflow-auto whitespace-pre text-[12px] leading-[1.55] {tool.error ? 'text-red-300/90' : 'text-gray-400'}">{tool.text}</pre>
                     {/if}
                   </div>
                 {/each}
@@ -568,16 +579,39 @@
               </div>
               {@render messageFooter(item.message, item.id, true)}
             </article>
-          {:else if item.message.subagent_notice && ['attention','activity'].includes(item.message.subagent_notice.kind)}
+          {:else if item.message.subagent_notice && ['attention','activity','results'].includes(item.message.subagent_notice.kind)}
             {@const notice=item.message.subagent_notice}
             {@const metrics=noticeMetrics(notice)}
+            {@const badge=noticeBadge(notice)}
+            {@const runs=resultRuns(notice)}
+            {@const runCount=runs.length+(notice.omitted || 0)}
             <article aria-label="Subagent notice" data-message-id={item.message.id} tabindex="-1" class="min-w-0 max-w-full">
-              <div class={'rounded-2xl border px-4 pt-3 pb-1 space-y-2 '+(notice.kind==='attention'?'border-amber-400/20 bg-amber-400/[0.035]':'border-white/10 bg-white/[0.025]')}>
-                <p class="text-[11px] text-gray-400">Subagent notice</p>
-                <div class="flex items-start justify-between gap-3"><h3 class="min-w-0 text-[16px] leading-6 font-medium text-gray-100 break-words">{notice.agent}</h3><span class={'shrink-0 rounded-full px-2 py-1 text-[11px] '+(notice.kind==='attention'?'bg-amber-400/10 text-amber-200':'bg-white/5 text-gray-300')}><span class="sr-only">Status when reported: </span>{notice.kind==='attention'?'Needs attention':'Still working'}</span></div>
-                <p class="text-[14px] leading-relaxed text-gray-300 whitespace-pre-wrap break-words">{noticeSummary(notice)}</p>
-                {#if notice.signal==='tool_open_threshold'}<p class="text-[12px] text-gray-400">Long-running tools may be intentional.</p>{/if}
-                {#if metrics.length}<p class="flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-gray-400">{#each metrics as metric}<span>{metric}</span>{/each}</p>{/if}
+              <div class={'rounded-2xl border px-4 pt-3 pb-1 space-y-2 '+noticeBorder(badge.tone)}>
+                <p class="text-[11px] text-gray-400">{notice.kind==='results'?'Subagent result'+(runCount>1?'s':''):'Subagent notice'}</p>
+                <div class="flex items-start justify-between gap-3"><h3 class="min-w-0 text-[16px] leading-6 font-medium text-gray-100 break-words">{notice.kind==='results'&&runCount>1?runCount+' agents':notice.agent}</h3><span class={'shrink-0 rounded-full px-2 py-1 text-[11px] '+noticePill(badge.tone)}><span class="sr-only">Status when reported: </span>{badge.label}</span></div>
+                {#if notice.kind==='results'}
+                  <ul aria-label="Subagent outcomes" class="divide-y divide-white/5">
+                    {#each runs as run,index (index)}
+                      {@const outcome=resultBadge(run)}
+                      <li aria-label={'Result for '+run.agent} class="py-3 first:pt-0 last:pb-0 min-w-0 space-y-2">
+                        {#if runCount>1}<div class="flex items-start justify-between gap-3"><h4 class="min-w-0 break-words text-[14px] font-medium text-gray-200">{run.agent}</h4><span class={'shrink-0 rounded-full px-2 py-1 text-[11px] '+noticePill(outcome.tone)}>{outcome.label}</span></div>{/if}
+                        {#if Number.isFinite(run.duration_ms)&&run.duration_ms>=0}<p class="text-[12px] text-gray-400">{noticeDuration(run.duration_ms)} elapsed</p>{/if}
+                        {#if run.summary}<div class="min-w-0 text-[14px] leading-relaxed text-gray-300 break-words">{@render markdown(run.summary,item.id+'-result-'+index)}</div>
+                        {:else if runCount===1}<p class="text-[14px] text-gray-400">{outcome.label==='Needs review'?'Execution completed with items to review.':'See Details for the original report.'}</p>{/if}
+                        {#if run.blockers?.length}<ul aria-label={'Findings for '+run.agent} class="space-y-2">{#each run.blockers as blocker}<li class={'rounded-lg border p-3 text-[13px] leading-relaxed break-words '+(blocker.addressed===true&&!blocker.stalemate?'border-white/10 text-gray-400':'border-amber-400/20 bg-amber-400/5 text-amber-100')}><p class="mb-1 text-[11px]">{blocker.addressed===true&&!blocker.stalemate?'Addressed finding':blocker.stalemate?'Unresolved finding · stalemate':'Unresolved finding'}{blocker.agent&&blocker.agent!==run.agent?' · '+blocker.agent:''}</p>{blocker.summary}</li>{/each}</ul>{/if}
+                        {#if run.blockers_omitted>0}<p class="text-[12px] text-amber-200">Additional findings are in Details.</p>{/if}
+                        {#if run.diagnostics_omitted>0}<p class="text-[12px] text-amber-200">Additional diagnostics are in Details.</p>{/if}
+                        {#if run.has_issues&&!run.blockers?.length&&!run.blockers_omitted&&!run.diagnostics_omitted&&!run.resume_notice&&run.status==='completed'}<p class="text-[12px] text-amber-200">Additional diagnostics need review. See Details.</p>{/if}
+                        {#if run.resume_notice}<p class="text-[12px] text-gray-400">{continuationSummary(run.resume_notice)}</p>{/if}
+                      </li>
+                    {/each}
+                  </ul>
+                  {#if notice.omitted>0}<p class="text-[12px] text-amber-200">{notice.omitted} additional results are in Details.</p>{/if}
+                {:else}
+                  <p class="text-[14px] leading-relaxed text-gray-300 whitespace-pre-wrap break-words">{noticeSummary(notice)}</p>
+                  {#if notice.signal==='tool_open_threshold'}<p class="text-[12px] text-gray-400">Long-running tools may be intentional.</p>{/if}
+                  {#if metrics.length}<p class="flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-gray-400">{#each metrics as metric}<span>{metric}</span>{/each}</p>{/if}
+                {/if}
                 <div class="relative">
                   <details class="min-w-0"><summary aria-label="Subagent notice details" class="min-h-[44px] w-fit max-w-[50%] flex items-center gap-2 cursor-pointer text-[13px] text-gray-400">Details <span aria-hidden="true">▾</span></summary><pre class="max-w-full min-w-0 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-black/15 p-3 mb-3 text-[12px] leading-relaxed text-gray-400" data-message-text>{item.message.text}</pre></details>
                   {#if subagentFeed}<button type="button" aria-label="View subagents" class="absolute top-0 right-0 min-h-[44px] px-2 rounded-lg text-[13px] text-gray-300 hover:bg-white/5" on:click={event=>openSubagents(event.currentTarget)}>View subagents <span aria-hidden="true">›</span></button>{/if}

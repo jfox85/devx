@@ -240,3 +240,30 @@ this presentation. Ordinary assistant/user quotes, unknown custom types and
 unsupported events retain their existing text rendering. Cards also survive
 reload and earlier-history pagination; Terminal and the underlying Pi messages
 remain unchanged.
+
+## Subagent results
+
+Displayed `subagent-notify` completions and failures use the same card layout.
+Single results show the reported outcome, elapsed time and a bounded result
+preview when the producer format can be matched safely. Grouped results list
+each agent and outcome. Mixed, paused, stopped, partial and unknown outcomes stay
+explicit. Unresolved watchdog findings and omitted diagnostics prevent a clean
+success presentation. Continuation messages point to Details without presenting
+raw commands as actions. Silent producer messages remain hidden.
+
+Full original notices and outputs remain available in Details and Copy. Outcome
+badges come from structured metadata, never from a raw heading that happens to
+say “completed”. Grouped output text is not guessed into individual agents.
+
+## Table output
+
+Markdown pipe tables render as aligned headers and cells, including inline
+formatting, code and escaped pipes. Wide tables scroll horizontally within the
+message. Fenced code stays code. Clearly delimited ASCII, Unicode box and
+space-aligned tables preserve their original spacing in monospace; raw tool
+output also retains columns without wrapping. Ambiguous prose is not guessed
+into a table.
+
+Parsing is bounded to 64 columns, 512 semantic rows and 4096 cells. Malformed or
+over-budget table content falls back to preformatted text without silently
+removing data. Copy continues to return the original message text.

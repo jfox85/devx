@@ -10,6 +10,7 @@ export default async function(pi:any){
  if(!modulePath||!controlPath)throw new Error('Subagent fixture requires private control and installed RPC module');
  const {registerSubagentRpcBridge}=await import(pathToFileURL(modulePath).href);
  const {handleSubagentControlNotice}=await import(new URL('./control-notices.js',pathToFileURL(modulePath)).href);
+ const {formatSingleCompletion,formatGroupedCompletion}=await import(new URL('../runs/background/notify.js',pathToFileURL(modulePath)).href);
  let context:any=null,originalSession:string|undefined,control:any={};
  try{originalSession=JSON.parse(readFileSync(controlPath+'.owner.json','utf8')).session}catch{}
  const state:any={baseCwd:process.cwd(),currentSessionId:null,statusProjectionSessionId:null,asyncJobs:new Map(),fleetJobs:new Map(),foregroundControls:new Map(),lastForegroundControlId:null,activeAsyncCapacity:{used:0,limit:8}};
@@ -56,6 +57,38 @@ export default async function(pi:any){
  pi.registerCommand('e2e-unknown-notice',{description:'Emit an unsupported notice type for plain-text fallback',handler:()=>{
   const raw=readFileSync(controlPath+'.notice.txt','utf8');
   pi.sendMessage({customType:'unrecognized_control_notice',content:raw,display:true,details:{event:controlEvent,source:'async',noticeText:raw}},{triggerTurn:false});
+ }});
+ pi.registerCommand('e2e-completion-notices',{description:'Emit actual package completion formats without model wakes',handler:()=>{
+  const detail=(agent:string,status:string,index:number)=>({agent,status,source:'foreground',runId:'8c39cc5c-070e-4d2c-8b1a-'+String(index).padStart(12,'0'),taskInfo:' — inspect fixture output',resultPreview:agent+' fixture result preview.',durationMs:12500,asyncDir:'/private/isolated-fixture/async/'+agent,sessionLabel:'Session',sessionValue:'/private/isolated-fixture/'+agent+'.jsonl'});
+  const cases:any[]=[
+   {key:'completed',details:[detail('fixture-completed','completed',1)],display:true},
+   {key:'failed',details:[detail('fixture-failed','failed',2)],display:true},
+   {key:'review',details:[{...detail('fixture-review','completed',11),watchdogBlockers:[{agent:'fixture-auditor',summary:'A fixture review remains unresolved.',addressed:false,stalemate:false}]}],display:true},
+   {key:'mixed',details:[detail('fixture-group-completed','completed',3),detail('fixture-group-failed','failed',4)],display:true},
+   // Defensive future/partial states must never inherit the formatter's generic completed group heading.
+   {key:'edges',details:[detail('fixture-stopped','stopped',5),detail('fixture-paused','paused',6),detail('fixture-partial','partial',7),detail('fixture-unknown','future_terminal_status',8)],display:true},
+   {key:'hidden',details:[{...detail('fixture-hidden','completed',9),source:'async',resultPreview:'HIDDEN_COMPLETION_SENTINEL'}],display:false},
+   {key:'unknown-type',details:[detail('fixture-unknown-type','completed',10)],display:true,customType:'unrecognized-subagent-notify'},
+  ];
+  const evidence=cases.map(test=>{
+   const raw=test.details.length===1?formatSingleCompletion(test.details[0]):formatGroupedCompletion(test.details);
+   // Match notifyRunDetails: resultPreview is content, never duplicated in public details.runs.
+   const runs=test.details.map(({resultPreview,...run}:any)=>run);
+   pi.sendMessage({customType:test.customType||'subagent-notify',content:raw,display:test.display,details:{runs}},{triggerTurn:false});
+   return {key:test.key,raw,runs,display:test.display,customType:test.customType||'subagent-notify'};
+  });
+  writeFileSync(controlPath+'.completions.json',JSON.stringify(evidence),{mode:0o600});
+ }});
+ pi.registerCommand('e2e-table-output',{description:'Emit deterministic Markdown table and whitespace fixtures without a model turn',handler:()=>{
+  const raw=[
+   'Table fixture', '',
+   '| Key | Command | Notes |','| :--- | :---: | ---: |','| **Bold task** | `git status` | left \\| right |','| Normal task | `go test` | done |','',
+   '| Worker | Model | Long code | Result |','| --- | --- | --- | --- |','| fixture-worker | fixture-model | `'+ 'very_long_code_identifier_'.repeat(12) +'` | complete |','',
+   '```text','| FENCED  | ONLY |','| ------- | ---- |','| keep  2 |  9   |','```','',
+   '+--------------+--------+','| ASCII_LEFT   |    7   |','+--------------+--------+','| keep  spaces |   42   |','+--------------+--------+',
+  ].join('\n');
+  writeFileSync(controlPath+'.tables.txt',raw,{mode:0o600});
+  pi.sendMessage({customType:'fixture-markdown',content:raw,display:true},{triggerTurn:false});
  }});
  pi.registerTool({name:'subagent',label:'Fixture subagent',description:'Deterministic foreground child progress without launching a child provider.',parameters:Type.Object({task:Type.String()}),
   async execute(_id:string,params:any,signal:AbortSignal,onUpdate:any){

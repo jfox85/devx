@@ -119,8 +119,69 @@ function noticeString(value,limit) {
   const text=value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'').trim();
   return text?(boundedText(text,limit)??text):undefined;
 }
+const noticeResultStatuses=new Set(['completed','failed','partial','stopped','paused','rejected','timed_out']);
+function noticeResultStatus(run){return noticeString(run?.agent,128)&&noticeResultStatuses.has(run?.status)?run.status:'unknown';}
+function singleResultPreview(message,run){
+  if(typeof message.content!=='string'||typeof run?.agent!=='string'||run.agent.length>512||/[\r\n]/.test(run.agent)||!noticeResultStatuses.has(run.status)||![undefined,'foreground','async'].includes(run.source))return;
+  const taskInfo=run.taskInfo??'';if(typeof taskInfo!=='string'||taskInfo.length>256||/[\r\n]/.test(taskInfo))return;
+  const lines=message.content.slice(0,8192).split('\n');
+  const kind=run.source==='foreground'?'Detached foreground task':'Background task';
+  if(lines[0]!==`${kind} ${run.status}: **${run.agent}**${taskInfo}`)return;
+  let start=2;
+  if(run.workflowReceiptPath!==undefined){if(typeof run.workflowReceiptPath!=='string'||run.workflowReceiptPath.length>1024||lines[1]!==`Workflow receipt: ${run.workflowReceiptPath}`||lines[2]!=='')return;start=3;}
+  else if(lines[1]!=='')return;
+  if(run.scheduleOrigin!==undefined){const origin=run.scheduleOrigin;if(typeof origin?.id!=='string'||origin.id.length>256||(origin.name!==undefined&&typeof origin.name!=='string'))return;const label=origin.name??origin.id;if(label.length>256||/[\r\n]/.test(label+origin.id)||lines[start]!==`Scheduled run from **${label}** (schedule ${origin.id}).`||lines[start+1]!=='')return;start+=2;}
+  const footer=/^(?:Workflow receipt:|Scheduled run from |Watchdog blockers:|Parallel handoff:|Workflow run:|Child runs:|Child outputs:|Reconciled detached child:|Retention-managed async directory:|Session(?: file| share error)?:|Parent action:)/;
+  const paragraph=[];for(let i=start;i<lines.length&&i<start+24;i++){const line=lines[i];if(!line.trim()||footer.test(line))break;paragraph.push(line);}
+  const preview=paragraph.join('\n');if(/^\s*(?:```|<\/?(?:think|analysis|reasoning)\b|#{1,6}\s+(?:thinking|analysis|reasoning)\b)/i.test(preview))return;
+  return noticeString(preview,512);
+}
+function resultBlockers(run,agent){
+  const source=Array.isArray(run?.watchdogBlockers)?run.watchdogBlockers:[],blockers=[];let issues=false;
+  for(const blocker of source.slice(0,4)){const summary=noticeString(blocker?.summary,512);if(!summary){issues=true;continue;}const item={agent:noticeString(blocker.agent,128)||agent,summary};if(typeof blocker.addressed==='boolean')item.addressed=blocker.addressed;if(typeof blocker.stalemate==='boolean')item.stalemate=blocker.stalemate;if(item.addressed!==true||item.stalemate===true)issues=true;blockers.push(item);}
+  const omitted=source.length-blockers.length;if(omitted)issues=true;
+  return {blockers,omitted,issues};
+}
+function resultErrors(run){
+  const errors=[];for(const child of (Array.isArray(run?.childOutputs)?run.childOutputs:[]).slice(0,8)){const error=noticeString(child?.error,300);if(error){const agent=noticeString(child.agent,128);errors.push(`Error${agent?' ('+agent+')':''}: ${error}`);}}
+  return noticeString(errors.join('\n'),512);
+}
+function resultChildIssues(run){
+  let issues=false,omitted=0,summary;
+  for(const field of ['childOutputs','childRuns']){
+    const rows=Array.isArray(run?.[field])?run[field]:[];omitted+=Math.max(0,rows.length-8);
+    for(const child of rows.slice(0,8))if(child?.status!=='completed'){
+      issues=true;
+      if(!summary){const agent=noticeString(child?.agent,128)||'A child',status=noticeResultStatuses.has(child?.status)?child.status.replaceAll('_',' '):'outcome not confirmed';summary=noticeString(`${agent}: ${status}`,512);}
+    }
+  }
+  return {issues:issues||omitted>0,omitted,summary};
+}
+function projectSubagentResults(message){
+  const source=message.details?.runs;if(!Array.isArray(source)||!source.length)return;
+  const statuses=new Set(source.slice(0,64).map(noticeResultStatus));
+  const status=statuses.size>1?'mixed':source.length>64?'unknown':[...statuses][0];
+  let anyIssues=false;
+  // Inspect a bounded prefix for issue flags even when only the first rows fit.
+  for(const run of source.slice(0,64)){if(resultBlockers(run,'Subagent').issues||resultErrors(run)||resultChildIssues(run).issues)anyIssues=true;}
+  const runs=source.slice(0,8).map(run=>{
+    const agent=noticeString(run?.agent,128)||'Unknown agent',row={agent,status:noticeResultStatus(run)};
+    const blockers=resultBlockers(run,agent),error=resultErrors(run),children=resultChildIssues(run);let summary=error||children.summary;
+    if(!summary&&source.length===1)summary=singleResultPreview(message,run);
+    if(summary)row.summary=summary;
+    if(Number.isSafeInteger(run?.durationMs)&&run.durationMs>=0)row.duration_ms=run.durationMs;
+    const resume=noticeString(run?.resumeNotice,512);if(resume)row.resume_notice=resume;
+    if(blockers.blockers.length)row.blockers=blockers.blockers;if(blockers.omitted)row.blockers_omitted=blockers.omitted;
+    if(children.omitted)row.diagnostics_omitted=children.omitted;
+    if(blockers.issues||error||children.issues)row.has_issues=true;
+    return row;
+  });
+  return {kind:'results',agent:runs.length===1&&source.length===1?runs[0].agent:'Subagents',reason:'Subagent results',status,runs,...(source.length>runs.length?{omitted:source.length-runs.length}:{}),...(anyIssues?{has_issues:true}:{})};
+}
 function projectSubagentNotice(message) {
-  if(message.role!=='custom'||message.display===false||message.customType!=='subagent_control_notice')return;
+  if(message.role!=='custom'||message.display===false)return;
+  if(message.customType==='subagent-notify')return projectSubagentResults(message);
+  if(message.customType!=='subagent_control_notice')return;
   const event=message.details?.event;
   if(!event||!['needs_attention','active_long_running'].includes(event.type))return;
   const agent=noticeString(event.agent,128);if(!agent)return;

@@ -405,3 +405,20 @@ describe('subagent notice cards',()=>{
   const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,messages:[{id:'quoted',role:'assistant',text:raw}]}));await flush();expect(byLabel(m.target,'Subagent notice')).toBeNull();expect(byLabel(m.target,'Pi response').textContent).toContain('Subagent needs attention')
  })
 })
+
+describe('subagent result cards',()=>{
+ const raw='Background tasks completed (2): planner, reviewer\nPrivate run diagnostics and recovery instructions'
+ it('shows each grouped outcome and does not call mixed results completed',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,messages:[{id:'results',role:'assistant',text:raw,subagent_notice:{kind:'results',agent:'Subagents',runs:[{agent:'planner',status:'completed',duration_ms:12000},{agent:'reviewer',status:'failed',summary:'The test suite failed.'}]}}]}));await flush();const card=byLabel(m.target,'Subagent notice');expect(card).toBeTruthy();expect(card.textContent).toContain('Mixed results');expect(byLabel(card,'Result for planner').textContent).toContain('Completed');expect(byLabel(card,'Result for reviewer').textContent).toContain('The test suite failed.');expect(card.querySelector('details').open).toBe(false);expect(card.querySelector('pre').textContent).toBe(raw)
+ })
+ it('keeps unresolved findings visible even when execution completed',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,messages:[{id:'blocked',role:'assistant',text:raw,subagent_notice:{kind:'results',agent:'reviewer',runs:[{agent:'reviewer',status:'completed',has_issues:true,blockers:[{agent:'reviewer',summary:'A regression still needs fixing.',addressed:false}]}]}}]}));await flush();const card=byLabel(m.target,'Subagent notice');expect(card.textContent).toContain('Needs review');expect(card.textContent).toContain('A regression still needs fixing.')
+ })
+})
+
+describe('table output',()=>{
+ it('renders semantic table cells and keeps plain table spacing',async()=>{
+  const raw="| Name | Count |\n| :--- | ---: |\n| **worker** | `12` |\n\n+-------+-------+\n| Name  | Count |\n+-------+-------+\n| alpha |     2 |\n+-------+-------+"
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,messages:[{id:'table',role:'assistant',text:raw}]}));await flush();const table=m.target.querySelector('table');expect(table).toBeTruthy();expect(table.querySelector('th').textContent).toBe('Name');expect(table.querySelector('td strong').textContent).toBe('worker');expect(table.querySelector('td code').textContent).toBe('12');expect(table.querySelectorAll('th')[1].style.textAlign).toBe('right');expect(byLabel(m.target,'Plain text table').textContent).toContain('| alpha |     2 |')
+ })
+})

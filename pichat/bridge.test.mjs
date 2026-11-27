@@ -590,3 +590,33 @@ test('notice summaries are bounded plain text and live replacements clear obsole
  f.chat.event('message_start',{message},f.ctx);assert.ok(f.chat.snapshot().messages.at(-1).subagent_notice);
  f.chat.event('message_end',{message:{role:'custom',customType:'future_notice',content:'plain replacement',details:{event:noticeEvent}}},f.ctx);const final=f.chat.snapshot().messages.at(-1);assert.equal(final.text,'plain replacement');assert.equal(final.subagent_notice,undefined);
 });
+const resultNotice=(runs,content='raw completion details')=>({role:'custom',customType:'subagent-notify',display:true,content,details:{runs}});
+test('visible completion notices become typed results in live and persisted history without exposing source metadata',t=>{
+ const f=fixture(t),runs=[{agent:'reviewer',status:'completed',source:'foreground',durationMs:0,runId:'PRIVATE-ID',asyncDir:'/PRIVATE/path'}],content='Detached foreground task completed: **reviewer**\n\nFound one improvement.\n\nWorkflow run: PRIVATE-ID';
+ f.setEntries([{type:'custom_message',id:'result',display:true,customType:'subagent-notify',content,details:{runs}}]);f.chat.event('session_tree',{},f.ctx);let message=f.chat.snapshot().messages[0];assert.equal(message.text,content);assert.equal(message.subagent_notice.kind,'results');assert.equal(message.subagent_notice.runs[0].summary,'Found one improvement.');assert.equal(message.subagent_notice.runs[0].duration_ms,0);assert.ok(!JSON.stringify(message.subagent_notice).includes('PRIVATE'));
+ f.chat.event('message_start',{message:resultNotice([{agent:'tester',status:'failed'}])},f.ctx);message=f.chat.snapshot().messages.at(-1);assert.equal(message.subagent_notice.runs[0].status,'failed');
+});
+test('completion outcomes come only from structured metadata and mixed or unknown rows are never all completed',t=>{
+ const f=fixture(t);for(const status of ['completed','failed','partial','stopped','paused','rejected','timed_out','future_status']){const n=f.chat.message(resultNotice([{agent:'reviewer',status}],'Background task completed: **reviewer**\n\nAll good.'),'r').subagent_notice;assert.equal(n.runs[0].status,status==='future_status'?'unknown':status);assert.equal(n.status,status==='future_status'?'unknown':status);if(status!=='completed')assert.notEqual(n.runs[0].summary,'All good.');}
+ const group=f.chat.message(resultNotice([{agent:'one',status:'completed'},{agent:'two',status:'failed'}],'Background tasks completed (2)\n\nAmbiguous output'),'g').subagent_notice;assert.equal(group.status,'mixed');assert.equal(group.runs[0].summary,undefined);assert.equal(group.runs[1].summary,undefined);
+});
+test('completed runs retain unresolved blockers, child errors and resume context visibly',t=>{
+ const f=fixture(t),n=f.chat.message(resultNotice([{agent:'workflow',status:'completed',resumeNotice:'Not auto-resumed: parent was stopped',watchdogBlockers:[{agent:'reviewer',summary:'Acceptance remains unmet',addressed:false,stalemate:true}],childOutputs:[{agent:'tester',status:'failed',error:'Tests failed',savedOutputPath:'/PRIVATE/path',preview:'PRIVATE preview'}]}]),'b').subagent_notice;
+ assert.equal(n.has_issues,true);assert.equal(n.runs[0].has_issues,true);assert.equal(n.runs[0].blockers[0].stalemate,true);assert.match(n.runs[0].summary,/Tests failed/);assert.match(n.runs[0].resume_notice,/Not auto-resumed/);assert.ok(!JSON.stringify(n).includes('PRIVATE'));
+});
+test('result cards remain bounded and hidden, quoted, malformed or unknown source notices stay untouched',t=>{
+ const f=fixture(t),runs=Array.from({length:100},()=>({agent:'🤖'.repeat(100),status:'completed',durationMs:-1,watchdogBlockers:Array.from({length:10},()=>({agent:'reviewer',summary:'x'.repeat(2000),addressed:true}))}));
+ const n=f.chat.message(resultNotice(runs),'many').subagent_notice;assert.equal(n.runs.length,8);assert.equal(n.omitted,92);assert.notEqual(n.status,'completed');assert.equal(n.runs[0].blockers.length,4);assert.equal(n.runs[0].blockers_omitted,6);assert.equal(n.has_issues,true);assert.ok(Buffer.byteLength(n.runs[0].agent)<=128);assert.equal(n.runs[0].duration_ms,undefined);
+ assert.equal(f.chat.message({...resultNotice([{agent:'r',status:'completed'}]),display:false},'hidden'),null);for(const source of [{...resultNotice([{agent:'r',status:'completed'}]),role:'user'},{...resultNotice([{agent:'r',status:'completed'}]),customType:'future_completion'},resultNotice([])])assert.equal(f.chat.message(source,'plain').subagent_notice,undefined);
+});
+test('unshown child failures cannot become a clean completed result card',t=>{
+ const f=fixture(t),children=Array.from({length:9},(_,i)=>({agent:'child-'+i,status:i===8?'failed':'completed',...(i===8?{error:'Ninth child failed'}:{})}));
+ const n=f.chat.message(resultNotice([{agent:'workflow',status:'completed',childOutputs:children}]),'overflow').subagent_notice;assert.equal(n.has_issues,true);assert.equal(n.runs[0].has_issues,true);assert.equal(n.runs[0].diagnostics_omitted,1);
+ const explicit=f.chat.message(resultNotice([{agent:'workflow',status:'completed',childRuns:[{agent:'tester',status:'failed'}]}]),'child').subagent_notice;assert.equal(explicit.has_issues,true);assert.match(explicit.runs[0].summary,/failed/);
+});
+test('single result preview follows only verified producer slots and never metadata or reasoning headings',t=>{
+ const f=fixture(t),run={agent:'reviewer',status:'completed',source:'async',workflowReceiptPath:'/PRIVATE/receipt',scheduleOrigin:{id:'nightly',name:'Nightly check'},resultPreview:'PRIVATE metadata preview'};
+ const raw='Background task completed: **reviewer**\nWorkflow receipt: /PRIVATE/receipt\n\nScheduled run from **Nightly check** (schedule nightly).\n\nUseful final result.\n\nChild outputs:\nPRIVATE output paths\n\nParent action: PRIVATE';
+ const n=f.chat.message(resultNotice([run],raw),'single').subagent_notice;assert.equal(n.runs[0].summary,'Useful final result.');assert.ok(!JSON.stringify(n).includes('PRIVATE'));
+ for(const content of [raw.replace('**reviewer**','**different**'),raw.replace('Nightly check','Other schedule'),'Background task completed: **reviewer**\n\n<think>PRIVATE reasoning</think>'])assert.equal(f.chat.message(resultNotice([run],content),'mismatch').subagent_notice.runs[0].summary,undefined);
+});

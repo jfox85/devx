@@ -92,3 +92,52 @@ describe('groupMessages', () => {
     expect(new Set(keys).size).toBe(3)
   })
 })
+
+describe('table blocks',()=>{
+ const flatten=inline=>inline.map(token=>token.text||'').join('')
+ it('parses GFM alignment, inline markup, code pipes and escaped pipes without HTML',()=>{
+  const blocks=parseMarkdown(['| **Name** | Value | Code |','| :--- | ---: | :---: |','| [docs](https://example.com) | a \\| b | `x|y` |'].join('\n'))
+  expect(blocks).toHaveLength(1);expect(blocks[0].type).toBe('table');expect(blocks[0].align).toEqual(['left','right','center']);expect(blocks[0].headers[0]).toEqual([{type:'strong',text:'Name'}]);expect(flatten(blocks[0].rows[0][1])).toBe('a | b');expect(blocks[0].rows[0][2]).toEqual([{type:'code',text:'x|y'}]);expect(blocks[0].rows[0][0][0].href).toBe('https://example.com/')
+ })
+ it('handles optional outside pipes, single columns and short rows conservatively',()=>{
+  expect(parseMarkdown('A | B\n--- | ---\none | two')[0].rows[0].map(flatten)).toEqual(['one','two'])
+  const one=parseMarkdown('| Only |\n| --- |\n| value |')[0];expect(one.headers).toHaveLength(1);expect(one.rows[0].map(flatten)).toEqual(['value'])
+  const short=parseMarkdown('| A | B | C |\n| --- | --- | --- |\n| one | two |')[0];expect(short.rows[0].map(flatten)).toEqual(['one','two',''])
+ })
+ it('preserves extra columns and overly wide tables verbatim rather than silently dropping data',()=>{
+  const ragged='| A | B |\n| --- | --- |\n| one | two | EXTRA |';expect(parseMarkdown(ragged)).toEqual([{type:'preformatted',text:ragged}])
+  const header='|'+Array.from({length:65},(_,i)=>' c'+i+' |').join(''),separator='|'+Array(65).fill(' --- |').join(''),wide=header+'\n'+separator;expect(parseMarkdown(wide)).toEqual([{type:'preformatted',text:wide}])
+ })
+ it('separates adjacent prose, streams incomplete delimiters safely and preserves fenced code',()=>{
+  const blocks=parseMarkdown('Before\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nAfter');expect(blocks.map(block=>block.type)).toEqual(['para','table','para'])
+  expect(parseMarkdown('| A | B |\n| --- | :')[0].type).toBe('para');expect(parseMarkdown('| A | B |\n| --- | --- |')[0].rows).toEqual([])
+  const code='| A | B |\n| --- | --- |\n| 1 | 2 |';expect(parseMarkdown('```text\n'+code+'\n```')).toEqual([{type:'code',lang:'text',text:code}])
+  expect(parseMarkdown('Title\n---').some(block=>block.type==='table')).toBe(false)
+ })
+ it('preserves clear ASCII and Unicode boxes and aligned dashed tables as exact monospaced text',()=>{
+  for(const text of ['+------+-------+\n| Name | State |\n+------+-------+\n| A    | ready |\n+------+-------+','┌──────┬───────┐\n│ Name │ State │\n├──────┼───────┤\n│ A    │ ready │\n└──────┴───────┘','Name      State\n--------  ------\nreviewer  ready '])expect(parseMarkdown(text)).toEqual([{type:'preformatted',text}])
+  expect(parseMarkdown('Alice  likes coffee\nBob    prefers tea')[0].type).toBe('para')
+ })
+ it('bounds semantic row counts and keeps overflow content intact',()=>{
+  const rows=Array.from({length:520},(_,i)=>'| value-'+i+' |'),blocks=parseMarkdown(['| Header |','| --- |',...rows].join('\n'));expect(blocks[0].rows).toHaveLength(512);expect(blocks[1]).toEqual({type:'preformatted',text:rows.slice(512).join('\n')})
+ })
+})
+
+describe('table and code edge cases',()=>{
+ it('keeps multi-backtick literal pipes and embedded backticks as one code span',()=>{
+  const table=parseMarkdown('| Name | Code |\n| --- | --- |\n| a | ``x`|y`` |')[0];expect(table.rows[0][1]).toEqual([{type:'code',text:'x`|y'}]);expect(parseInline('``x`y')).toEqual([{type:'text',text:'``x`y'}]);expect(parseInline('` a `')).toEqual([{type:'code',text:'a'}])
+ })
+ it('recognizes rounded box borders and a streaming box ending at a newline',()=>{
+  const rounded='╭───┬───╮\n│ A │ B │\n╰───┴───╯';expect(parseMarkdown(rounded)).toEqual([{type:'preformatted',text:rounded}]);const partial='+---+---+\n| A | B |';expect(parseMarkdown(partial+'\n')[0]).toEqual({type:'preformatted',text:partial})
+ })
+ it('bounds total semantic cells as well as rows while preserving overflow',()=>{
+  const columns=32,head='|'+Array(columns).fill(' Head |').join(''),separator='|'+Array(columns).fill(' --- |').join(''),row='|'+Array(columns).fill(' value |').join('');const blocks=parseMarkdown([head,separator,...Array(140).fill(row)].join('\n'));expect(blocks[0].rows.length*columns).toBeLessThanOrEqual(4096);expect(blocks[1].text.split('\n')).toHaveLength(12)
+ })
+})
+
+// GFM example 199 permits delimiter cells containing a single hyphen.
+it('accepts short GFM delimiters with optional alignment colons',()=>{
+ const table=parseMarkdown('| abc | defghi |\n:-: | -----------:\nbar | baz')[0]
+ expect(table.type).toBe('table');expect(table.align).toEqual(['center','right'])
+ expect(table.rows[0]).toEqual([[{type:'text',text:'bar'}],[{type:'text',text:'baz'}]])
+})
