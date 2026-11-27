@@ -22,7 +22,7 @@ windows:
       - cd /workspace
       - export SESSION_NAME={{.Name}}
     panes:
-      - 'pi -c'
+      - 'devx pi -c'
 
   # The web UI runs as a single containerized devx service. Panes run inside the
   # container via docker exec (paths are container-internal: /workspace). The

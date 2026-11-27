@@ -20,7 +20,11 @@
 //
 // State is exposed through a Svelte-store-compatible subscribe().
 
-import { createDraftStore, createPendingStore } from './chatStorage.js'
+import { createDraftStore, createPendingStore, createAttachmentStore } from './chatStorage.js'
+
+import { piChatFetch, PiChatEventSource } from '../piChatTransport.js'
+import { classifySlash } from './chatCommands.js'
+import { attachmentPayload, validateAttachments } from './chatAttachments.js'
 
 export const MAX_TEXT_BYTES = 64 * 1024
 export const RECEIPT_GRACE_MS = 5000 // retained for consumers; never proves non-delivery
@@ -52,8 +56,8 @@ function isSnapshot(s) {
 }
 
 export function createPiChatController({ sessionName, windowIndex, initial = null, onBindingChange = null, deps = {} } = {}) {
-  const fetchFn = deps.fetch || ((...args) => globalThis.fetch(...args))
-  const EventSourceImpl = deps.EventSource || globalThis.EventSource
+  const fetchFn = deps.fetch || piChatFetch
+  const EventSourceImpl = deps.EventSource || PiChatEventSource
   const uuid = deps.uuid || defaultUuid
   const now = deps.now || (() => Date.now())
   const onUnauthorized = deps.onUnauthorized || defaultUnauthorized
@@ -61,6 +65,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   const drafts = createDraftStore({ storage: deps.localStorage ?? browserStorage('localStorage'), logger })
   const pendingStore = createPendingStore({ storage: deps.sessionStorage ?? browserStorage('sessionStorage'), logger })
 
+  const attachmentDrafts = createAttachmentStore({ storage: deps.sessionStorage ?? browserStorage('sessionStorage'), logger })
+  const controlKey = String(windowIndex) + ':control'
+  let catalogAbort = null, historyAbort = null, historyGeneration = 0, olderMessages = [], catalogAttemptedInstance = null
   const win = String(windowIndex ?? '')
   const baseQuery = () => new URLSearchParams({ name: sessionName, window: win })
 
@@ -76,6 +83,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   let checking = null
   let receiptAttempt = 0
   const commandsInFlight = new Set()
+  const completionWaiters = new Map()
   let stopRequestedFor = null
   let echoBaseline = null // user message ids present when the echoed send was issued
 
@@ -95,12 +103,15 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     tooLong: false,
     canSend: false,
     canStop: false,
+    attachments: [], delivery: 'followUp', catalog: null, catalogLoading: false, catalogError: '',
+    commandResult: '', commandHandoff: '', controlPending: null, answeredPromptId: null,
+    historyLoading: false, historyError: '', historyBefore: null, historyHasMore: false,
   }
 
   function derive(s) {
     const snap = s.snapshot
     const tooLong = encoder.encode(s.draft).length > MAX_TEXT_BYTES
-    const live = s.connected && s.phase === 'live' && !!s.binding && !!snap
+    const live = s.connected && s.phase === 'live' && !!s.binding && !!snap && !snap.read_only
     const pending = s.pending
       ? { ...s.pending, instanceChanged: !!s.binding && s.pending.command.instance !== s.binding.instance }
       : null
@@ -108,7 +119,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       ...s,
       pending,
       tooLong,
-      canSend: live && snap.state === 'idle' && !snap.waiting && !!s.draft.trim() && !tooLong && !s.pending,
+      canSend: live && !snap.waiting && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
       canStop: live && snap.state !== 'idle' && typeof snap.run_id === 'string' && snap.run_id !== ''
         && !s.stopping && stopRequestedFor !== snap.run_id,
     }
@@ -133,14 +144,37 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       return
     }
     const patch = { binding: { ...binding } }
+    const pending=state.pending
+    const origin=pending?.origin || prev
+    const nativeNew=pending?.command.action==='command'&&/^\s*\/new(?:\s|$)/.test(pending.command.text||'')
+    const sourceMatches=origin&&origin.session_id===pending?.command.session_id&&(
+      pending?.origin ? origin.instance===pending.command.instance : true
+    )
+    const samePane=origin?.pane_id===binding.pane_id&&origin?.window_id===binding.window_id
+    if(nativeNew&&sourceMatches&&samePane&&binding.session_id!==pending.command.session_id&&binding.instance!==pending.command.instance){
+      // The host remounts Chat on a launch change. The durable origin, rather
+      // than the previous transient discovery result, proves this /new intent
+      // belongs to the same pane. Never infer delivery for other commands or
+      // ordinary sends, or for a different pane merely shown in this window.
+      if(storedPendingMatches(pending.command.request_id)&&pendingStore.clear(sessionName,windowIndex)){
+        patch.pending=null;patch.echo=null;patch.commandResult='Started a new conversation'
+      }
+    }
     if (!prev || prev.session_id !== binding.session_id) {
       patch.draft = switchDraftSession(binding.session_id)
       patch.failedText = null
+      patch.attachments = attachmentDrafts.get(binding.session_id)
     }
     if (!prev || prev.instance !== binding.instance) {
+      for(const waiter of completionWaiters.values()){clearTimeout(waiter.timer);waiter.resolve(false)}
+      completionWaiters.clear()
       patch.snapshot = null
       stopRequestedFor = null
       patch.echo = null
+      patch.catalog = null; patch.catalogLoading=false; patch.historyLoading=false; catalogAttemptedInstance=null
+      olderMessages = []; historyGeneration++
+      patch.historyBefore = null; patch.historyHasMore = false
+      catalogAbort?.abort(); catalogAbort = null; historyAbort?.abort(); historyAbort = null
     }
     set(patch)
     if (prev && onBindingChange) onBindingChange({ ...binding })
@@ -157,7 +191,16 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if (landed) { echo = null; echoBaseline = null }
     }
     if (stopRequestedFor && snap.run_id !== stopRequestedFor) stopRequestedFor = null
-    set({ snapshot: snap, messages: snap.messages, echo })
+    if (current && (current.history_generation !== snap.history_generation || (olderMessages.length && current.history_cursor !== snap.history_cursor && !current.messages?.some(old => snap.messages.some(message => message.id === old.id))))) {
+      olderMessages = []; historyGeneration++; historyAbort?.abort(); historyAbort = null
+      set({ historyBefore: null, historyHasMore: !!snap.history_has_more, historyLoading: false })
+    }
+    const merged = new Map([...olderMessages, ...snap.messages].map(message => [message.id, message]))
+    set({ snapshot: snap, messages: [...merged.values()], echo,
+      ...(!olderMessages.length ? { historyBefore: snap.history_cursor || null, historyHasMore: !!snap.history_has_more } : {}),
+    })
+    if (snap.capabilities && !state.catalog && !catalogAbort && catalogAttemptedInstance!==snap.instance) loadCatalog()
+
     return true
   }
 
@@ -191,7 +234,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       acceptSnapshot(snap)
       attempt = 0
       set({ connected: true, phase: 'live', error: state.phase === 'live' ? state.error : '' })
-      if (state.pending?.status === 'unknown') checkPending()
+      if (state.pending?.status === 'unknown' || state.controlPending?.status==='unknown') checkPending()
     })
 
     stream.addEventListener('offline', event => {
@@ -285,7 +328,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       try { body = await res.json() } catch { body = null }
       if (res.status === 401) onUnauthorized()
       if (body && (body.state === 'accepted' || body.state === 'rejected') && (!body.request_id || body.request_id === command.request_id)) {
-        return { state: body.state, error: body.error || '' }
+        return { state: body.state, error: body.error || '', result: body.result }
       }
       // A 4xx without a receipt means the API refused the command before
       // forwarding it (validation, binding mismatch, auth, size). Anything else
@@ -315,30 +358,46 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if (!drafts.get(sessionId)) { drafts.set(sessionId, text); drafts.flush() }
   }
 
-  function storedPendingMatches(requestId) {
-    return pendingStore.load(sessionName, windowIndex)?.command.request_id === requestId
+  function storedPendingMatches(requestId, control = false) {
+    return pendingStore.load(sessionName, control ? controlKey : windowIndex)?.command.request_id === requestId
   }
+  function pendingKey(record) { return record.channel === 'control' ? controlKey : windowIndex }
+
 
   function settle(record, outcome) {
     // A remounted controller now owns this window's draft and pending record.
     // Leave reconciliation to that owner; stale callbacks must not write.
     if (destroyed) return
     const id = record.command.request_id
-    const isCurrent = state.pending?.command.request_id === id
+    const control = record.channel === 'control'
+    const field = control ? 'controlPending' : 'pending'
+    const isCurrent = state[field]?.command.request_id === id
     if (outcome.state === 'accepted') {
       receiptAttempt = 0
-      if (storedPendingMatches(id)) pendingStore.clear(sessionName, windowIndex)
-      if (isCurrent) set({ pending: null, error: '', echo: null })
+      const ownsJournal=storedPendingMatches(id,control)
+      if(isCurrent&&ownsJournal) {
+        // Remove only this request's file IDs before removing its receipt.
+        // If storage becomes unavailable, keep the receipt for a later GET.
+        const ids=new Set(record.attachment_ids || record.attachments?.map(file=>file.id) || [])
+        const remaining=attachmentDrafts.get(record.command.session_id).filter(file=>!ids.has(file.id))
+        const filesSaved=!ids.size || attachmentDrafts.set(record.command.session_id,remaining)
+        const receiptCleared=filesSaved&&pendingStore.clear(sessionName,pendingKey(record))
+        if(!receiptCleared){set({[field]:{...state[field],status:'unknown'},error:'Pi received this request, but its saved record could not be updated. Reload before sending again.'});resolveCompletion(record,false);return}
+        if(!control&&state.binding?.session_id===record.command.session_id)set({attachments:remaining})
+      }
+      if (isCurrent) set({ [field]: null, error: '', ...(!control ? {echo:null} : {}), ...(outcome.result?.text ? {commandResult:outcome.result.text} : {}), ...(record.command.action==='answer' ? {answeredPromptId:record.command.prompt_id} : {}) })
+      resolveCompletion(record,sameBinding(record.command,state.binding))
       return
     }
     if (outcome.state === 'rejected') {
       receiptAttempt = 0
-      if (storedPendingMatches(id)) pendingStore.clear(sessionName, windowIndex)
-      if (isCurrent) set({ pending: null, echo: null, error: outcome.error || 'Pi did not accept the message' })
-      restoreText(record.command.session_id, record.draft)
+      if (storedPendingMatches(id, control)) pendingStore.clear(sessionName, pendingKey(record))
+      if (isCurrent) set({ [field]: null, ...(!control ? {echo:null} : {}), error: outcome.error || 'Pi did not accept the request' })
+      if (!control) { restoreText(record.command.session_id, record.draft); restoreAttachments(record) }
+      resolveCompletion(record,false)
       return
     }
-    if (isCurrent) set({ pending: { ...state.pending, status: 'unknown' } })
+    if (isCurrent) set({ [field]: { ...state[field], status: 'unknown' } })
     receiptAttempt = 0
     scheduleReceiptCheck(record)
   }
@@ -354,14 +413,31 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if (destroyed || !state.canSend) return false
     const text = state.draft
     const binding = state.binding
-    const command = { instance: binding.instance, session_id: binding.session_id, request_id: uuid(), action: 'send', text }
-    const record = { command, draft: text, createdAt: now() }
+    const slash = classifySlash(text, state.catalog?.commands)
+    if (slash === 'unknown' || slash === 'terminal') {
+      set({ commandHandoff: text, error: slash === 'unknown' ? 'This command is not available in Chat. Use Terminal to run it.' : 'This command needs Terminal.' })
+      return false
+    }
+    const action = slash === 'native' ? 'command' : 'send'
+    if (action==='command' && !state.snapshot.capabilities?.commands) return false
+    if (action==='command' && state.attachments.length) {set({error:'Remove attachments before running a command.'});return false}
+    const command = { instance: binding.instance, session_id: binding.session_id, request_id: uuid(), action, text,
+      ...(action==='send' ? attachmentPayload(state.attachments) : {}),
+      ...(action==='send' && state.snapshot.state!=='idle' ? {delivery:state.delivery} : {}),
+    }
+    const record = { command, origin:{instance:binding.instance,session_id:binding.session_id,pane_id:binding.pane_id,window_id:binding.window_id}, draft: text, attachment_ids: state.attachments.map(file=>file.id), createdAt: now() }
+
     // Persist before the request leaves the page: if the tab dies mid-POST,
     // the reload reconciles this request_id instead of offering a resend.
-    pendingStore.save(sessionName, windowIndex, record)
+    if(state.attachments.length&&!attachmentDrafts.set(binding.session_id,state.attachments)) {
+      set({error:'Could not save the attachments safely. Remove files or free browser storage before sending.'});return false
+    }
+    if(!pendingStore.save(sessionName,windowIndex,record)) {
+      set({error:'Could not save this send safely. Nothing was sent. Free browser storage or reload and try again.'});return false
+    }
     echoBaseline = new Set(state.messages.filter(m => m?.role === 'user').map(m => m.id))
     drafts.clear(binding.session_id)
-    set({ draft: '', error: '', failedText: null, pending: { ...record, status: 'sending' }, echo: { text, request_id: command.request_id } })
+    set({ draft: '', error: '', commandHandoff: '', commandResult: '', failedText: null, pending: { ...record, status: 'sending' }, echo: { text, request_id: command.request_id } })
 
     let outcome
     try {
@@ -396,8 +472,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     return false
   }
 
-  async function runReceiptCheck() {
-    const record = state.pending
+  async function runReceiptCheck(record) {
     if (!record || record.status !== 'unknown' || !state.connected || !state.binding) return
     if (record.command.instance !== state.binding.instance) return // can't be checked; user must dismiss
     const q = baseQuery()
@@ -417,20 +492,20 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       clearTimeout(deadline)
       if (receiptAbort === controller) receiptAbort = null
     }
-    if (destroyed || state.pending?.command.request_id !== record.command.request_id) return
+    if (destroyed || (record.channel==='control' ? state.controlPending : state.pending)?.command.request_id !== record.command.request_id) return
     if (res.status === 401) { onUnauthorized(); return }
     // Absence is not a delivery fence. A delayed original POST can arrive
     // after this GET, so never restore/unlock the draft based on a 404.
     if (res.status === 404) return
     if (!res.ok) return
-    if (body?.state === 'accepted' || body?.state === 'rejected') settle(record, { state: body.state, error: body.error || '' })
+    if (body?.state === 'accepted' || body?.state === 'rejected') settle(record, { state: body.state, error: body.error || '', result:body.result })
   }
 
   function checkPending() {
     if (destroyed) return Promise.resolve()
-    if (!checking) checking = runReceiptCheck().finally(() => {
+    if (!checking) checking = Promise.all([state.pending,state.controlPending].filter(Boolean).map(runReceiptCheck)).finally(() => {
       checking = null
-      const record = state.pending
+      const record = [state.pending,state.controlPending].find(record=>record?.status==='unknown'&&record.command.instance===state.binding?.instance)
       if (!destroyed && record?.status === 'unknown' && state.connected && record.command.instance === state.binding?.instance) scheduleReceiptCheck(record)
     })
     return checking
@@ -443,6 +518,70 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if (receiptTimer !== null) { clearTimeout(receiptTimer); receiptTimer = null }
     set({ pending: null, echo: null })
     restoreText(record.command.session_id, record.draft)
+    restoreAttachments(record)
+  }
+
+  function restoreAttachments(record) {
+    if (!record.attachments?.length) return
+    const existing=attachmentDrafts.get(record.command.session_id)
+    const merged=[...new Map([...record.attachments,...existing].map(file=>[file.id,file])).values()]
+    if(validateAttachments(merged)){set({error:'The previous attachments were not sent. Check Terminal before adding them again.'});return}
+    attachmentDrafts.set(record.command.session_id,merged)
+    if(state.binding?.session_id===record.command.session_id)set({attachments:merged})
+  }
+  function resolveCompletion(record,accepted) {
+    const waiter=completionWaiters.get(record.command.request_id)
+    if(waiter){clearTimeout(waiter.timer);completionWaiters.delete(record.command.request_id);waiter.resolve(accepted)}
+  }
+  async function controlCommand(fields) {
+    if(destroyed||!state.connected||!state.binding||state.snapshot?.read_only||state.controlPending)return false
+    const flag={answer:'questions',set_model:'models',set_thinking:'thinking'}[fields.action]
+    if(flag&&!state.snapshot?.capabilities?.[flag])return false
+    const command={instance:state.binding.instance,session_id:state.binding.session_id,request_id:uuid(),...fields}
+    const record={command,draft:'',createdAt:now(),channel:'control'}
+    if(!pendingStore.save(sessionName,controlKey,record)) {set({error:'Could not save this request safely. Nothing was sent. Free browser storage or reload and try again.'});return false}
+    const completion=new Promise(resolve=>{
+      const timer=setTimeout(()=>{completionWaiters.delete(command.request_id);resolve(false)},30000)
+      completionWaiters.set(command.request_id,{resolve,timer})
+    })
+    set({controlPending:{...record,status:'sending'},error:''})
+    let outcome
+    try{outcome=await postCommand(command)}catch{outcome={state:'unknown'}}
+    settle(record,outcome)
+    return completion
+  }
+  async function loadCatalog() {
+    if(destroyed||!state.binding||catalogAbort)return
+    const binding={...state.binding},controller=new AbortController();catalogAbort=controller;catalogAttemptedInstance=binding.instance
+    set({catalogLoading:true,catalogError:''})
+    const deadline=setTimeout(()=>controller.abort(),5000)
+    try {
+      const q=baseQuery();q.set('instance',binding.instance)
+      const response=await fetchFn(`/api/pi-chat/capabilities?${q}`,{credentials:'same-origin',signal:controller.signal})
+      if(!response.ok)throw new Error('Could not load Pi controls. Try again.')
+      const data=await response.json()
+      if(destroyed||catalogAbort!==controller||!sameBinding(binding,state.binding))return
+      if(data.instance!==binding.instance||data.session_id!==binding.session_id)throw new Error('Pi changed. Reconnect to load its controls.')
+      set({catalog:data})
+    }catch(error){if(!destroyed&&catalogAbort===controller)set({catalogError:error.message||'Could not load Pi controls.'})}
+    finally{clearTimeout(deadline);if(catalogAbort===controller){catalogAbort=null;if(!destroyed)set({catalogLoading:false})}}
+  }
+  async function loadOlder() {
+    if(destroyed||!state.connected||!state.binding||!state.historyHasMore||historyAbort)return false
+    const binding={...state.binding},generation=historyGeneration,controller=new AbortController();historyAbort=controller
+    const q=baseQuery();q.set('instance',binding.instance);q.set('limit','50');if(state.historyBefore)q.set('before',state.historyBefore)
+    set({historyLoading:true,historyError:''});const deadline=setTimeout(()=>controller.abort(),8000)
+    try {
+      const response=await fetchFn(`/api/pi-chat/history?${q}`,{credentials:'same-origin',signal:controller.signal})
+      if(!response.ok)throw new Error(response.status===409?'History changed. Reconnect before loading earlier messages.':'Could not load earlier messages. Try again.')
+      const data=await response.json()
+      if(destroyed||historyAbort!==controller||!sameBinding(binding,state.binding)||historyGeneration!==generation)return false
+      if(data.instance!==binding.instance||data.session_id!==binding.session_id||!Array.isArray(data.messages)||data.history_generation!==state.snapshot?.history_generation)throw new Error('Pi changed. Reconnect before loading history.')
+      olderMessages=[...new Map([...data.messages,...olderMessages].map(message=>[message.id,message])).values()]
+      const messages=[...new Map([...olderMessages,...state.snapshot.messages].map(message=>[message.id,message])).values()]
+      set({messages,historyBefore:data.before||null,historyHasMore:!!data.has_more});return true
+    }catch(error){if(!destroyed&&historyAbort===controller)set({historyError:error.message||'Could not load earlier messages.'});return false}
+    finally{clearTimeout(deadline);if(historyAbort===controller){historyAbort=null;if(!destroyed)set({historyLoading:false})}}
   }
 
   // ---- public API ----------------------------------------------------------
@@ -458,6 +597,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       started = true
       const stored = pendingStore.load(sessionName, windowIndex)
       if (stored) set({ pending: { ...stored, status: 'unknown' } })
+      const control = pendingStore.load(sessionName, controlKey)
+      if (control) set({controlPending:{...control,channel:'control',status:'unknown'}})
       if (initial && typeof initial === 'object' && 'available' in initial) applyDiscovery(initial)
       else discover()
     },
@@ -470,6 +611,26 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
 
     send,
     stop,
+    loadCatalog, loadOlder,
+    answer: (promptId,value) => {
+      const prompt=state.snapshot?.waiting
+      if (!prompt?.id || prompt.id!==promptId || state.answeredPromptId===promptId || state.controlPending) return Promise.resolve(false)
+      return controlCommand({action:'answer',prompt_id:promptId,value})
+    },
+    setModel: (provider,modelId) => state.snapshot?.state==='idle' ? controlCommand({action:'set_model',provider,model_id:modelId}) : Promise.resolve(false),
+    setThinking: level => state.snapshot?.state==='idle' ? controlCommand({action:'set_thinking',level}) : Promise.resolve(false),
+    setDelivery: delivery => {if(['steer','followUp'].includes(delivery))set({delivery})},
+    addAttachment: file => {
+      if(state.pending){set({error:'Resolve the previous send before changing its attachments.'});return false}
+      const files=[...state.attachments,file],error=validateAttachments(files)
+      if(error){set({error});return false}
+      const saved=attachmentDrafts.set(state.binding?.session_id,files);set({attachments:files,error:saved?'':'Could not save this attachment. Remove files or free browser storage before sending.'});return saved
+    },
+    removeAttachment: id => {if(state.pending){set({error:'Resolve the previous send before changing its attachments.'});return false};const files=state.attachments.filter(file=>file.id!==id);attachmentDrafts.set(state.binding?.session_id,files);set({attachments:files})},
+    showError: error => set({error}),
+    clearCommandResult: () => set({commandResult:'',commandHandoff:''}),
+    dismissControlPending: () => {if(state.controlPending?.status==='unknown'){resolveCompletion(state.controlPending,false);pendingStore.clear(sessionName,controlKey);set({controlPending:null})}},
+
     checkPending,
     dismissPending,
 
@@ -488,6 +649,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // Existing SSE connections can appear live after the browser goes
       // offline. Fence their callbacks immediately; keep history and drafts.
       closeStream()
+      catalogAbort?.abort();catalogAbort=null;historyAbort?.abort();historyAbort=null
+      set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()
       if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null }
@@ -503,6 +666,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // A suspended mobile browser can retain a live-looking but dead socket.
       // Replace it even without onerror and fetch an authoritative snapshot.
       closeStream()
+      catalogAbort?.abort();catalogAbort=null;historyAbort?.abort();historyAbort=null
+      set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()
       if (state.pending?.status === 'sending') set({ pending: { ...state.pending, status: 'unknown' } })
@@ -516,10 +681,15 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     destroy() {
       if (destroyed) return
       drafts.flush()
+      catalogAbort?.abort(); historyAbort?.abort()
+      for(const waiter of completionWaiters.values()){clearTimeout(waiter.timer);waiter.resolve(false)}
+      completionWaiters.clear()
       destroyed = true
       for (const controller of commandsInFlight) controller.abort()
       commandsInFlight.clear()
       closeStream()
+      catalogAbort?.abort();catalogAbort=null;historyAbort?.abort();historyAbort=null
+      set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) { receiptAbort.abort(); receiptAbort = null }
       if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null }

@@ -245,6 +245,7 @@
   // iframe has focus is handled by the bridge script injected into the ttyd
   // page, which forwards to Terminal.svelte via postMessage.
   function handleGlobalPaste(e) {
+    if(e.defaultPrevented)return
     if (!activeSession || !terminalComponent) return
     for (const item of (e.clipboardData?.items || [])) {
       if (item.kind === 'file' && item.type.startsWith('image/')) {

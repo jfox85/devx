@@ -1,0 +1,20 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {validateContainerRequest,publicIdentity,readPrivateRegistry} from './container-proxy.mjs';
+import {mkdtempSync,writeFileSync,rmSync,realpathSync,symlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const base={pane_id:'%1',worktree:'/host/work',session_instance:'session-one',session_created_at:'2026-11-27T00:00:00Z',container_id:'a'.repeat(64)};
+test('proxy allows only fixed operations/routes and identity',()=>{
+ for(const [method,path] of [['GET','/snapshot'],['GET','/capabilities'],['GET','/history?limit=10&before=entry_one'],['GET','/commands?request_id=11111111-1111-4111-8111-111111111111'],['POST','/commands']])assert.doesNotThrow(()=>validateContainerRequest({...base,operation:'request',instance:'launch',session_id:'pi-one',method,path,body:method==='POST'?'{}':undefined}));
+ for(const change of [{path:'http://evil/snapshot'},{path:'/../../secret'},{path:'/snapshot?token=secret'},{method:'DELETE',path:'/snapshot'},{path:'/history?limit=1000'},{pane_id:'../../secret'}])assert.throws(()=>validateContainerRequest({...base,operation:'request',instance:'launch',session_id:'pi-one',method:'GET',path:'/snapshot',...change}));
+});
+test('identity never exposes socket credentials',()=>{const value=publicIdentity({...base,instance:'launch',session_id:'pi-one',protocol:1,pid:123,socket:'/tmp/private.sock',token:'secret'});assert.ok(!JSON.stringify(value).includes('secret'));assert.ok(!JSON.stringify(value).includes('sock'));assert.equal(value.pane_id,'%1')});
+test('registry components must be private regular files, never symlinks',t=>{
+ const dir=realpathSync(mkdtempSync(join(tmpdir(),'dx-container-proxy-')));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const registry={...base,instance:'launch',session_id:'pi-one',protocol:1,pid:process.pid,socket:'/tmp/devx-pi-chat-abc.sock',token:'x'.repeat(64)};
+ writeFileSync(join(dir,'1.json'),JSON.stringify(registry),{mode:0o600});assert.equal(readPrivateRegistry(dir,'%1').instance,'launch');
+ writeFileSync(join(dir,'2.json'),JSON.stringify(registry),{mode:0o644});assert.throws(()=>readPrivateRegistry(dir,'%2'));
+ symlinkSync(join(dir,'1.json'),join(dir,'3.json'));assert.throws(()=>readPrivateRegistry(dir,'%3'));
+ const alternate=join(dir,'linked');symlinkSync(dir,alternate);assert.throws(()=>readPrivateRegistry(alternate,'%1'));
+});

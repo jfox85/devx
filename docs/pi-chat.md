@@ -1,112 +1,119 @@
-# Pi Chat / Terminal vertical slice
+# Pi Chat / Terminal
 
-DevX can show a structured web conversation for an explicitly connected Pi
-pane while keeping the interactive Pi TUI available. Both views use **one Pi
-process and the same selected conversation branch**. Other terminals and TUIs
-keep their existing behavior.
+DevX shows a structured conversation for a connected Pi pane while preserving
+its interactive TUI. Chat and Terminal share one Pi process and selected branch.
+Other TUIs retain their normal terminal experience.
 
-## Opt in
+## Enable it
 
-Build/install the branch's DevX binary, then run this inside an existing,
-human-owned host DevX session's tmux pane:
+Run in a DevX tmux pane:
 
 ```sh
 devx pi
-# Or resume your existing Pi conversation:
+# Resume the latest conversation in this directory:
 devx pi --continue
-# Pi options are forwarded:
-devx pi --model anthropic-cli/claude-opus-5-5
+# Or choose a conversation:
+devx pi --resume
 ```
 
-Open that session in DevX Web. A compatible connected pane offers **Chat** and
-**Terminal**. New Pi connections open in Chat; an explicit view choice is
-remembered. Selecting a shell or another TUI returns to the regular terminal.
-Existing Pi processes are not restarted or adopted automatically.
+Pi options are forwarded. The launcher honors `pi_mcp.pi_command` and
+`pi_mcp.pi_args`, otherwise using `pi` from PATH. It loads an explicit extension
+without changing global Pi settings. A compatible pane offers Chat / Terminal;
+your selected view is remembered.
 
-To enable Chat on an existing Pi conversation, wait for its turn to finish,
-exit Pi normally, then run `devx pi --continue` in the same DevX tmux pane and
-working directory. This resumes the most recent conversation in that directory;
-use `devx pi --resume` to choose a particular older session instead. Refresh
-DevX Web to discover the connection. MCP-managed agents are not supported by
-this launcher yet.
+Existing Pi processes are not adopted or restarted. Finish their current turn,
+exit normally, and resume through `devx pi --continue` in the same directory.
+Refresh DevX after updating. Startup templates can use `devx pi -c` for future
+sessions without interrupting existing ones.
 
-The launcher honors `pi_mcp.pi_command` and `pi_mcp.pi_args` and otherwise runs
-`pi` from PATH. It adds an explicit extension without changing Pi's settings,
-providers, tools or global extension discovery. Stop Pi normally to disconnect.
+## Conversation features
 
-## Behavior and limits
+- Streamed Markdown, visible tool activity, Thinking / Writing / Working status,
+  timestamps and completed-message Copy buttons. Private reasoning is omitted.
+- Send and run-bound Stop. While working, queue a follow-up or redirect the
+  current turn through Pi's native input API.
+- Type `/` or open Commands to discover extension commands, skills and prompt
+  templates. Native builtins: `/help`, `/session`, `/name`, `/compact`, `/new`,
+  `/model`, `/thinking`. Other builtins are labeled for Terminal; unknown slash
+  commands are never silently sent as ordinary model prompts.
+- Answer standard Pi confirm, select and text-input questions inline. Browser
+  and TUI share the same question; the first answer wins. Custom extension
+  editors/widgets and authentication remain in Terminal.
+- Select model and thinking level from session settings.
+- Add images and text files with the attachment picker or paste/drop. Images
+  require a model supporting image input: PNG/JPEG/GIF/WebP, up to four images,
+  1 MiB each and 2 MiB total. Text/Markdown/JSON: up to four files, 64 KiB each,
+  128 KiB total. Large camera images need resizing before attachment. Files are
+  supplied as user content; filenames never become executable paths.
+- Load earlier selected-branch messages and search loaded history. Search does
+  not claim to cover unloaded history. Compaction or a new branch invalidates
+  cached pages.
 
-- Chat shows selected-branch history, streamed assistant text, tool activity and
-  visible custom messages. Completed messages are reconstructed from Pi; full
-  snapshots replace the browser's state after reconnect, avoiding replay
-  duplicates. Context-compaction and branch-summary entries are labeled.
-- A live activity row above the composer shows Thinking, Writing or Working,
-  with active tool names. Thinking is shown only when Pi emits a thinking
-  event; reasoning text is never displayed. Idle and disconnected sessions
-  hide the activity row, while input prompts use the existing Terminal banner.
-- Responses update live from Pi snapshots (up to four times per second), with
-  a streaming marker while connected. Completed user and assistant messages
-  offer Copy, preserving the original Markdown text, and show Pi's actual
-  timestamp in your local timezone. Historical messages without timestamps
-  omit the time. Clipboard failures offer a manual selection hint.
-- Send admits text only while Pi is idle, with no queued input, open UI prompt or
-  unsent terminal editor text. This slice does not provide busy-time steering,
-  attachments or a model picker. Slash commands and custom widgets use Terminal.
-- A web Send has a unique request ID. The bridge records it before delivery and
-  confirms it when that input reaches a user message. Node async context keeps
-  correlation intact if a Pi extension transforms the prompt.
-- An interrupted request is reconciled by its original ID. An unknown outcome
-  is never automatically resent. Check Terminal before intentionally repeating
-  uncertain input. Stop is bound to a particular run, so a delayed click cannot
-  interrupt a later run.
-- Blocking extension prompts are surfaced as a need for terminal input. Their
-  custom interfaces still run in the real TUI.
-- This initial implementation supports human-owned host sessions. Container and
-  MCP-managed agent sessions retain their terminal experience; the launcher
-  rejects them instead of changing an automation lease or resuming a second Pi.
-- The displayed transcript is bounded to the newest 200 messages, 64 KiB of
-  UTF-8 text per user/assistant message and 8 KiB per tool message, with an
-  overall serialized limit. Shortened output is explicitly labeled; shortened
-  user/assistant messages offer Copy visible text. The full Pi session remains
-  available in Terminal.
+The latest snapshot contains up to 200 messages, 64 KiB per user/assistant
+message, 8 KiB per tool result and a bounded serialized size. Truncation is
+labeled. Terminal and Pi's stored session retain the original conversation.
+Snapshots coalesce token updates at up to four times per second.
 
-## Transport and identity
+## Reconnect and delivery
 
-The extension advertises a private registry at
-`<worktree>/.devx/pi-chat/<pane-number>.json` and serves an authenticated Unix
-socket. Socket credentials stay on the server and are not returned to browsers.
-Registry reads reject symlinks. Discovery and every command validate the DevX
-session instance/creation time, active pane in the selected window, Pi session
-and launch identity. A pane returning to its shell cannot keep accepting chat
-commands. All browser APIs use DevX's existing authenticated web boundary.
+Reconnection rediscovers the current Pi identity and replaces visible state
+from authoritative snapshots. Closing the browser does not stop Pi or create
+another agent. Commands have unique IDs and durable receipts. Ambiguous results
+are reconciled by receipt, never automatically resent. Queued-input acceptance
+means admission to Pi's input pipeline; extensions may handle or transform it.
 
-SSE sends authoritative snapshots. The Go bridge checks for changes every
-250 ms, coalescing token events. Closing/backgrounding the browser does not
-stop Pi. Reconnection re-discovers the current capability and reconstructs the
-latest output; it does not launch another agent or replay commands.
+Attachment drafts are retained until confirmed admission. The browser checks
+that recovery state can be saved before sending. Storage failure blocks sending
+with an explicit error. A delayed Stop cannot interrupt a later run.
 
-Private command journals contain hashes and receipts, not a second transcript.
-They are scoped to a launch. Do not delete registry/journal files while that
-Pi is running. Normal `.devx/` worktree cleanup removes them with the session.
+## Managed agents and containers
+
+New MCP-managed launches expose **read-only Chat** alongside existing agent
+controls. A broker in the same Pi process validates agent identity and current
+lease for every read. Chat cannot send, stop, answer questions or change models
+for managed agents, including during takeover. Existing running agents need a
+normal later relaunch to gain this capability; updating DevX does not restart them.
+
+Docker and Gatepost sessions can launch `devx pi` from a dedicated **host tmux
+pane**. The host wrapper runs Pi in the verified container workspace. Pi must be
+installed in the image. Session templates recognize a simple `devx pi` pane and
+use this host wrapper; custom environment/cwd preludes are rejected explicitly
+when they cannot be preserved. Other container panes keep their existing paths.
+
+Container identity is pinned to the full container ID, session instance,
+workspace mount and pane. Reusing a container name cannot reconnect an old chat.
+The authenticated registry/socket stays private inside the container; a fixed
+stdio helper carries requests without exposing credentials to the browser.
+
+## Native desktop
+
+The shared UI also uses a native fixed-route request/event transport when Wails
+bindings are present. Credentials stay native. Browser sessions retain HTTP/SSE.
+Desktop verification and any remaining limitations are recorded in the feature's
+proof-of-work report.
+
+## Identity and runtime files
+
+Host registry files live under `<worktree>/.devx/pi-chat/`; private Unix sockets
+carry authenticated requests. Reads reject insecure or symlinked registry data.
+Discovery and commands validate session creation/instance, selected pane, Pi
+session and launch identity. Returning to a shell disconnects the chat.
+
+Launchers exclude `/.devx/pi-chat/` in Git's local `info/exclude`. Private journals
+contain hashes and receipts rather than a duplicate transcript. Do not remove
+runtime files while Pi is running. Browser APIs use DevX's authenticated boundary.
 
 ## Verification
 
-The feature has unit tests for bridge state/receipts, API binding/security and
-frontend state, plus a real interactive Pi end-to-end fixture using the local
-`devx-faux` model. The fixture uses a private tmux socket and fake configuration;
-it does not prompt or interrupt the owner's agents.
-
 ```sh
-# Run bridge and API checks (Node and Pi/tmux needed for full coverage):
-GOTOOLCHAIN=go1.26.9 go test -race ./pichat ./web
-# Execute the actual launcher/resume and Pi integration fixtures explicitly:
-GOTOOLCHAIN=go1.26.9 go test -race ./cmd -run TestPiChatLauncherE2E -count=1 -v
-GOTOOLCHAIN=go1.26.9 go test -race ./web -run TestPiChatRealPiE2E -count=1 -v
-# Run browser coverage:
-cd web/app && npm test && npm run test:ui
+GOTOOLCHAIN=go1.26.9 go test -race ./...
+cd web/app && npm test && npm run test:ui && npm run build
+# Real interactive Pi + browser integration, isolated from user sessions:
+DEVX_PI_CHAT_BROWSER_E2E=1 GOTOOLCHAIN=go1.26.9 go test -race ./web -run TestPiChatRealPiE2E -count=1 -v
+DEVX_PI_CHAT_EXPANDED_E2E=1 GOTOOLCHAIN=go1.26.9 go test -race ./web -run TestPiChatRealPiE2E -count=1 -v
 ```
 
-The optional browser-to-Go-to-Pi path is exercised with
-`DEVX_PI_CHAT_BROWSER_E2E=1` when the frontend assets and Playwright Chromium
-are installed. Real iOS keyboard and OS-level tab eviction still require device
-validation; desktop Chromium's phone viewport does not establish those claims.
+The integration uses a real Pi process with deterministic local fixtures.
+Desktop Chromium phone viewports do not establish physical-device keyboard or
+OS-level tab-eviction behavior. Container transport tests use a real isolated
+Docker container and a simulated provider; managed read-only tests use real Pi.

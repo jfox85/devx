@@ -42,6 +42,9 @@ type piChatRegistry struct {
 	Worktree         string `json:"worktree"`
 	SessionInstance  string `json:"session_instance"`
 	SessionCreatedAt string `json:"session_created_at"`
+	ReadOnly         bool   `json:"read_only,omitempty"`
+	ManagedAgentID   string `json:"managed_agent_id,omitempty"`
+	ContainerID      string `json:"container_id,omitempty"`
 }
 type piChatBinding struct {
 	Instance  string `json:"instance"`
@@ -60,42 +63,88 @@ type piChatMessage struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 type piChatWaiting struct {
-	Kind  string `json:"kind"`
-	Title string `json:"title,omitempty"`
+	ID          string   `json:"id,omitempty"`
+	Kind        string   `json:"kind"`
+	Title       string   `json:"title,omitempty"`
+	Message     string   `json:"message,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	Placeholder string   `json:"placeholder,omitempty"`
 }
 type piChatSnapshot struct {
-	Instance  string          `json:"instance"`
-	SessionID string          `json:"session_id"`
-	Revision  int64           `json:"revision"`
-	State     string          `json:"state"`
-	Activity  string          `json:"activity,omitempty"`
-	Model     string          `json:"model"`
-	RunID     string          `json:"run_id,omitempty"`
-	Messages  []piChatMessage `json:"messages"`
-	Waiting   *piChatWaiting  `json:"waiting,omitempty"`
-	Truncated bool            `json:"truncated,omitempty"`
+	Instance          string              `json:"instance"`
+	SessionID         string              `json:"session_id"`
+	Revision          int64               `json:"revision"`
+	State             string              `json:"state"`
+	Activity          string              `json:"activity,omitempty"`
+	Model             string              `json:"model"`
+	RunID             string              `json:"run_id,omitempty"`
+	Messages          []piChatMessage     `json:"messages"`
+	Waiting           *piChatWaiting      `json:"waiting,omitempty"`
+	Truncated         bool                `json:"truncated,omitempty"`
+	Capabilities      map[string]bool     `json:"capabilities,omitempty"`
+	ThinkingLevel     string              `json:"thinking_level,omitempty"`
+	Queue             []piChatQueueItem   `json:"queue,omitempty"`
+	HistoryCursor     string              `json:"history_cursor,omitempty"`
+	HistoryHasMore    bool                `json:"history_has_more,omitempty"`
+	HistoryGeneration int64               `json:"history_generation"`
+	ReadOnly          bool                `json:"read_only,omitempty"`
+	Managed           *piChatManagedState `json:"managed,omitempty"`
 }
 type piChatCommand struct {
-	Instance  string `json:"instance"`
-	SessionID string `json:"session_id"`
-	RequestID string `json:"request_id"`
-	Action    string `json:"action"`
-	Text      string `json:"text,omitempty"`
-	RunID     string `json:"run_id,omitempty"`
+	Instance    string                 `json:"instance"`
+	SessionID   string                 `json:"session_id"`
+	RequestID   string                 `json:"request_id"`
+	Action      string                 `json:"action"`
+	Text        string                 `json:"text,omitempty"`
+	RunID       string                 `json:"run_id,omitempty"`
+	Delivery    string                 `json:"delivery,omitempty"`
+	Images      []piChatImage          `json:"images,omitempty"`
+	Attachments []piChatTextAttachment `json:"attachments,omitempty"`
+	PromptID    string                 `json:"prompt_id,omitempty"`
+	Value       json.RawMessage        `json:"value,omitempty"`
+	Provider    string                 `json:"provider,omitempty"`
+	ModelID     string                 `json:"model_id,omitempty"`
+	Level       string                 `json:"level,omitempty"`
 }
 type piChatReceipt struct {
-	RequestID string `json:"request_id"`
-	State     string `json:"state"`
-	Error     string `json:"error,omitempty"`
+	RequestID string               `json:"request_id"`
+	State     string               `json:"state"`
+	Error     string               `json:"error,omitempty"`
+	Result    *piChatCommandResult `json:"result,omitempty"`
 }
 type piChatConnection struct {
-	registry piChatRegistry
-	binding  piChatBinding
+	registry  piChatRegistry
+	binding   piChatBinding
+	container *piChatContainer
+}
+
+type piChatManagedState struct {
+	AgentID string `json:"agent_id"`
+	Lease   struct {
+		Holder     string `json:"holder"`
+		Generation int64  `json:"generation"`
+	} `json:"lease"`
+}
+
+func validPiChatManagedBinding(sess *session.Session, registry piChatRegistry) bool {
+	agentID := sess.ManagedAgent
+	if sess.LocalOnly != nil {
+		if sess.LocalOnly.Owner != session.LocalOnlyOwnerPiMCP || sess.LocalOnly.AgentID == "" || (agentID != "" && agentID != sess.LocalOnly.AgentID) {
+			return false
+		}
+		agentID = sess.LocalOnly.AgentID
+	}
+	if agentID != "" {
+		return registry.ReadOnly && registry.ManagedAgentID == agentID
+	}
+	return registry.ManagedAgentID == ""
 }
 
 var errPiChatUnavailable = errors.New("Pi chat is unavailable for this pane")
 
 func registerPiChatRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/pi-chat/capabilities", handlePiChatCapabilities)
+	mux.HandleFunc("GET /api/pi-chat/history", handlePiChatHistory)
 	mux.HandleFunc("GET /api/pi-chat", handlePiChatDiscovery)
 	mux.HandleFunc("GET /api/pi-chat/events", handlePiChatEvents)
 	mux.HandleFunc("POST /api/pi-chat/commands", handlePiChatCommand)
@@ -131,7 +180,7 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 		return nil, errPiChatUnavailable
 	}
 	sess := store.Sessions[name]
-	if sess == nil || sess.Path == "" || sess.CreatedAt.IsZero() || (sess.Target.Type != "" && sess.Target.Type != "host") {
+	if sess == nil || sess.Path == "" || sess.CreatedAt.IsZero() {
 		return nil, errPiChatUnavailable
 	}
 	out, err := execTmuxOutput("display-message", "-p", "-t", exactTmuxWindowTarget(name, window), "#{pane_id}\t#{window_id}\t#{pane_dead}")
@@ -142,12 +191,25 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 	if len(fields) != 3 || !piChatPaneID.MatchString(fields[0]) || !piChatWindowID.MatchString(fields[1]) || fields[2] != "0" {
 		return nil, errPiChatUnavailable
 	}
+	if sess.Target.Type == "docker" || sess.Target.Type == "gatepost" {
+		conn, err := connectContainerPiChat(ctx, sess, fields[0], fields[1])
+		if err != nil || !validPiChatManagedBinding(sess, conn.registry) {
+			return nil, errPiChatUnavailable
+		}
+		return conn, nil
+	}
+	if sess.Target.Type != "" && sess.Target.Type != "host" {
+		return nil, errPiChatUnavailable
+	}
 	data, err := readPiChatRegistry(sess.Path, strings.TrimPrefix(fields[0], "%")+".json")
 	if err != nil {
 		return nil, errPiChatUnavailable
 	}
 	var registry piChatRegistry
 	if json.Unmarshal(data, &registry) != nil || registry.Protocol != 1 || registry.PID <= 0 || registry.PaneID != fields[0] || !piChatStableID.MatchString(registry.Instance) || !piChatStableID.MatchString(registry.SessionID) || len(registry.Token) < 24 || len(registry.Token) > 256 || !piChatSocket.MatchString(registry.Socket) || filepath.Clean(registry.Worktree) != filepath.Clean(sess.Path) || registry.SessionInstance != sess.InstanceID {
+		return nil, errPiChatUnavailable
+	}
+	if !validPiChatManagedBinding(sess, registry) {
 		return nil, errPiChatUnavailable
 	}
 	created, err := time.Parse(time.RFC3339Nano, registry.SessionCreatedAt)
@@ -159,6 +221,9 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 }
 
 func (c *piChatConnection) request(ctx context.Context, method, path string, body []byte, result any) (int, error) {
+	if c.container != nil {
+		return c.container.request(ctx, method, path, body, result)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -199,6 +264,9 @@ func (c *piChatConnection) snapshot(ctx context.Context) (piChatSnapshot, error)
 	if err != nil || snapshot.Instance != c.registry.Instance || snapshot.SessionID != c.registry.SessionID || snapshot.Revision < 0 || !(snapshot.State == "idle" || snapshot.State == "running" || snapshot.State == "waiting") {
 		return piChatSnapshot{}, errPiChatUnavailable
 	}
+	if c.registry.ReadOnly && (!snapshot.ReadOnly || snapshot.Managed == nil || snapshot.Managed.AgentID != c.registry.ManagedAgentID) {
+		return piChatSnapshot{}, errPiChatUnavailable
+	}
 	if snapshot.Messages == nil {
 		snapshot.Messages = []piChatMessage{}
 	}
@@ -233,9 +301,9 @@ func handlePiChatCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var command piChatCommand
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 400<<10))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 5<<20))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&command) != nil || decoder.Decode(&struct{}{}) != io.EOF || !piChatRequestID.MatchString(command.RequestID) || !piChatStableID.MatchString(command.Instance) || !piChatStableID.MatchString(command.SessionID) || len(command.Text) > piChatMaxText || (command.Action != "send" && command.Action != "stop") || (command.Action == "send" && strings.TrimSpace(command.Text) == "") || (command.Action == "stop" && !piChatStableID.MatchString(command.RunID)) {
+	if decoder.Decode(&command) != nil || decoder.Decode(&struct{}{}) != io.EOF || !validPiChatCommand(command) {
 		writeJSON(w, 400, map[string]string{"error": "invalid Pi command"})
 		return
 	}
@@ -245,8 +313,11 @@ func handlePiChatCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Prove the same live Pi still serves this registry before forwarding a write.
-	if _, err = conn.snapshot(r.Context()); err != nil {
+	if snapshot, snapshotErr := conn.snapshot(r.Context()); snapshotErr != nil {
 		writeJSON(w, 409, map[string]string{"error": "Pi connection is offline"})
+		return
+	} else if snapshot.ReadOnly || conn.registry.ReadOnly {
+		writeJSON(w, 403, map[string]string{"error": "This managed Pi chat is read only; use its normal agent controls"})
 		return
 	}
 	data, _ := json.Marshal(command)

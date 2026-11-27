@@ -362,6 +362,7 @@ func newAgentManager() (*piagent.Manager, error) {
 		_, _ = fmt.Fprintf(os.Stderr, "devx: pi_mcp launch policy unusable, starts and relaunches are refused: %v\n", cfg.LaunchPolicyErr)
 	}
 	cfg.DevxExecutable = exe
+	cfg.ChatReadOnly = true
 	return piagent.NewManager(piagent.NewStore(piAgentStateDir()), piagent.Tmux{}, localOnlySessionCreator{}, cfg), nil
 }
 

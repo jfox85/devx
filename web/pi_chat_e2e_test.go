@@ -99,6 +99,12 @@ func TestPiChatRealPiE2E(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if os.Getenv("DEVX_PI_CHAT_EXPANDED_E2E") == "1" {
+		// Keep the fixture compactable without emitting a huge browser transcript.
+		if err := os.WriteFile(filepath.Join(piDir, "settings.json"), []byte(`{"compaction":{"enabled":false,"keepRecentTokens":1000,"reserveTokens":1024}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	created := time.Now().UTC()
@@ -504,9 +510,14 @@ func runPiChatBrowserE2E(t *testing.T, sess *session.Session, fx *tmuxfixture.Fi
 		t.Fatal("node required for opted-in browser e2e")
 	}
 	output, _ := filepath.Abs("../.artifacts/pi-chat/live-browser")
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	script := "pi_chat_browser_e2e.mjs"
+	if os.Getenv("DEVX_PI_CHAT_EXPANDED_E2E") == "1" {
+		script = "pi_chat_expanded_browser_e2e.mjs"
+		output, _ = filepath.Abs("../.artifacts/pi-chat/expanded-chat/e2e")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, node, "pi_chat_browser_e2e.mjs", server.URL, output)
+	cmd := exec.CommandContext(ctx, node, script, server.URL, output)
 	// The test's HOME is isolated, but browser executables were installed in
 	// the account's normal cache. Only locate those binaries; Chromium still
 	// creates its own disposable profile and never opens the user's profile.
@@ -522,7 +533,8 @@ func runPiChatBrowserE2E(t *testing.T, sess *session.Session, fx *tmuxfixture.Fi
 
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("real browser e2e: %v\n%s", err, out)
+		pane, _ := fx.Run("capture-pane", "-p", "-t", "="+sess.Name+":0", "-S", "-50")
+		t.Fatalf("real browser e2e: %v\n%s\nPi TUI tail:\n%s", err, out, pane)
 	}
 	t.Log(string(out))
 }

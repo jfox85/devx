@@ -72,6 +72,32 @@ function type(el, value) {
   flushSync()
 }
 
+describe('expanded ChatView', () => {
+  const capabilities={commands:true,questions:true,queue:true,models:true,thinking:true,history:true,images:true,text_attachments:true}
+  const catalog={...BINDING,commands:[{name:'help',description:'Help',native:true},{name:'editor',description:'Terminal editor',native:false}],models:[{provider:'faux',id:'one',name:'One'}],thinking_levels:['off','high']}
+  it('offers slash commands and queues a busy message through an explicit delivery choice',async()=>{
+    const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities,state:'running',run_id:'run'}));await flush()
+    type(byLabel(target,'Message Pi'),'/he')
+    expect(byLabel(target,'Pi commands').textContent).toContain('/help')
+    type(byLabel(target,'Message Pi'),'follow up')
+    expect(buttonByText(target,'Queue')).toBeTruthy()
+    buttonByText(target,'Queue').click();await flush()
+    expect(fetchFn.calls.find(call=>call.method==='POST').body.delivery).toBe('followUp')
+  })
+  it('answers the current inline question once and keeps terminal-only prompts actionable',async()=>{
+    const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities,state:'waiting',waiting:{id:'prompt-one',kind:'confirm',title:'Allow this?'}}));await flush()
+    expect(byLabel(target,'Pi question').textContent).toContain('Allow this?')
+    buttonByText(target,'Confirm').click();await flush()
+    expect(fetchFn.calls.find(call=>call.method==='POST').body).toMatchObject({action:'answer',prompt_id:'prompt-one',value:true})
+    expect(target.textContent).toContain('Answer sent')
+    ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities,state:'waiting',waiting:{kind:'custom',title:'Custom interaction'}}));await flush()
+    expect(byLabel(target,'Pi question')).toBeNull()
+    expect(buttonByText(target,'Answer in terminal')).toBeTruthy()
+  })
+})
+
 describe('ChatView', () => {
   it('copies raw completed messages, shows real timestamps, and reports clipboard failure', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)

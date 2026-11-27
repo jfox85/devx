@@ -26,6 +26,7 @@
 
   let windows = []
   let piChat = null
+  let chatComponent
   let presentation = 'terminal'
   let piDiscoveryPending = true
   let piDiscoveryController
@@ -1092,7 +1093,12 @@
   // uploads them in parallel, and inserts all paths space-separated via
   // insertPathText (composer when in use, otherwise the active tmux pane).
   async function processImageFiles(files) {
-    if (chatActive) { showUploadError('Use Terminal to attach images in this preview.'); return }
+    if (chatActive) {
+      const name=session.name
+      if(!chatComponent)await tick()
+      if(chatActive&&session.name===name&&chatComponent)await chatComponent.addFiles(files)
+      return
+    }
     if (!files.length || uploading) return
 
     const valid = files.filter(isImageFile)
@@ -1257,7 +1263,12 @@
   // Returns true when the text went to the tmux pane, so callers can decide
   // whether to focus the terminal (composers focus themselves in insertText).
   async function insertPathText(text) {
-    if (chatActive) { showUploadError('Use Terminal to insert files or artifact paths in this preview.'); return false }
+    if (chatActive) {
+      const name=session.name
+      if(!chatComponent)await tick()
+      if(chatActive&&session.name===name)chatComponent?.insertText(text)
+      return false
+    }
     if (composerOpen && !composerComponent) await tick()
     if (composerOpen && composerComponent) {
       composerComponent.insertText(text)
@@ -1604,7 +1615,7 @@
         -->
         {#if chatActive}
           {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-            <ChatView sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
+            <ChatView bind:this={chatComponent} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
           {/key}
         {:else if !piDiscoveryPending}
         {#each pool as frame (frame.name + '::' + frame.key + '::' + frame.attempt)}

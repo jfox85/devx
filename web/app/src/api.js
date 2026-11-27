@@ -1,5 +1,6 @@
 // web/app/src/api.js
 const base = '/api'
+import { piChatFetch } from './lib/piChatTransport.js'
 
 // handle401 clears the auth marker and reloads so the login form reappears.
 function handle401() {
@@ -12,7 +13,7 @@ function handle401() {
 // in script-readable localStorage would expose it to XSS. The server's auth
 // middleware checks the cookie that was set at login time.
 async function apiFetch(path, options = {}) {
-  const res = await fetch(base + path, {
+  const res = await piChatFetch(base + path, {
     ...options,
     credentials: 'same-origin',
     headers: {

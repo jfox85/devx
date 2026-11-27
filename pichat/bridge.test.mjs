@@ -16,6 +16,14 @@ function fixture(t) {
   return {chat,ctx,calls,dir,setEntries:x=>entries=x,setIdle:x=>idle=x,setEditor:x=>editor=x,get aborts(){return aborts}};
 }
 const send=(id='00000000-0000-4000-8000-000000000001',text='hello')=>({instance:'launch-one',session_id:'pi-one',request_id:id,action:'send',text});
+test('idle native commands surface persisted custom output even without Pi message events',t=>{
+ const f=fixture(t),revision=f.chat.snapshot().revision;
+ f.setEntries([{type:'custom_message',id:'command-result',display:true,content:'CONFIRM_RESULT:true'}]);
+ const snapshot=f.chat.snapshot();
+ assert.ok(snapshot.messages.some(message=>message.text==='CONFIRM_RESULT:true'));
+ assert.ok(snapshot.revision>revision);
+ assert.equal(f.chat.snapshot().revision,snapshot.revision);
+});
 test('activity follows Pi events without publishing private thinking text and resets after settling',t=>{
  const f=fixture(t);
  f.setIdle(false);
@@ -248,4 +256,159 @@ test('many64KiB answers retain a maximal newest suffix within the encoded snapsh
  // This is an intentionally escape-heavy real transcript. The limit keeps a
  // single browser refresh from serializing gigabytes while shedding history.
  assert.ok(elapsed<2000,`snapshot took ${elapsed.toFixed(0)}ms for13MiB of text`);
+});
+
+function richFixture(t) {
+ const f=fixture(t), registered=new Map();
+ f.ctx.model={provider:'faux',id:'one',name:'Faux One',input:['text','image'],reasoning:true};
+ f.ctx.modelRegistry={getAvailable:()=>[f.ctx.model,{provider:'faux',id:'two',name:'Faux Two',input:['text']}],find:(provider,id)=>f.ctx.modelRegistry.getAvailable().find(m=>m.provider===provider&&m.id===id)};
+ f.chat.pi.getCommands=()=>[{name:'review',description:'Review work',source:'extension'},{name:'brief',source:'prompt'},{name:'skill:test',source:'skill'}];
+ f.chat.pi.getThinkingLevel=()=>f.ctx.thinkingLevel??'medium';
+ f.chat.pi.setThinkingLevel=level=>{f.ctx.thinkingLevel=level};
+ f.chat.pi.setModel=async model=>{f.ctx.model=model;return true};
+ f.chat.pi.setSessionName=name=>{f.name=name};
+ f.chat.pi.sendUserMessage=(content,options)=>{f.calls.push({content,options});if(typeof content==='string'&&content.startsWith('/devx-chat-dispatch '))return void f.chat.dispatch(content.split(' ')[1],f.ctx)};
+ f.ctx.newSession=async()=>({cancelled:false});f.ctx.compact=()=>{f.compacted=true};
+ return f;
+}
+const action=(kind,fields={},id='11111111-1111-4111-8111-111111111111')=>({...send(id),action:kind,...fields});
+const turn=()=>new Promise(resolve=>setTimeout(resolve,10));
+test('capabilities discover real commands and reject unknown builtin model prompts',async t=>{
+ const f=richFixture(t), c=f.chat.capabilities();
+ assert.ok(c.commands.some(x=>x.name==='review'&&x.native));
+ assert.ok(c.commands.some(x=>x.name==='settings'&&!x.native));
+ assert.equal(f.chat.command(action('command',{text:'/not-a-real-command'})).state,'rejected');
+ assert.equal(f.calls.length,0);
+ f.chat.command(action('command',{text:'/review src'}));await turn();
+ assert.equal(f.chat.receipt(action().request_id).state,'accepted');
+ assert.ok(f.calls.some(x=>x.content==='/review src'&&x.options.expandPromptTemplates));
+ assert.ok(!f.calls.some(x=>x.content==='/not-a-real-command'));
+});
+test('native model receipt waits for actual asynchronous success or failure',async t=>{
+ const f=richFixture(t);let finish;
+ f.chat.pi.setModel=()=>new Promise(resolve=>finish=resolve);
+ const receipt=f.chat.command(action('set_model',{provider:'faux',model_id:'two'}));
+ assert.equal(receipt.state,'unknown');
+ await turn();assert.equal(f.chat.receipt(action().request_id).state,'unknown');
+ finish(false);await turn();
+ assert.equal(f.chat.receipt(action().request_id).state,'rejected');
+ assert.match(f.chat.receipt(action().request_id).error,/authentication/);
+});
+test('native compaction waits for Pi callbacks and exposes failures rather than fake success',async t=>{
+ const f=richFixture(t);let options;
+ f.ctx.compact=value=>{options=value;};
+ const cmd=action('command',{text:'/compact keep important context'});
+ f.chat.command(cmd);await turn();
+ assert.equal(f.chat.receipt(cmd.request_id).state,'unknown');
+ assert.equal(options.customInstructions,'keep important context');
+ options.onError(new Error('Nothing to compact'));await turn();
+ assert.equal(f.chat.receipt(cmd.request_id).state,'rejected');assert.match(f.chat.receipt(cmd.request_id).error,/Nothing to compact/);
+});
+test('managed observers never install question wrappers or accept any write action',t=>{
+ const f=richFixture(t),ui=f.ctx.ui,input=ui.input;
+ const observer=new ChatSession(f.chat.pi,f.ctx,{instance:'observer',receiptPath:join(f.dir,'observer.json'),readOnly:true});
+ assert.equal(ui.input,input);
+ assert.equal(observer.snapshot().read_only,true);
+ assert.equal(observer.snapshot().capabilities.questions,false);
+ for(const kind of ['send','stop','command','answer','set_model','set_thinking']){
+  const receipt=observer.command({...action(kind),instance:'observer'});
+  assert.equal(receipt.state,'rejected');assert.match(receipt.error,/read.only/i);
+ }
+ assert.equal(f.calls.length,0);
+});
+test('native model/thinking/name controls never become LLM messages',async t=>{
+ const f=richFixture(t);
+ f.chat.command(action('set_model',{provider:'faux',model_id:'two'}));await turn();
+ assert.equal(f.ctx.model.id,'two');assert.equal(f.chat.receipt(action().request_id).state,'accepted');
+ f.chat.command(action('set_thinking',{level:'high'},'22222222-2222-4222-8222-222222222222'));await turn();
+ assert.equal(f.ctx.thinkingLevel,'high');
+ f.chat.command(action('command',{text:'/name New title'},'33333333-3333-4333-8333-333333333333'));await turn();
+ assert.equal(f.name,'New title');
+ assert.ok(!f.calls.some(x=>typeof x.content==='string'&&(/^\/model|^\/thinking|^\/name/).test(x.content)));
+});
+test('inline question answers arbitrate with the terminal and stale answers cannot run twice',async t=>{
+ const f=richFixture(t);let terminalResolve,aborted=false;
+ f.ctx.ui.confirm=(title,message,opts)=>new Promise(resolve=>{terminalResolve=resolve;opts.signal.addEventListener('abort',()=>{aborted=true;resolve(false)})});
+ f.chat.installQuestions(f.ctx);
+ const pending=f.ctx.ui.confirm('Approve?','Proceed with this change?');
+ await turn();const q=f.chat.snapshot().waiting;
+ assert.equal(q.kind,'confirm');assert.ok(q.id);assert.equal(q.message,'Proceed with this change?');
+ assert.equal(f.chat.command(action('answer',{prompt_id:q.id,value:true})).state,'accepted');
+ assert.equal(await pending,true);assert.ok(aborted);
+ assert.equal(f.chat.command(action('answer',{prompt_id:q.id,value:false},'44444444-4444-4444-8444-444444444444')).state,'rejected');
+ const next=f.ctx.ui.confirm('Another?','Choose in Terminal');await turn();terminalResolve(false);
+ assert.equal(await next,false);assert.equal(f.chat.snapshot().waiting,undefined);
+});
+test('inline select validates options and input supports cancellation',async t=>{
+ const f=richFixture(t);
+ f.ctx.ui.select=(title,options,opts)=>new Promise(resolve=>opts.signal.addEventListener('abort',()=>resolve(undefined)));
+ f.ctx.ui.input=(title,placeholder,opts)=>new Promise(resolve=>opts.signal.addEventListener('abort',()=>resolve(undefined)));
+ f.chat.installQuestions(f.ctx);
+ const selection=f.ctx.ui.select('Choose',['one','two']);await turn();const id=f.chat.snapshot().waiting.id;
+ assert.equal(f.chat.command(action('answer',{prompt_id:id,value:'invalid'})).state,'rejected');
+ f.chat.command(action('answer',{prompt_id:id,value:'two'},'55555555-5555-4555-8555-555555555555'));assert.equal(await selection,'two');
+ const input=f.ctx.ui.input('Your name','Name');await turn();f.chat.command(action('answer',{prompt_id:f.chat.snapshot().waiting.id,value:null},'66666666-6666-4666-8666-666666666666'));assert.equal(await input,undefined);
+});
+test('explicit followup/steering use Pi delivery API and idempotency includes delivery mode',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);
+ const cmd=action('send',{text:'after this',delivery:'followUp'});f.chat.command(cmd);f.chat.command(cmd);
+ assert.equal(f.calls.filter(x=>x.content==='after this').length,1);
+ assert.equal(f.calls.at(-1).options.deliverAs,'followUp');
+ assert.equal(f.chat.command({...cmd,delivery:'steer'}).state,'rejected');
+ assert.equal(f.chat.snapshot().queue[0].request_id,cmd.request_id);
+});
+test('older history pages are active-branch bounded and preserve ascending order',t=>{
+ const f=richFixture(t);f.setEntries(Array.from({length:260},(_,i)=>({type:'message',id:`entry-${i}`,message:{role:'assistant',content:`answer ${i}`}})));f.chat.event('session_tree',{},f.ctx);
+ const s=f.chat.snapshot();assert.equal(s.history_has_more,true);assert.equal(s.history_cursor,'entry-60');
+ const p=f.chat.historyPage({limit:25});assert.equal(p.messages[0].id,'entry-35');assert.equal(p.messages.at(-1).id,'entry-59');assert.equal(p.before,'entry-35');assert.equal(p.has_more,true);
+ assert.throws(()=>f.chat.historyPage({before:'not-on-branch',limit:25}),/cursor/i);
+ assert.throws(()=>f.chat.historyPage({limit:1000}),/limit/i);
+});
+test('explicit queued sends receive correlated Pi input admission without matching prompt text',t=>{
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);
+ const cmd=action('send',{text:'queued request',delivery:'followUp'});
+ f.chat.command(cmd);
+ assert.equal(f.chat.receipt(cmd.request_id).state,'unknown');
+ f.chat.event('input',{source:'interactive',streamingBehavior:'followUp',text:'unrelated'},f.ctx);
+ assert.equal(f.chat.receipt(cmd.request_id).state,'unknown');
+ f.chat.origin.run(cmd.request_id,()=>f.chat.event('input',{source:'extension',streamingBehavior:'followUp',text:'transformed queued request'},f.ctx));
+ assert.equal(f.chat.receipt(cmd.request_id).state,'accepted');
+ assert.equal(f.chat.snapshot().queue[0].status,'accepted');
+ assert.equal(f.calls.filter(x=>x.content==='queued request').length,1);
+});
+test('image and named text attachments use structured Pi content and reject invalid payloads',t=>{
+ const f=richFixture(t), image={type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='};
+ f.chat.command(action('send',{text:'inspect',images:[image],attachments:[{name:'notes.txt',mimeType:'text/plain',text:'attached notes'}]}));
+ const call=f.calls.at(-1);assert.ok(Array.isArray(call.content));assert.deepEqual(call.content.at(-1),image);assert.match(call.content[0].text,/notes.txt/);assert.match(call.content[0].text,/attached notes/);
+ const g=richFixture(t);g.ctx.model.input=['text'];assert.equal(g.chat.command(action('send',{images:[image]})).state,'rejected');assert.equal(g.calls.length,0);
+ assert.equal(g.chat.command(action('send',{attachments:[{name:'../escape',mimeType:'text/plain',text:'bad'}]})).state,'rejected');
+});
+
+test('history generation changes only on branch selection or compaction, not streaming',t=>{
+ const f=richFixture(t);assert.equal(f.chat.snapshot().history_generation,0);
+ f.chat.event('agent_start',{},f.ctx);f.chat.event('message_update',{message:{role:'assistant',content:[]}},f.ctx);
+ assert.equal(f.chat.snapshot().history_generation,0);
+ f.chat.event('session_tree',{},f.ctx);assert.equal(f.chat.snapshot().history_generation,1);
+ f.chat.event('session_compact',{},f.ctx);assert.equal(f.chat.historyPage().history_generation,2);
+ f.chat.event('agent_settled',{},f.ctx);assert.equal(f.chat.snapshot().history_generation,2);
+});
+test('native command admission timeout cannot execute later or block the next request',t=>{
+ const f=richFixture(t);f.chat.pi.sendUserMessage=(content,options)=>f.calls.push({content,options});
+ const cmd=action('command',{text:'/name unchanged'});f.chat.command(cmd);
+ f.chat.jobs.get(cmd.request_id).sent_at=Date.now()-3000;
+ f.chat.snapshot();assert.equal(f.chat.receipt(cmd.request_id).state,'unknown');assert.equal(f.chat.controlPending,null);
+ f.chat.dispatch(cmd.request_id,f.ctx);assert.equal(f.name,undefined);
+});
+test('caller abort cancels both inline and terminal dialog without choosing an affirmative answer',async t=>{
+ const f=richFixture(t);let terminalAborted=false;
+ f.ctx.ui.confirm=(_title,_message,opts)=>new Promise(resolve=>opts.signal.addEventListener('abort',()=>{terminalAborted=true;resolve(false)}));
+ f.chat.installQuestions(f.ctx);const signal=new AbortController();
+ const answer=f.ctx.ui.confirm('Permission','Approve?',{signal:signal.signal});await turn();signal.abort();
+ assert.equal(await answer,false);assert.equal(f.chat.snapshot().waiting,undefined);assert.equal(terminalAborted,true);
+});
+test('attachment fingerprints prevent duplicate image delivery and text files reject invalid UTF8 strings',t=>{
+ const f=richFixture(t), cmd=action('send',{attachments:[{name:'ok.txt',mimeType:'text/plain',text:'one'}]});
+ f.chat.command(cmd);f.chat.command(cmd);assert.equal(f.calls.length,1);
+ assert.equal(f.chat.command({...cmd,attachments:[{name:'ok.txt',mimeType:'text/plain',text:'two'}]}).state,'rejected');
+ const g=richFixture(t);assert.equal(g.chat.command(action('send',{attachments:[{name:'bad.txt',mimeType:'text/plain',text:'\ud800'}]})).state,'rejected');
 });

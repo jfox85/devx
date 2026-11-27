@@ -57,6 +57,10 @@ func setupPiChat(t *testing.T) *piChatFixture {
 			return
 		}
 		switch r.URL.Path {
+		case "/capabilities":
+			io.WriteString(w, `{"instance":"launch-a","session_id":"pi-session-a","commands":[{"name":"help","source":"builtin","native":true}],"models":[],"thinking_levels":["off","high"]}`)
+		case "/history":
+			io.WriteString(w, `{"instance":"launch-a","session_id":"pi-session-a","revision":1,"messages":[{"id":"older","role":"user","text":"earlier question"}],"before":"older","has_more":false}`)
 		case "/snapshot":
 			io.WriteString(w, f.snapshot.Load().(string))
 		case "/commands":

@@ -39,13 +39,60 @@ function atomic(path, value) {
   try { renameSync(temp, path); } finally { try { unlinkSync(temp); } catch {} }
 }
 
+const DISPATCH_COMMAND='devx-chat-dispatch';
+const COMMAND_NAME=/^[A-Za-z0-9:._-]{1,160}$/;
+const THINKING_LEVELS=['off','minimal','low','medium','high','xhigh','max'];
+function parseCommand(text) {
+  if(typeof text!=='string'||Buffer.byteLength(text)>65536) return null;
+  const match=/^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  return match&&COMMAND_NAME.test(match[1])?{name:match[1],args:(match[2]??'').trim()}:null;
+}
+function boundMessage(m) {
+  const text=boundedText(m.text,m.role==='tool'?MAX_TOOL_TEXT:MAX_MESSAGE_TEXT);
+  return text===null?{...m}:{...m,text,truncated:true};
+}
+function fitMessages(object,limit=3*1024*1024) {
+  const messages=object.messages;
+  let bytes=Buffer.byteLength(JSON.stringify({...object,messages:[],truncated:true})),first=messages.length;
+  for(let i=messages.length-1;i>=0;i--){const added=Buffer.byteLength(JSON.stringify(messages[i]))+(first<messages.length?1:0);if(bytes+added>limit)break;bytes+=added;first=i;}
+  if(first>0){object.messages=messages.slice(first);object.truncated=true;}
+}
+function commandFingerprint(c) {
+  const fields=[c.action,c.text??'',c.run_id??'',c.delivery??'',c.prompt_id??'',c.value??null,c.provider??'',c.model_id??'',c.level??'',(c.images??[]).map(i=>[i?.type,i?.mimeType,i?.data]),(c.attachments??[]).map(f=>[f?.name,f?.mimeType,f?.text])];
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+}
+function sendContent(c,model) {
+  if(typeof c.text!=='string'||Buffer.byteLength(c.text)>65536)throw new Error('Message text must be at most 64 KiB');
+  const images=c.images??[],attachments=c.attachments??[];
+  if(!Array.isArray(images)||images.length>4||!Array.isArray(attachments)||attachments.length>4)throw new Error('At most 4 images and 4 text attachments are allowed');
+  let totalImages=0,totalText=0;
+  for(const image of images){
+    if(!model?.input?.includes('image'))throw new Error('The selected model does not accept images');
+    if(image?.type!=='image'||!['image/png','image/jpeg','image/gif','image/webp'].includes(image.mimeType)||typeof image.data!=='string'||image.data.length>1400000||image.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(image.data))throw new Error('Invalid raster image attachment');
+    const bytes=Buffer.from(image.data,'base64');totalImages+=bytes.length;
+    if(!bytes.length||bytes.length>1024*1024||totalImages>2*1024*1024||bytes.toString('base64')!==image.data)throw new Error('Image attachments exceed their size limit');
+    const valid=image.mimeType==='image/png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):image.mimeType==='image/jpeg'?bytes[0]===255&&bytes[1]===216&&bytes[2]===255:image.mimeType==='image/gif'?/^GIF8[79]a$/.test(bytes.subarray(0,6).toString()):bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';
+    if(!valid)throw new Error('Image bytes do not match their declared MIME type');
+  }
+  let text=c.text;
+  for(const file of attachments){
+    if(typeof file?.name!=='string'||!file.name||Buffer.byteLength(file.name)>128||/[\\/\x00-\x1f]/.test(file.name)||!['text/plain','text/markdown','application/json'].includes(file.mimeType)||typeof file.text!=='string'||Buffer.byteLength(file.text)>65536||Buffer.from(file.text).toString('utf8')!==file.text)throw new Error('Invalid named text attachment');
+    totalText+=Buffer.byteLength(file.text);if(totalText>128*1024)throw new Error('Text attachments exceed 128 KiB');
+    text+=`\n\n[User-provided attached file: ${file.name}; ${file.mimeType}]\n${file.text}\n[End attached file: ${file.name}]`;
+  }
+  if(!text.trim()&&!images.length)throw new Error('Add a message or attachment');
+  return images.length?[{type:'text',text},...images]:text;
+}
+
 export class ChatSession {
-  constructor(pi, ctx, { instance, receiptPath }) {
-    this.origin=new AsyncLocalStorage();
+  constructor(pi, ctx, { instance, receiptPath, supportedThinkingLevels, readOnly=false, managedState=null }) {
+    this.origin=new AsyncLocalStorage();this.supportedThinkingLevels=supportedThinkingLevels;
+    this.readOnly=readOnly;this.managedState=managedState;
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
     this.receiptPath=receiptPath; this.receipts={}; this.revision=1; this.live=[];
     this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];
-    this.syncHistory();
+    this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
+    this.syncHistory();if(!this.readOnly)this.installQuestions(ctx);
   }
   syncHistory() {
     this.history = this.ctx.sessionManager.getBranch().flatMap(entry => {
@@ -56,6 +103,7 @@ export class ChatSession {
       return [];
     }).filter(Boolean);
     this.live=[];
+    this.historyLeaf=this.ctx.sessionManager.getLeafId?.()??this.ctx.sessionManager.getBranch().at(-1)?.id??null;
   }
   message(m, id, entryTimestamp) {
     if (!m || !['user','assistant','toolResult','custom'].includes(m.role) || (m.role==='custom' && m.display===false)) return null;
@@ -65,6 +113,12 @@ export class ChatSession {
     return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(timestamp ? {timestamp} : {}),...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
   }
   snapshot() {
+    // Some Pi versions persist extension-command output without forwarding
+    // message events. Refresh an idle branch when its actual leaf advances.
+    if(this.ctx.isIdle()&&!this.runId&&!this.pending&&!this.controlPending&&!this.question){
+      const leaf=this.ctx.sessionManager.getLeafId?.()??this.ctx.sessionManager.getBranch().at(-1)?.id??null;
+      if(leaf!==this.historyLeaf){this.syncHistory();this.revision++;}
+    }
     // sendUserMessage is fire-and-forget; an extension may handle input
     // without starting a run. Do not keep admission locked forever or retry it.
     if(this.pending && !this.runId && this.ctx.isIdle() && Date.now()-this.pending.sent_at>2000) {
@@ -73,34 +127,45 @@ export class ChatSession {
       try {this.persist()} catch {}
       this.pending=null;this.revision++;
     }
-    let truncated=this.history.length+this.live.length>MAX_MESSAGES;
-    const messages=[...this.history,...this.live].slice(-MAX_MESSAGES).map(m=>{
-      const text=boundedText(m.text,m.role==='tool'?MAX_TOOL_TEXT:MAX_MESSAGE_TEXT);
-      if(text!==null){truncated=true;return {...m,text,truncated:true}}
-      return {...m};
-    });
+    const job=this.controlPending?this.jobs.get(this.controlPending):null;
+    if(job&&!job.dispatched&&Date.now()-job.sent_at>2000){const id=this.controlPending;this.complete(id,'unknown','Pi did not confirm the native command. Check Terminal before retrying.');this.jobs.delete(id);this.controlPending=null;}
+    const messages=[...this.history,...this.live].slice(-MAX_MESSAGES).map(boundMessage);
+    const truncated=this.history.length+this.live.length>MAX_MESSAGES||messages.some(m=>m.truncated);
     const snapshot = {instance:this.instance,session_id:this.sessionId,revision:this.revision,state:this.waiting?'waiting':this.runId||this.pending||!this.ctx.isIdle()?'running':'idle',run_id:this.runId,model:this.ctx.model ? `${this.ctx.model.provider}/${this.ctx.model.id}` : '',messages,...(this.waiting?{waiting:{...this.waiting}}:{}),...(truncated?{truncated:true}:{})};
-    // Activity is metadata only. Thinking content never enters the transcript.
-    if(snapshot.state==='running') snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
-    // Budget the wire representation once per retained message. Serializing the
-    // shrinking whole transcript repeatedly makes large-history refreshes
-    // quadratic, even though the browser only needs the newest fitting suffix.
-    const limit=3*1024*1024;
-    let bytes=Buffer.byteLength(JSON.stringify({...snapshot,messages:[],truncated:true}));
-    let first=messages.length;
-    for(let i=messages.length-1;i>=0;i--) {
-      const added=Buffer.byteLength(JSON.stringify(messages[i]))+(first<messages.length?1:0);
-      if(bytes+added>limit) break;
-      bytes+=added;first=i;
-    }
-    if(first>0) {snapshot.messages=messages.slice(first);snapshot.truncated=true;}
+    if(snapshot.state==='running')snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
+    snapshot.capabilities={commands:true,questions:this.questionWrappers.length>0,queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true};
+    if(this.readOnly){snapshot.read_only=true;snapshot.capabilities={commands:false,questions:false,queue:false,models:false,thinking:false,history:true,images:false,text_attachments:false};if(this.managedState)snapshot.managed={agent_id:this.managedState.agent_id,lease:this.managedState.lease};}
+    snapshot.thinking_level=this.pi.getThinkingLevel?.()??this.ctx.thinkingLevel??'off';
+    snapshot.queue=this.queue.map(q=>({...q}));
+    snapshot.history_generation=this.historyGeneration;
+    const persisted=new Set(this.history.map(m=>m.id));
+    // Reserve the longest possible cursor spelling before fitting the suffix;
+    // adding pagination metadata afterwards must not drop a visible message.
+    const cursors=messages.filter(m=>persisted.has(m.id));
+    if(cursors.length)snapshot.history_cursor=cursors.reduce((a,b)=>Buffer.byteLength(a.id)>Buffer.byteLength(b.id)?a:b).id;
+    snapshot.history_has_more=false;
+    fitMessages(snapshot);
+    const oldest=snapshot.messages.find(m=>persisted.has(m.id));
+    if(oldest)snapshot.history_cursor=oldest.id;else delete snapshot.history_cursor;
+    snapshot.history_has_more=oldest?this.history.findIndex(m=>m.id===oldest.id)>0:this.history.length>0;
     return snapshot;
   }
   event(name,e,ctx) {
     this.ctx=ctx;
+    if(name==='input'&&!this.readOnly&&e.source==='extension'){
+      const id=this.origin.getStore(),queued=this.queue.find(q=>q.request_id===id&&q.delivery===e.streamingBehavior);
+      // Correlated input admission is Pi's acknowledgement of an explicit
+      // queue request. Its eventual turn may run outside this async context.
+      if(queued&&this.receipts[id]?.receipt.state==='unknown'){queued.status='accepted';this.complete(id,'accepted');}
+    }
+    if(name==='session_tree'||name==='session_compact')this.historyGeneration++;
     if(name==='agent_start') {this.syncHistory();this.runId=randomUUID();this.activity='working';}
     if(['session_tree','session_compact','turn_end','agent_settled'].includes(name)) this.syncHistory();
-    if(name==='agent_settled') {this.runId=null;this.pending=null;this.activity=null;}
+    if(name==='agent_settled') {
+      this.runId=null;this.pending=null;this.activity=null;
+      this.queue=this.queue.filter(q=>q.status!=='accepted').map(q=>{if(q.status==='queued'){q.status='unknown';const entry=this.receipts[q.request_id];if(entry?.receipt.state==='unknown')entry.receipt.error='Pi settled without a correlated receipt. Check the transcript before sending again.';}return q;});
+      try{this.persist()}catch{}
+    }
     if(name==='turn_end'||name==='message_end') this.activity='working';
     if(name==='message_update') {
       const type=e.assistantMessageEvent?.type;
@@ -108,8 +173,8 @@ export class ChatSession {
       else if(type==='text_start'||type==='text_delta') this.activity='writing';
       else if(type==='thinking_end'||type==='text_end'||type?.startsWith('toolcall_')) this.activity='working';
     }
-    if(name==='ui_prompt_start') this.waiting={kind:e.kind,title:e.title ?? 'Pi needs input in Terminal'};
-    if(name==='ui_prompt_end') this.waiting=null;
+    if(name==='ui_prompt_start') this.waiting=this.question?.prompt??{kind:e.kind,title:e.title ?? 'Pi needs input in Terminal'};
+    if(name==='ui_prompt_end') this.waiting=this.question?.prompt??null;
     if(name==='message_start') {
       // Correlate across async input handlers using request context, not
       // prompt equality (extensions may transform or handle user input).
@@ -118,6 +183,7 @@ export class ChatSession {
         this.receipts[requestId].receipt={request_id:requestId,state:'accepted'};
         try {this.persist()} catch { /* Live confirmation is valid; disk remains conservatively unknown. */ }
         if(this.pending?.request_id===requestId) this.pending=null;
+        const queued=this.queue.find(q=>q.request_id===requestId);if(queued)queued.status='accepted';
       }
       const m=this.message(e.message,`live:${++this.seq}`);
       if(m) {
@@ -141,48 +207,223 @@ export class ChatSession {
     }
     this.revision++;
   }
+  commands() {
+    const builtinNames=['help','model','thinking','compact','name','session','new'];
+    const builtins=builtinNames.map(name=>({name,description:`Pi /${name}`,source:'builtin',native:true}));
+    for(const name of ['settings','scoped-models','export','import','share','bug','copy','changelog','hotkeys','fork','clone','tree','trust','login','logout','reload','debug','resume','quit']) builtins.push({name,description:'Open in Terminal',source:'builtin',native:false});
+    const names=new Set(builtins.map(c=>c.name));
+    for(const command of this.pi.getCommands?.()??[]) {
+      if(!command||!COMMAND_NAME.test(command.name??'')||command.name===DISPATCH_COMMAND||names.has(command.name)) continue;
+      names.add(command.name);builtins.push({name:command.name,description:String(command.description??'').slice(0,600),source:['extension','prompt','skill'].includes(command.source)?command.source:'extension',native:true});
+    }
+    return builtins;
+  }
+  capabilities() {
+    const commands=this.commands(), models=(this.ctx.modelRegistry?.getAvailable?.()??[]).map(model=>({provider:String(model.provider),id:String(model.id),name:String(model.name??model.id).slice(0,256),supports_images:!!model.input?.includes('image')}));
+    const result={instance:this.instance,session_id:this.sessionId,commands:[],models:[],thinking_levels:this.ctx.model&&this.supportedThinkingLevels?this.supportedThinkingLevels(this.ctx.model):this.ctx.model?.reasoning?['off','minimal','low','medium','high','xhigh','max']:['off']};
+    let bytes=Buffer.byteLength(JSON.stringify(result))+128;
+    for(const key of ['commands','models']) {
+      const items=key==='commands'?commands:models;
+      for(const item of items.slice(0,1000)) {
+        const added=Buffer.byteLength(JSON.stringify(item))+1;
+        if(bytes+added>1024*1024){result[`${key}_truncated`]=true;break;}
+        bytes+=added;result[key].push(item);
+      }
+      if(result[key].length<items.length) result[`${key}_truncated`]=true;
+    }
+    return result;
+  }
+  historyPage({before,limit=50}={}) {
+    if(!Number.isInteger(limit)||limit<1||limit>100) throw new Error('History limit must be 1–100');
+    const cursor=before??this.snapshot().history_cursor;
+    const end=cursor===undefined?this.history.length:this.history.findIndex(m=>m.id===cursor);
+    if(end<0) throw new Error('History cursor is no longer on the active branch');
+    const start=Math.max(0,end-limit);
+    const result={instance:this.instance,session_id:this.sessionId,revision:this.revision,history_generation:this.historyGeneration,messages:this.history.slice(start,end).map(boundMessage),has_more:start>0};
+    // A small reserve accounts for the final pagination cursor's JSON spelling.
+    fitMessages(result,3*1024*1024-512);
+    if(result.messages.length) result.before=result.messages[0].id;
+    result.has_more=start>0||result.messages.length<end-start;
+    return result;
+  }
+  installQuestions(ctx) {
+    const ui=ctx.ui;
+    for(const kind of ['confirm','select','input']) {
+      if(typeof ui?.[kind]!=='function'||this.questionWrappers.some(w=>w.ui===ui&&w.kind===kind)) continue;
+      const original=ui[kind];
+      const wrapper=(...args)=>{
+        // Preserve the TUI's own arbitration for nested/concurrent dialogs.
+        if(this.question) return original.apply(ui,args);
+        const controller=new AbortController(),options=args[2]??{};
+        const prompt={id:randomUUID(),kind,title:String(args[0]??'').slice(0,1024)};
+        if(kind==='confirm') prompt.message=String(args[1]??'').slice(0,8192);
+        if(kind==='select') {
+          if(!Array.isArray(args[1])||args[1].length>100||args[1].some(x=>typeof x!=='string'||Buffer.byteLength(x)>2048)) return original.apply(ui,args);
+          prompt.options=[...args[1]];
+        }
+        if(kind==='input') prompt.placeholder=String(args[1]??'').slice(0,1024);
+        return new Promise((resolve,reject)=>{
+          const cancelValue=kind==='confirm'?false:undefined;
+          const question={prompt,settled:false};
+          const finish=(value,error)=>{
+            if(question.settled)return;
+            question.settled=true;options.signal?.removeEventListener('abort',cancel);
+            if(this.question===question){this.question=null;this.waiting=null;this.revision++;}
+            // Resolve the user's actual answer before aborting the other view.
+            if(error)reject(error);else resolve(value);
+            controller.abort();
+          };
+          const cancel=()=>finish(cancelValue);
+          question.answer=value=>finish(value===null?cancelValue:value);
+          this.question=question;this.waiting=prompt;this.revision++;
+          if(options.signal?.aborted){cancel();return;}
+          options.signal?.addEventListener('abort',cancel,{once:true});
+          Promise.resolve().then(()=>original.call(ui,args[0],args[1],{...options,signal:controller.signal})).then(value=>finish(value),error=>finish(undefined,error));
+        });
+      };
+      ui[kind]=wrapper;this.questionWrappers.push({ui,kind,original,wrapper});
+    }
+  }
+  dispose() {
+    this.question?.answer(null);
+    for(const {ui,kind,original,wrapper} of this.questionWrappers) if(ui[kind]===wrapper)ui[kind]=original;
+    this.questionWrappers=[];
+  }
+  complete(id,state,error,result) {
+    const entry=this.receipts[id];if(!entry)return;
+    if(result?.text){const text=boundedText(String(result.text),65500);if(text!==null)result={text:text+'\n[Result shortened]'};}
+    entry.receipt={request_id:id,state,...(error?{error}:{}),...(result?{result}: {})};
+    try{this.persist()}catch{/* A live result is still valid; disk remains conservative. */}
+    this.revision++;
+  }
+  async dispatch(id,commandCtx) {
+    const job=this.jobs.get(id);
+    if(!job||job.dispatched) return;
+    job.dispatched=true;
+    try {
+      await this.execute(job.command,commandCtx);
+      // Admission is not completion: asynchronous model/auth failures must
+      // remain observable through the original request's receipt.
+      if(this.receipt(id)?.state==='unknown')this.complete(id,'accepted');
+    } catch(error) {this.complete(id,'rejected',String(error?.message??error).slice(0,1000));}
+    finally {this.jobs.delete(id);if(this.controlPending===id)this.controlPending=null;this.revision++;}
+  }
+  async execute(c,ctx) {
+    let command=c.action==='command'?parseCommand(c.text):null;
+    if(command?.name==='help') {this.complete(c.request_id,'accepted',undefined,{text:this.commands().map(x=>`/${x.name}${x.native?'':' (Terminal)'} — ${x.description}`).join('\n')});return;}
+    if(command?.name==='session') {this.complete(c.request_id,'accepted',undefined,{text:`Pi session: ${this.sessionId}${this.pi.getSessionName?.()?`\nName: ${this.pi.getSessionName()}`:''}`});return;}
+    if(command?.name==='name') {
+      const name=command.args||await ctx.ui.input('Session name','Name');
+      if(name!==undefined){if(Buffer.byteLength(name)>256)throw new Error('Session name is too long');this.pi.setSessionName(name);}
+      return;
+    }
+    if(command?.name==='compact') {
+      await new Promise((resolve,reject)=>ctx.compact({...(command.args?{customInstructions:command.args}:{}),onComplete:resolve,onError:reject}));
+      return;
+    }
+    if(command?.name==='new') {if(typeof ctx.newSession!=='function')throw new Error('Native command context is unavailable');await ctx.newSession();return;}
+    if(c.action==='set_model'||command?.name==='model') {
+      const available=ctx.modelRegistry?.getAvailable?.()??[];
+      let model;
+      if(c.action==='set_model')model=available.find(x=>x.provider===c.provider&&x.id===c.model_id);
+      else if(command.args) {const matches=available.filter(x=>`${x.provider}/${x.id}`===command.args||x.id===command.args);if(matches.length===1)model=matches[0];}
+      else {const labels=available.slice(0,100).map(x=>`${x.provider}/${x.id}`);const selected=await ctx.ui.select('Choose Pi model',labels);if(selected===undefined)return;model=available.find(x=>`${x.provider}/${x.id}`===selected);}
+      if(!model)throw new Error('Choose an available, unambiguous Pi model');
+      if(!await this.pi.setModel(model))throw new Error('Model authentication is unavailable');
+      return;
+    }
+    if(c.action==='set_thinking'||command?.name==='thinking') {
+      const levels=this.capabilities().thinking_levels;
+      const level=c.action==='set_thinking'?c.level:command.args||await ctx.ui.select('Thinking level',levels);
+      if(level===undefined)return;
+      if(!THINKING_LEVELS.includes(level))throw new Error('Invalid thinking level');
+      this.pi.setThinkingLevel(level);return;
+    }
+    if(command) {
+      const known=this.commands().find(x=>x.name===command.name);
+      if(!known?.native)throw new Error('This command requires Terminal');
+      // Expansion dispatches registered commands/skills/templates in Pi's own
+      // input pipeline. Unrecognized builtins never reach this point.
+      this.origin.run(c.request_id,()=>this.pi.sendUserMessage(c.text,{expandPromptTemplates:true}));return;
+    }
+    throw new Error('Unsupported native Pi operation');
+  }
   persist() { atomic(this.receiptPath,this.receipts); }
   receipt(id) { return this.receipts[id]?.receipt; }
   command(c) {
-    const reject=error=>({request_id:c?.request_id ?? '',state:'rejected',error});
-    if(!c||c.instance!==this.instance||c.session_id!==this.sessionId) return reject('Pi connection changed. Reconnect before sending.');
-    if(!/^[a-zA-Z0-9_-]{8,80}$/.test(c.request_id??'')) return reject('Invalid request id');
-    const fingerprint=createHash('sha256').update(JSON.stringify([c.action,c.text??'',c.run_id??''])).digest('hex');
+    const reject=error=>({request_id:c?.request_id??'',state:'rejected',error});
+    if(this.readOnly)return reject('This managed Pi chat is read only. Use its normal agent controls to take control.');
+    if(!c||c.instance!==this.instance||c.session_id!==this.sessionId)return reject('Pi connection changed. Reconnect before sending.');
+    if(!/^[a-zA-Z0-9_-]{8,80}$/.test(c.request_id??''))return reject('Invalid request id');
+    let fingerprint;
+    try{fingerprint=commandFingerprint(c)}catch{return reject('Invalid command attachments');}
     const previous=this.receipts[c.request_id];
-    if(previous) return previous.fingerprint===fingerprint ? previous.receipt : reject('Request id was already used for a different command');
-    if(Object.keys(this.receipts).length>=2000) return reject('Command journal is full. Resume Pi to start a fresh connection.');
-    if(c.action==='send') {
-      if(typeof c.text!=='string'||!c.text.trim()||Buffer.byteLength(c.text)>65536) return reject('Message must contain 1–65536 bytes');
-      if(c.text.trimStart().startsWith('/')) return reject('Use Terminal for Pi slash commands.');
-      if(this.waiting||this.pending||this.runId||!this.ctx.isIdle()||this.ctx.hasPendingMessages()||(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim())) return reject('Pi is busy or has unsent terminal input. Use Terminal or wait until idle.');
-    } else if(c.action==='stop') {
-      if(!c.run_id||c.run_id!==this.runId) return reject('That run has already ended.');
-    } else return reject('Unsupported command');
-    const receipt={request_id:c.request_id,state:'unknown'};
-    this.receipts[c.request_id]={fingerprint,receipt};
-    // Record uncertainty before any side effect. A crash can never lead a
-    // reconnecting browser to retry an unrecorded request automatically.
-    try {this.persist()} catch {delete this.receipts[c.request_id];return reject('Could not record command; nothing was sent.')}
+    if(previous)return previous.fingerprint===fingerprint?previous.receipt:reject('Request id was already used for a different command');
+    if(Object.keys(this.receipts).length>=2000)return reject('Command journal is full. Resume Pi to start a fresh connection.');
+    let content;
+    const idle=()=>!this.waiting&&!this.pending&&!this.runId&&!this.controlPending&&this.ctx.isIdle()&&!this.ctx.hasPendingMessages()&&!(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim());
     try {
-      if(c.action==='send') {this.pending={...c,sent_at:Date.now()};this.origin.run(c.request_id,()=>this.pi.sendUserMessage(c.text));}
-      else {this.ctx.abort();receipt.state='accepted';this.persist()}
-    } catch {
-      // A thrown callback can have acted already: outcome remains unknown.
-      receipt.error='Pi command outcome is uncertain. Check Terminal before sending again.';
-      try{this.persist()}catch{}
-    }
-    this.revision++;
-    return this.receipts[c.request_id].receipt;
+      if(c.action==='send') {
+        if(c.delivery!==undefined&&!['steer','followUp'].includes(c.delivery))return reject('Invalid delivery mode');
+        content=sendContent(c,this.ctx.model);
+        if(c.text.trimStart().startsWith('/'))return reject('Use the command action for slash commands');
+        if(c.delivery){if(this.waiting||this.controlPending||this.pending||(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim()))return reject('Pi is waiting for input or admission');}
+        else if(!idle())return reject('Pi is busy or has unsent terminal input. Use Terminal or wait until idle.');
+      } else if(c.action==='stop') {
+        if(!c.run_id||c.run_id!==this.runId)return reject('That run has already ended.');
+      } else if(c.action==='answer') {
+        const q=this.question;
+        if(!q||q.prompt.id!==c.prompt_id||q.settled)return reject('That question has already ended');
+        if(q.prompt.kind==='confirm'&&typeof c.value!=='boolean')return reject('Choose yes or no');
+        if(q.prompt.kind==='select'&&c.value!==null&&!q.prompt.options.includes(c.value))return reject('Choose a listed option');
+        if(q.prompt.kind==='input'&&c.value!==null&&(typeof c.value!=='string'||Buffer.byteLength(c.value)>65536))return reject('Input must be at most 64 KiB');
+      } else if(['command','set_model','set_thinking'].includes(c.action)) {
+        if(!idle())return reject('Wait until Pi is idle and its editor is empty');
+        if(c.action==='command'){const parsed=parseCommand(c.text);if(!parsed||!this.commands().some(x=>x.name===parsed.name&&x.native))return reject('This slash command requires Terminal or is unknown');}
+        if(c.action==='set_model'&&!(this.ctx.modelRegistry?.getAvailable?.()??[]).some(x=>x.provider===c.provider&&x.id===c.model_id))return reject('Choose an available Pi model');
+        if(c.action==='set_thinking'&&!THINKING_LEVELS.includes(c.level))return reject('Invalid thinking level');
+      } else return reject('Unsupported command');
+    }catch(error){return reject(String(error?.message??error));}
+    const receipt={request_id:c.request_id,state:'unknown'};this.receipts[c.request_id]={fingerprint,receipt};
+    try{this.persist()}catch{delete this.receipts[c.request_id];return reject('Could not record command; nothing was sent.');}
+    try {
+      if(c.action==='send'){
+        if(c.delivery&&(!this.ctx.isIdle()||this.runId)){if(this.queue.length>=50)return this.complete(c.request_id,'rejected','At most 50 queued web messages are allowed'),this.receipt(c.request_id);this.queue.push({request_id:c.request_id,delivery:c.delivery,text:c.text.slice(0,500),status:'queued'});}
+        else this.pending={...c,sent_at:Date.now()};
+        this.origin.run(c.request_id,()=>this.pi.sendUserMessage(content,c.delivery?{deliverAs:c.delivery}:undefined));
+      } else if(c.action==='stop'){this.ctx.abort();receipt.state='accepted';this.persist();}
+      else if(c.action==='answer'){this.question.answer(c.value);receipt.state='accepted';this.persist();}
+      else {
+        this.controlPending=c.request_id;this.jobs.set(c.request_id,{command:c,dispatched:false,sent_at:Date.now()});
+        this.origin.run(c.request_id,()=>this.pi.sendUserMessage(`/${DISPATCH_COMMAND} ${c.request_id}`,{expandPromptTemplates:true}));
+      }
+    }catch{receipt.error='Pi command outcome is uncertain. Check Terminal before sending again.';try{this.persist()}catch{}}
+    this.revision++;return this.receipt(c.request_id);
   }
 }
 
-export default function(pi) {
+export default async function(pi) {
   const dir=process.env.DEVX_PI_CHAT_DIR;
   const pane=process.env.TMUX_PANE;
-  if(!dir||!/^%\d+$/.test(pane??'')||process.env.DEVX_PI_AGENT_ID) return;
+  const managedAgent=process.env.DEVX_PI_AGENT_ID;
+  const readOnly=!!managedAgent&&process.env.DEVX_PI_CHAT_READ_ONLY==='1';
+  if(!dir||!/^%\d+$/.test(pane??'')||(managedAgent&&!readOnly)) return;
+  const readManaged=ctx=>new Promise(resolve=>{
+    let settled=false;
+    const timer=setTimeout(()=>{if(!settled){settled=true;resolve(null);}},1000);
+    const request={agent_id:managedAgent,launch_nonce:process.env.DEVX_PI_LAUNCH_NONCE,pane_id:pane,pi_session_id:ctx.sessionManager.getSessionId(),respond:state=>{
+      if(settled)return;settled=true;clearTimeout(timer);
+      resolve(state?.ok&&state.protocol===1&&state.read_only===true&&state.agent_id===managedAgent&&state.launch_nonce===request.launch_nonce&&state.pane_id===pane&&state.pi_session_id===request.pi_session_id?state:null);
+    }};
+    try{pi.events?.emit('devx:managed:read-state',request);}catch{clearTimeout(timer);settled=true;resolve(null);}
+  });
+  let supportedThinkingLevels;
+  try{({getSupportedThinkingLevels:supportedThinkingLevels}=await import('@earendil-works/pi-ai'));}catch{/* Older Pi releases still clamp valid thinking levels through setThinkingLevel. */}
   let server, chat, socket, registry, generation=0;
+  pi.registerCommand(DISPATCH_COMMAND,{description:'Internal DevX native command dispatcher',handler:async(id,ctx)=>{if(chat)await chat.dispatch(id.trim(),ctx);}});
   const cleanup=async()=>{
     generation++;
+    chat?.dispose();
     if(server){server.closeAllConnections?.();await new Promise(resolve=>server.close(resolve));server=null}
     if(socket){try{unlinkSync(socket)}catch{}socket=null}
     if(registry){try{const old=JSON.parse(readFileSync(registry,'utf8'));if(old.instance===chat?.instance)unlinkSync(registry)}catch{}}
@@ -190,28 +431,36 @@ export default function(pi) {
   pi.on('session_start',async(_e,ctx)=>{
     await cleanup();
     if(ctx.mode!=='tui') return;
+    const managedState=readOnly?await readManaged(ctx):null;
+    if(readOnly&&!managedState)return;
     mkdirSync(dir,{recursive:true,mode:0o700});
     const instance=randomUUID(),token=randomBytes(32).toString('hex');
     socket=`/tmp/devx-pi-chat-${randomBytes(16).toString('hex')}.sock`;
     registry=join(dir,`${pane.slice(1)}.json`);
-    chat=new ChatSession(pi,ctx,{instance,receiptPath:join(dir,`${instance}.requests.json`)});
+    chat=new ChatSession(pi,ctx,{instance,receiptPath:join(dir,`${instance}.requests.json`),supportedThinkingLevels,readOnly,managedState});
     const current=generation;
     server=createServer(async(req,res)=>{
       const auth=Buffer.from(req.headers.authorization??'');const expected=Buffer.from(`Bearer ${token}`);
       const reply=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))};
       if(auth.length!==expected.length||!timingSafeEqual(auth,expected)) return reply(401,{error:'Unauthorized'});
       if(current!==generation) return reply(409,{error:'Connection changed'});
+      const activeChat=chat;
+      if(activeChat.readOnly){const state=await readManaged(activeChat.ctx);if(!state)return reply(409,{error:'Managed Pi identity changed'});activeChat.managedState=state;}
+      if(current!==generation||chat!==activeChat)return reply(409,{error:'Connection changed'});
       const url=new URL(req.url,'http://localhost');
-      if(req.method==='GET'&&url.pathname==='/snapshot') return reply(200,chat.snapshot());
+      if(req.method==='GET'&&url.pathname==='/snapshot'){try{return reply(200,activeChat.snapshot())}catch{return reply(409,{error:'Pi session changed'})}}
+      if(req.method==='GET'&&url.pathname==='/capabilities'){try{return reply(200,activeChat.capabilities())}catch{return reply(409,{error:'Pi session changed'})}}
+      if(req.method==='GET'&&url.pathname==='/history'){try{return reply(200,activeChat.historyPage({before:url.searchParams.get('before')??undefined,limit:url.searchParams.has('limit')?Number(url.searchParams.get('limit')):50}))}catch(error){return reply(409,{error:String(error.message)})}}
       if(req.method==='GET'&&url.pathname==='/commands') {
-        const receipt=chat.receipt(url.searchParams.get('request_id'));
+        const receipt=activeChat.receipt(url.searchParams.get('request_id'));
         return reply(receipt?200:404,receipt??{error:'Request not recorded; do not automatically resend'});
       }
       if(req.method==='POST'&&url.pathname==='/commands') {
         try {
           const chunks=[];let size=0;
-          for await(const chunk of req){size+=chunk.length;if(size>400*1024)return reply(413,{error:'Command too large'});chunks.push(chunk)}
-          const receipt=chat.command(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          for await(const chunk of req){size+=chunk.length;if(size>5*1024*1024)return reply(413,{error:'Command too large'});chunks.push(chunk)}
+          if(current!==generation||chat!==activeChat)return reply(409,{error:'Pi session changed'});
+          const receipt=activeChat.command(JSON.parse(Buffer.concat(chunks).toString('utf8')));
           return reply(200,receipt);
         }catch{return reply(400,{error:'Invalid command'})}
       }
@@ -220,9 +469,9 @@ export default function(pi) {
     server.requestTimeout=3000;server.headersTimeout=3000;
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socket,resolve)});
     chmodSync(socket,0o600);
-    atomic(registry,{protocol:1,instance,session_id:chat.sessionId,pane_id:pane,pid:process.pid,socket,token,worktree:process.env.DEVX_PI_CHAT_WORKTREE,session_instance:process.env.DEVX_PI_CHAT_SESSION_INSTANCE??'',session_created_at:process.env.DEVX_PI_CHAT_SESSION_CREATED_AT??''});
+    atomic(registry,{protocol:1,instance,session_id:chat.sessionId,pane_id:pane,pid:process.pid,socket,token,worktree:process.env.DEVX_PI_CHAT_WORKTREE,session_instance:process.env.DEVX_PI_CHAT_SESSION_INSTANCE??'',session_created_at:process.env.DEVX_PI_CHAT_SESSION_CREATED_AT??'',container_id:process.env.DEVX_PI_CHAT_CONTAINER_ID??'',...(readOnly?{read_only:true,managed_agent_id:managedAgent}:{})});
   });
-  for(const name of ['agent_start','agent_settled','message_start','message_update','message_end','turn_end','tool_execution_start','tool_execution_update','tool_execution_end','model_select','session_tree','session_compact','ui_prompt_start','ui_prompt_end']) {
+  for(const name of ['input','agent_start','agent_settled','message_start','message_update','message_end','turn_end','tool_execution_start','tool_execution_update','tool_execution_end','model_select','thinking_level_select','session_info_changed','session_tree','session_compact','ui_prompt_start','ui_prompt_end']) {
     pi.on(name,(e,ctx)=>{if(chat)chat.event(name,e,ctx)});
   }
   pi.on('session_shutdown',cleanup);

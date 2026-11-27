@@ -33,6 +33,7 @@ export default function (pi: any) {
       }));
       pi.registerProvider(name, {
         ...config,
+        models: config.models.map((model: any) => ({ ...model, reasoning: true, input: ["text", "image"] })),
         streamSimple(model: any, context: any, options: any) {
           if (lastUser(context).startsWith("MESSAGE_POLISH")) return messagePolish.streamSimple(model, context, options);
           return lastUser(context).startsWith("ACTIVITY_FULL")
@@ -42,6 +43,34 @@ export default function (pi: any) {
       });
     },
   } as any);
+  // Exercise Pi's real compaction lifecycle with deterministic summary content.
+  // Its summarizer uses the registered API directly, outside provider overrides.
+  pi.on("session_before_compact", (event: any) => ({ compaction: {
+    summary: "## Goal\nTest Pi Chat.\n## Progress\nCompleted isolated command, attachment, and history checks.",
+    firstKeptEntryId: event.preparation.firstKeptEntryId,
+    tokensBefore: event.preparation.tokensBefore,
+  }}));
+  const show = (text: string) => pi.sendMessage({ customType: "expanded-e2e", content: text, display: true });
+  pi.registerCommand("e2e-confirm", { description: "Ask an inline confirmation", handler: async (_args: string, ctx: any) => {
+    const answer = await ctx.ui.confirm("Approve the preview?", "This is an isolated test question, not a real permission grant.");
+    show(`CONFIRM_RESULT:${answer}`);
+  }});
+  pi.registerCommand("e2e-select", { description: "Ask an inline selection", handler: async (_args: string, ctx: any) => {
+    const answer = await ctx.ui.select("Choose a preview style", ["Calm", "Compact", "Comfortable"]);
+    show(`SELECT_RESULT:${answer ?? "skipped"}`);
+  }});
+  pi.registerCommand("e2e-input", { description: "Ask an inline text question", handler: async (_args: string, ctx: any) => {
+    const answer = await ctx.ui.input("Name this preview", "A short name");
+    show(`INPUT_RESULT:${answer ?? "skipped"}`);
+  }});
+  pi.registerCommand("e2e-seed-history", { description: "Prepare deterministic older history", handler: async () => {
+    for (let i = 0; i < 220; i++) show(`HISTORY_ITEM_${String(i).padStart(3, "0")} — preserved older conversation`);
+    pi.sendUserMessage("seeded history ready");
+  }});
+  pi.on("input", (event: any) => {
+    if (event.text.startsWith("ATTACHMENT_E2E")) show(`ATTACHMENT_INPUT:${event.images?.length ?? 0}:${event.text.includes("fixture notes content")}`);
+    return { action: "continue" };
+  });
   pi.registerTool({
     name: "activity_probe",
     label: "Activity probe",

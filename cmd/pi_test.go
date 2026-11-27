@@ -4,8 +4,11 @@ import (
 	"github.com/jfox85/devx/session"
 	"github.com/spf13/cobra"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPiChatLaunchGuards(t *testing.T) {
@@ -44,5 +47,42 @@ func TestPiChatHelpOutsideSession(t *testing.T) {
 	cmd.SetOut(io.Discard)
 	if err := piCmd.RunE(cmd, []string{"--help"}); err != nil {
 		t.Fatalf("help must not require a session: %v", err)
+	}
+}
+
+func TestPiChatContainerSourcesConfineAndArgumentsPinIdentity(t *testing.T) {
+	dir := t.TempDir()
+	if err := installContainerPiChat(dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bridge-container.mjs", "container-proxy.mjs"} {
+		data, err := os.ReadFile(filepath.Join(dir, ".devx", "pi-chat", name))
+		if err != nil || len(data) == 0 {
+			t.Fatalf("missing source %s: %v", name, err)
+		}
+	}
+	sess := &session.Session{Name: "work", Path: dir, InstanceID: "instance", CreatedAt: time.Now(), Target: session.TargetMeta{Type: "docker", ContainerID: strings.Repeat("a", 64)}}
+	if err := validatePiChatLaunch(sess, "%123", ""); err != nil {
+		t.Fatal(err)
+	}
+	args := containerPiChatArgs(sess, "%123", sess.Target.ContainerID, "pi", nil, []string{"--", "prompt"})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"TMUX_PANE=%123", "DEVX_PI_CHAT_DIR=/tmp/devx-pi-chat-registry", "DEVX_PI_CHAT_CONTAINER_ID=" + sess.Target.ContainerID, sess.Target.ContainerID + " pi -e /workspace/.devx/pi-chat/bridge-container.mjs -- prompt"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %s: %s", want, joined)
+		}
+	}
+}
+func TestPiChatContainerSourcesRejectSymlinkDirectory(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, ".devx")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installContainerPiChat(dir); err == nil {
+		t.Fatal("symlink installation allowed")
+	}
+	entries, _ := os.ReadDir(outside)
+	if len(entries) != 0 {
+		t.Fatal("wrote outside worktree")
 	}
 }

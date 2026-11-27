@@ -85,7 +85,7 @@ function validCommand(c) {
     && typeof c.request_id === 'string' && c.request_id !== ''
     && typeof c.instance === 'string' && c.instance !== ''
     && typeof c.session_id === 'string'
-    && (c.action === 'send' || c.action === 'stop')
+    && ['send','stop','command','answer','set_model','set_thinking'].includes(c.action)
 }
 
 export function createPendingStore({ storage = globalThis.sessionStorage, logger = console } = {}) {
@@ -96,8 +96,16 @@ export function createPendingStore({ storage = globalThis.sessionStorage, logger
   return {
     save(name, win, record) {
       const key = keyFor(name, win)
-      memory.set(key, record)
-      return store.set(key, JSON.stringify(record))
+      // Reconciliation needs identity, not another base64/file body copy.
+      // Prepared files remain once in their Pi draft until acceptance.
+      const command={...record.command}
+      delete command.images;delete command.attachments
+      const metadata={...record,command}
+      const ids=record.attachment_ids || record.attachments?.map(file=>file.id)
+      delete metadata.attachments
+      if(ids?.length)metadata.attachment_ids=ids
+      memory.set(key, metadata)
+      return store.set(key, JSON.stringify(metadata))
     },
     load(name, win) {
       const key = keyFor(name, win)
@@ -111,14 +119,28 @@ export function createPendingStore({ storage = globalThis.sessionStorage, logger
       if (!parsed || !validCommand(parsed.command)) return null
       return {
         command: parsed.command,
+        ...(parsed.origin&&['instance','session_id','pane_id','window_id'].every(key=>typeof parsed.origin[key]==='string') ? {origin:{instance:parsed.origin.instance,session_id:parsed.origin.session_id,pane_id:parsed.origin.pane_id,window_id:parsed.origin.window_id}} : {}),
         draft: typeof parsed.draft === 'string' ? parsed.draft : (parsed.command.text || ''),
+        ...(Array.isArray(parsed.attachment_ids) ? {attachment_ids:parsed.attachment_ids} : {}),
+        ...(Array.isArray(parsed.attachments) ? {attachments:parsed.attachments} : {}),
         createdAt: typeof parsed.createdAt === 'number' && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0,
       }
     },
     clear(name, win) {
       const key = keyFor(name, win)
       memory.delete(key)
-      store.remove(key)
+      return store.remove(key)
     },
   }
+}
+
+// Prepared attachments belong to a Pi draft, never a second upload queue.
+// Storage failure falls back to the same in-memory behavior as text drafts.
+export function createAttachmentStore({storage=globalThis.sessionStorage,logger=console}={}) {
+ const store=guardedStorage(storage,logger),memory=new Map()
+ const key=id=>'devx_pichat_attachments_v1:'+encodeURIComponent(id)
+ return {
+  get(id){if(!id)return [];if(memory.has(id))return memory.get(id);let value=[];try{value=JSON.parse(store.get(key(id))||'[]')}catch{};if(!Array.isArray(value))value=[];memory.set(id,value);return value},
+  set(id,value){if(!id)return false;memory.set(id,value);return value.length?store.set(key(id),JSON.stringify(value)):store.remove(key(id))},
+ }
 }

@@ -7,6 +7,8 @@
   import { onMount, onDestroy, tick } from 'svelte'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages } from './chatMarkdown.js'
+  import { prepareAttachment } from './chatAttachments.js'
+  import { commandMatches, slashName } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
 
   export let sessionName
@@ -36,6 +38,23 @@
   let copyTimer
   let copyAttempt = 0
   let disposed = false
+  let preparing = 0, attachmentInput, photoInput, cameraInput
+  let actionsOpen = false, commandsOpen = false, paletteHidden = false
+  let settingsOpen = false, modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
+  let searchOpen = false, searchQuery = '', searchInput
+  let focusedPrompt = '', answerText = '', answerChoice = null, questionElement
+  $: flags = snap?.capabilities || {}
+  $: inlineQuestion = flags.questions && snap?.waiting?.id ? snap.waiting : null
+  $: suggestions = commandMatches(commandsOpen && slashName(s.draft)===null ? '' : s.draft, s.catalog?.commands || [])
+  $: paletteVisible = !!flags.commands && s.connected && (commandsOpen || (slashName(s.draft) !== null && !paletteHidden))
+  $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
+  $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
+  $: visibleModels = (s.catalog?.models || []).filter(model => `${model.name} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.toLowerCase()))
+  $: if (inlineQuestion?.id && inlineQuestion.id !== focusedPrompt) {
+    focusedPrompt = inlineQuestion.id; answerText = ''; answerChoice = null
+    tick().then(() => { const element=questionElement; element?.focus() })
+  }
+
 
   const STATUS = {
     live: { label: 'Live', dot: 'bg-emerald-400' },
@@ -58,11 +77,12 @@
     : null
   $: activityLabel = activity === 'thinking' ? 'Thinking…' : activity === 'writing' ? 'Writing…' : 'Working…'
   $: toolLabel = activeTools.slice(0, 2).join(', ') + (activeTools.length > 2 ? ` +${activeTools.length - 2}` : '')
-  $: showStop = !!snap && snap.state !== 'idle'
+  $: showStop = !!snap && snap.state !== 'idle' && !snap.read_only
   $: sendHint = !s.connected
     ? 'Waiting for a live connection'
-    : waiting ? 'Answer Pi in the terminal first'
-    : running ? 'Pi is working'
+    : waiting ? (inlineQuestion ? 'Answer the question above to continue' : 'Answer Pi in the terminal first')
+    : preparing ? 'Preparing attachments…'
+    : running ? (flags.queue ? 'Queue a follow-up or redirect Pi now.' : 'Pi is working')
     : s.pending ? 'Resolve the previous message first'
     : s.tooLong ? 'Message is over 64 KiB'
     : ''
@@ -97,11 +117,12 @@
 
   function handleInput(e) {
     chat.setDraft(e.currentTarget.value)
+    paletteHidden = false
     autoGrow()
   }
 
   async function submit() {
-    if (!$chat.canSend) return
+    if (!$chat.canSend || preparing) return
     stickToBottom = true
     await chat.send()
     await tick()
@@ -109,6 +130,7 @@
   }
 
   function handleKeydown(e) {
+    if(e.key==='Escape'){commandsOpen=false;paletteHidden=true;return}
     if (e.key !== 'Enter' || e.isComposing) return
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
     // Touch keyboards: Enter is a newline; send with the button. Desktop:
@@ -145,6 +167,57 @@
       if (disposed || attempt !== copyAttempt) return
       copyErrorKey = key
     }
+  }
+
+  export async function addFiles(files) {
+    const list=Array.from(files || [])
+    const binding={...$chat.binding}
+    preparing += list.length
+    const failures=[]
+    for(const file of list) {
+      try { const prepared=await prepareAttachment(file); if(!disposed){if(binding.instance!==$chat.binding?.instance||binding.session_id!==$chat.binding?.session_id)failures.push('Pi changed while preparing this file. Choose it again in the right conversation.');else if(!chat.addAttachment(prepared))failures.push($chat.error)} }
+      catch(error){failures.push(error.message || 'Could not add this attachment.')}
+      finally {preparing--}
+    }
+    if(!disposed&&failures.length)chat.showError([...new Set(failures)].join(' '))
+  }
+  export function insertText(text) {chat.setDraft($chat.draft+text);tick().then(()=>inputEl?.focus())}
+  function chooseFiles(event){const files=Array.from(event.currentTarget.files || []);event.currentTarget.value='';actionsOpen=false;addFiles(files)}
+  function handlePaste(event){const files=Array.from(event.clipboardData?.files || []);if(files.length){event.preventDefault();addFiles(files)}}
+  function chooseCommand(command){
+    chat.setDraft('/'+command.name+' ');commandsOpen=false;paletteHidden=true
+    tick().then(()=>inputEl?.focus())
+    if(!command.native)chat.showError('This command needs Terminal. Keep it in the composer and choose Terminal to run it.')
+  }
+  function openSettings(){settingsTrigger=document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>settingsElement?.querySelector('input,select,button')?.focus())}
+  function closeSettings(){settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
+  function settingsKeydown(event){
+    if(event.key==='Escape'){event.preventDefault();closeSettings();return}
+    if(event.key!=='Tab')return
+    const buttons=Array.from(settingsElement?.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled])')||[])
+    const first=buttons[0],last=buttons.at(-1)
+    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}
+    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
+  }
+  async function applySettings(){
+    const binding={...$chat.binding}
+    const model=s.catalog?.models?.find(model=>`${model.provider}/${model.id}`===chosenModel)
+    let accepted=true
+    if(model&&chosenModel!==snap.model)accepted=await chat.setModel(model.provider,model.id)
+    if(binding.instance!==$chat.binding?.instance||binding.session_id!==$chat.binding?.session_id)return
+    if(accepted&&chosenThinking!==snap.thinking_level&&flags.thinking)accepted=await chat.setThinking(chosenThinking)
+    if(accepted)closeSettings()
+  }
+  async function loadEarlier(){
+    const element=listEl,oldHeight=element?.scrollHeight||0,oldTop=element?.scrollTop||0
+    stickToBottom=false
+    await chat.loadOlder();await tick()
+    if(element)element.scrollTop=oldTop+element.scrollHeight-oldHeight
+  }
+  function findMessage(id){
+    const element=Array.from(listEl?.querySelectorAll('[data-message-id]')||[]).find(element=>element.dataset.messageId===id)
+    const details=element?.closest('details');if(details)details.open=true
+    stickToBottom=false;searchOpen=false;element?.scrollIntoView({block:'center',behavior:'auto'});element?.focus()
   }
 
   function toolSummary(group) {
@@ -246,7 +319,7 @@
   {#if copyErrorKey === `message:${key}`}<p class="text-[13px] text-amber-200 mb-2" role="alert">Couldn’t copy. Select the message text to copy manually.</p>{/if}
 {/snippet}
 
-<section class="flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="Pi chat for {sessionName}">
+<section class="relative flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="Pi chat for {sessionName}">
   <span class="sr-only" role="status" aria-live="polite">{copyNotice}</span>
   <!-- Header: connection state, model, escape hatch to the terminal. -->
   <header class="flex items-center gap-2.5 px-4 py-2.5 border-b border-white/[0.06] bg-[#0a0e1a] shrink-0">
@@ -255,14 +328,29 @@
       <div class="text-[14px] font-medium text-gray-100 truncate">
         {status.label}{#if waiting}<span class="font-normal text-amber-300"> · needs you</span>{/if}
       </div>
-      {#if snap?.model}<div class="font-mono text-[12px] text-gray-500 truncate">{snap.model}</div>{/if}
+      {#if snap?.model}
+        {#if flags.models || flags.thinking}<button type="button" aria-label="Session settings" class="max-w-full truncate text-[12px] min-h-[44px] text-gray-400 text-left" on:click={openSettings}>{snap.model}⌄</button>
+        {:else}<div class="font-mono text-[12px] text-gray-500 truncate">{snap.model}</div>{/if}
+      {/if}
     </div>
+    <button type="button" aria-label="Search messages" class="shrink-0 min-w-[44px] min-h-[44px] rounded-full text-[18px]" on:click={() => { searchOpen=!searchOpen; tick().then(()=>searchInput?.focus()) }}>⌕</button>
     <button
       type="button"
       on:click={() => onTerminal?.()}
       class="shrink-0 px-3.5 min-h-[36px] text-[13px] rounded-full border border-white/10 text-gray-300 hover:bg-white/[0.05] active:bg-white/10"
     >Terminal</button>
   </header>
+
+  {#if snap?.read_only}<div class="shrink-0 px-4 py-2 text-[13px] text-gray-400 border-b border-white/10" role="status">Agent conversation · Read only. Use Terminal or the agent controls to send messages.</div>{/if}
+
+  {#if searchOpen}
+    <div class="shrink-0 px-4 py-3 border-b border-white/10" aria-label="Search loaded history">
+      <div class="flex gap-2"><input bind:this={searchInput} bind:value={searchQuery} aria-label="Search loaded messages" placeholder="Search loaded messages" class="min-w-0 flex-1 bg-[#141b2b] rounded-lg px-3 min-h-[44px] text-[16px]" /><button type="button" class="min-h-[44px] px-2" on:click={()=>searchOpen=false}>Cancel</button></div>
+      <p class="text-[12px] text-gray-500 my-2">Searches loaded messages, showing up to 100 matches. Load earlier messages to search more.</p>
+      <div class="max-h-48 overflow-auto">{#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':'Pi'} · {message.text.slice(0,160)}</button>{/each}</div>
+      {#if searchQuery.trim() && !searchResults.length}<p class="text-[14px] text-gray-400">No matches in loaded messages.</p>{/if}
+    </div>
+  {/if}
 
   {#if s.error}
     <div class="flex items-start gap-2 px-4 py-2.5 text-[14px] leading-[1.45] border-b shrink-0 {s.phase === 'offline' || s.phase === 'error' ? 'bg-red-950/30 border-red-900/50 text-red-300' : 'bg-amber-950/20 border-amber-900/40 text-amber-200'}" role="alert">
@@ -287,6 +375,12 @@
       aria-live="off"
     >
       <div class="max-w-[44rem] mx-auto space-y-6 {items.length === 0 && !s.echo ? 'h-full' : ''}">
+        {#if flags.history && (s.historyHasMore || s.historyLoading || s.historyError)}
+          <div class="text-center text-[14px]">
+            <button type="button" class="min-h-[44px] px-4 rounded-lg border border-white/10 disabled:opacity-40" disabled={!s.connected || s.historyLoading} on:click={loadEarlier}>{s.historyLoading?'Loading earlier messages…':'Load earlier messages'}</button>
+            {#if s.historyError}<p class="text-amber-200" role="alert">{s.historyError}</p>{/if}
+          </div>
+        {/if}
         {#if snap?.truncated}
           <p class="text-center text-[13px] text-gray-400">Some history or long output is shortened. Open Terminal for the full conversation.</p>
         {/if}
@@ -315,7 +409,7 @@
               </summary>
               <div class="border-t border-white/[0.05] divide-y divide-white/[0.05]">
                 {#each item.tools as tool, ti (ti)}
-                  <div class="px-3 py-2.5">
+                  <div class="px-3 py-2.5" data-message-id={tool.id} tabindex="-1">
                     <div class="flex items-center gap-2 text-[12px] mb-1.5">
                       <span class="{tool.error ? 'text-red-400' : 'text-gray-400'}">{tool.name || 'tool'}</span>
                       {#if tool.error}<span class="text-red-400/80">error</span>{/if}
@@ -329,17 +423,37 @@
               </div>
             </details>
           {:else if item.message.role === 'user'}
-            <article class="flex flex-col items-end" aria-label="Your message">
+            <article class="flex flex-col items-end" aria-label="Your message" data-message-id={item.message.id} tabindex="-1">
               <div class="max-w-[85%] rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] whitespace-pre-wrap break-words" data-message-text>{item.message.text}</div>
               {@render messageFooter(item.message, item.id, true)}
             </article>
           {:else if item.message.text}
-            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="Pi response" aria-busy={!!item.message.streaming && s.connected}>
+            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="Pi response" data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
               <div data-message-text>{@render markdown(item.message.text, item.id)}</div>
               {@render messageFooter(item.message, item.id, false)}
             </article>
           {/if}
         {/each}
+
+        {#if inlineQuestion}
+          <section bind:this={questionElement} tabindex="-1" aria-label="Pi question" class="rounded-2xl border border-amber-800/50 bg-amber-950/15 p-4 space-y-3">
+            <h3 class="text-[16px] font-medium" role="status">{inlineQuestion.title}</h3>
+            {#if inlineQuestion.message}<p class="text-[14px] whitespace-pre-wrap break-words text-gray-300">{inlineQuestion.message}</p>{/if}
+            {#if s.answeredPromptId===inlineQuestion.id}<p role="status" class="text-[14px] text-gray-400">Answer sent. Waiting for Pi…</p>
+            {:else if inlineQuestion.kind==='confirm'}
+              <div class="flex flex-wrap gap-2"><button type="button" class="min-h-[44px] px-5 rounded-xl bg-gray-100 text-gray-900 disabled:opacity-40" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.answer(inlineQuestion.id,true)}>Confirm</button><button type="button" class="min-h-[44px] px-4 rounded-xl border border-white/15 disabled:opacity-40" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.answer(inlineQuestion.id,false)}>Cancel</button></div>
+            {:else if inlineQuestion.kind==='select'}
+              <form on:submit|preventDefault={()=>chat.answer(inlineQuestion.id,answerChoice)}>
+                {#each inlineQuestion.options || [] as option, index}<label class="flex gap-3 items-center min-h-[44px] text-[15px] break-words"><input type="radio" name={'question-'+inlineQuestion.id} value={option} bind:group={answerChoice} disabled={!s.connected || !!s.controlPending} />{option}</label>{/each}
+                <button type="submit" class="min-h-[44px] px-4 rounded-xl bg-gray-100 text-gray-900 mt-2 disabled:opacity-40" disabled={!s.connected || !!s.controlPending || answerChoice===null}>Choose</button>
+              </form>
+            {:else if inlineQuestion.kind==='input'}
+              <form on:submit|preventDefault={()=>chat.answer(inlineQuestion.id,answerText)} class="space-y-2"><input aria-label={inlineQuestion.title} placeholder={inlineQuestion.placeholder || 'Your answer'} bind:value={answerText} maxlength="65536" class="w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]" disabled={!s.connected || !!s.controlPending} /><button type="submit" class="min-h-[44px] px-4 rounded-xl bg-gray-100 text-gray-900 disabled:opacity-40" disabled={!s.connected || !!s.controlPending || new TextEncoder().encode(answerText).length>65536}>Submit answer</button></form>
+            {/if}
+            {#if inlineQuestion.kind!=='confirm' && s.answeredPromptId!==inlineQuestion.id}<button type="button" class="min-h-[44px] px-2 text-[14px] underline" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.answer(inlineQuestion.id,null)}>Skip</button>{/if}
+            {#if !s.connected}<p class="text-[13px] text-gray-400">Reconnect to answer, or use Terminal.</p>{/if}
+          </section>
+        {/if}
 
         {#if s.echo}
           <!-- Optimistic echo until the snapshot shows the message. -->
@@ -374,7 +488,7 @@
     </div>
   {/if}
 
-  {#if waiting}
+  {#if waiting && !inlineQuestion}
     <div class="flex items-center gap-2 px-4 py-2.5 text-[14px] leading-[1.45] bg-amber-950/25 border-t border-amber-900/40 text-amber-200 shrink-0" role="status">
       <span class="flex-1 min-w-0 break-words">Pi is waiting: {snap.waiting?.title || 'input needed'}</span>
       <button type="button" class="shrink-0 underline underline-offset-2" on:click={() => onTerminal?.()}>Answer in terminal</button>
@@ -399,25 +513,40 @@
     </div>
   {/if}
 
+  {#if s.commandResult}<div role="status" class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10 max-h-40 overflow-auto"><pre class="whitespace-pre-wrap break-words font-sans">{s.commandResult}</pre><button type="button" class="min-h-[44px] underline" on:click={()=>chat.clearCommandResult()}>Dismiss result</button></div>{/if}
+  {#if s.commandHandoff}<div class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10"><p>This command needs Terminal: <code class="break-all">{s.commandHandoff}</code></p><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>onTerminal?.()}>Open in Terminal</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.clearCommandResult()}>Cancel</button></div>{/if}
+  {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure Pi finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
+  {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Follow-ups and redirects ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'} · {queued.delivery==='steer'?'Redirect':'Follow-up'}</span><br />{queued.text}</p>{/each}</details>{/if}
+  {#if s.attachments.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each s.attachments as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
+  {#if paletteVisible}<div aria-label="Pi commands" class="shrink-0 px-3 py-2 border-t border-white/10 max-h-64 overflow-auto"><div class="flex items-center justify-between"><span class="text-[13px] text-gray-400">Commands</span><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close commands" on:click={()=>{commandsOpen=false;paletteHidden=true}}>×</button></div>{#if s.catalogLoading}<p class="text-[14px]">Loading commands…</p>{:else if s.catalogError}<p class="text-[14px] text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] underline" on:click={()=>chat.loadCatalog()}>Try again</button>{:else}{#each suggestions as command (command.name)}<button type="button" class="block text-left w-full min-h-[44px] py-2 border-t border-white/5" on:click={()=>chooseCommand(command)}><span class="text-[15px]">/{command.name}</span>{#if !command.native}<span class="text-[11px] text-gray-500 ml-2">Opens in Terminal</span>{/if}<span class="block text-[12px] text-gray-400 truncate">{command.description}</span></button>{/each}{#if !suggestions.length}<p class="text-[14px] text-gray-400">No matching command. Use Terminal to run commands not listed here.</p>{/if}{#if s.catalog?.commands_truncated}<p class="text-[12px] text-gray-500">More commands are available in Terminal.</p>{/if}{/if}</div>{/if}
+  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
+  <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
+  <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
+  <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
+  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400">While Pi works</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300" disabled={!s.canStop} on:click={()=>chat.stop()}>Stop</button></div>{/if}
+
   <!-- Composer -->
   <form
     class="shrink-0 bg-[#0a0e1a] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     on:submit|preventDefault={submit}
   >
     <div class="flex items-end gap-2 max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20 p-1.5 pl-4">
+      {#if flags.images || flags.text_attachments || flags.commands}<button type="button" aria-label="Add attachment or command" aria-expanded={actionsOpen} class="shrink-0 min-w-[44px] min-h-[44px] rounded-full text-[22px]" on:click={()=>actionsOpen=!actionsOpen}>+</button>{/if}
       <textarea
         bind:this={inputEl}
         value={s.draft}
         on:input={handleInput}
+        on:paste={handlePaste}
         on:keydown={handleKeydown}
         rows="1"
         enterkeyhint="enter"
-        placeholder={s.connected ? 'Message Pi…' : 'Pi chat is not connected'}
+        placeholder={snap?.read_only ? 'Read-only agent conversation' : s.connected ? 'Message Pi…' : 'Pi chat is not connected'}
+        readonly={!!snap?.read_only}
         aria-label="Message Pi"
         aria-describedby="pichat-hint"
         class="flex-1 min-w-0 resize-none max-h-[200px] overflow-auto bg-transparent border-0 outline-none px-0 py-2 text-[16px] leading-[1.5] text-gray-100 placeholder-gray-500"
       ></textarea>
-      {#if showStop}
+      {#if showStop && !queueInsteadOfStop}
         <button
           type="button"
           on:click={() => chat.stop()}
@@ -427,13 +556,14 @@
       {:else}
         <button
           type="submit"
-          disabled={!s.canSend}
+          disabled={!s.canSend || preparing>0}
           class="shrink-0 min-h-[44px] min-w-[64px] px-3 rounded-full text-[14px] font-medium bg-gray-100 text-[#0a0e1a] active:bg-gray-300 disabled:bg-white/10 disabled:text-gray-500"
-        >Send</button>
+        >{queueInsteadOfStop?(s.delivery==='steer'?'Redirect':'Queue'):'Send'}</button>
       {/if}
     </div>
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
   </form>
+  {#if settingsOpen}<div bind:this={settingsElement} on:keydown={settingsKeydown} tabindex="-1" class="absolute inset-0 z-50 bg-[#0a0e1a] p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Session settings"><div class="max-w-lg mx-auto space-y-4"><div class="flex items-center justify-between"><h2 class="text-[18px] font-medium">Session settings</h2><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close session settings" on:click={closeSettings}>×</button></div>{#if s.catalogLoading}<p>Loading available controls…</p>{/if}{#if s.catalogError}<p role="alert" class="text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] underline" on:click={()=>chat.loadCatalog()}>Try again</button>{/if}{#if flags.models}<label class="block text-[14px] space-y-2">Find a model<input aria-label="Find a model" bind:value={modelQuery} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]" /></label><label class="block text-[14px] space-y-2">Model<select aria-label="Model" bind:value={chosenModel} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]">{#each visibleModels as model (model.provider+'/'+model.id)}<option value={model.provider+'/'+model.id}>{model.name || model.id} · {model.provider}</option>{/each}</select></label>{/if}{#if flags.thinking && s.catalog?.thinking_levels?.length}<label class="block text-[14px] space-y-2">Thinking<select aria-label="Thinking level" bind:value={chosenThinking} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]">{#each s.catalog.thinking_levels as level}<option value={level}>{level}</option>{/each}</select></label>{/if}{#if s.controlPending}<p role="status" class="text-[14px] text-gray-400">Applying settings… This request will not be repeated automatically.</p>{/if}{#if s.error}<p role="alert" class="text-[14px] text-amber-200">{s.error}</p>{/if}<p class="text-[13px] text-gray-400">Changes apply to this conversation while Pi is idle.</p><button type="button" class="min-h-[44px] px-5 rounded-xl bg-gray-100 text-gray-900 disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog} on:click={applySettings}>Apply settings</button></div></div>{/if}
 </section>
 
 <style>
