@@ -1478,10 +1478,10 @@
   />
 
   {#if piChat}
-    <div class="flex items-center gap-1 px-3 py-1.5 bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0" role="group" aria-label="Workspace view">
-      <span class="text-xs text-cyan-400 mr-auto font-mono">Pi</span>
-      <button on:click={() => choosePresentation('chat')} aria-pressed={chatActive} class="text-xs px-4 py-1.5 rounded-md {chatActive ? 'text-cyan-200 bg-cyan-950' : 'text-gray-400 hover:text-gray-200'}">Chat</button>
-      <button on:click={() => choosePresentation('terminal')} aria-pressed={!chatActive} class="text-xs px-4 py-1.5 rounded-md {!chatActive ? 'text-cyan-200 bg-cyan-950' : 'text-gray-400 hover:text-gray-200'}">Terminal</button>
+    <div class="flex items-center gap-1 px-4 py-1.5 bg-[#0a0e1a] border-b border-white/[0.06] shrink-0 font-sans" role="group" aria-label="Workspace view">
+      <span class="text-[14px] text-gray-200 mr-auto font-semibold">Pi</span>
+      <button on:click={() => choosePresentation('chat')} aria-pressed={chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Chat</button>
+      <button on:click={() => choosePresentation('terminal')} aria-pressed={!chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {!chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Terminal</button>
     </div>
   {/if}
 
@@ -1503,7 +1503,7 @@
             aria-selected={win.active}
             on:click={() => switchWindow(win.index)}
             class="
-              text-[11px] font-mono py-1 px-2.5 shrink-0 whitespace-nowrap transition-colors
+              {chatActive ? 'text-[13px] font-sans' : 'text-[11px] font-mono'} py-1 px-2.5 shrink-0 whitespace-nowrap transition-colors
               {win.active
                 ? 'text-cyan-300 bg-cyan-950/50 border-b-2 border-cyan-500'
                 : 'text-gray-600 hover:text-gray-300 border-b-2 border-transparent'}
