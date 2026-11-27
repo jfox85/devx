@@ -105,9 +105,12 @@ try {
  progress('EXPANDED: native commands and all inline question kinds passed');
  // Apply model + thinking together; this catches admitted-vs-completed
  // receipts incorrectly chaining a second operation while the first is busy.
+ const beforeSettingsPosts=commandPosts.length;
  await page.getByRole('button',{name:'Session settings',exact:true}).click();
- await page.getByLabel('Model',{exact:true}).selectOption('devx-faux/faux-2');
+ await page.getByRole('radio',{name:/faux-2/}).check();
  await page.getByLabel('Thinking level',{exact:true}).selectOption('high');
+ await expect(page.getByRole('radio',{name:/faux-2/})).toBeChecked();
+ expect(commandPosts.length).toBe(beforeSettingsPosts);
  await page.screenshot({path:join(outputDir,'settings-mobile.png')});
  await page.getByRole('button',{name:'Apply settings',exact:true}).click();
  await expect.poll(async()=>{const s=await snapshot();return `${s.model}:${s.thinking_level}`},{timeout:20000}).toBe('devx-faux/faux-2:high');

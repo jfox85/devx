@@ -367,3 +367,16 @@ describe('subagent activity',()=>{
 it('never calls unknown or paused subagents finished when no live count is available',async()=>{
  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,subagents:{available:true,state:'live',active_count:0,items:[{id:'unknown',agent:'worker',status:'unknown'}]}}));await flush();expect(byLabel(m.target,'Subagents').textContent).not.toContain('finished');m.ES.instances[0].emit('snapshot',snapshot({revision:3,subagents:{available:true,state:'live',active_count:0,items:[{id:'paused',agent:'worker',status:'paused'}]}}));await flush();expect(byLabel(m.target,'Subagents').textContent).toContain('paused')
 })
+
+describe('compact model picker',()=>{
+ const models=[{provider:'anthropic',id:'opus',name:'Claude Opus'},{provider:'anthropic',id:'sonnet',name:'Claude Sonnet'},{provider:'openai',id:'codex',name:'GPT Codex'}]
+ async function ready(handler){const m=render({},handler || (req=>json(req.path.endsWith('capabilities')?{...BINDING,models,commands:[],thinking_levels:['off','low','medium','high']}:{request_id:req.body?.request_id,state:'accepted'})));m.ES.instances[0].emit('snapshot',snapshot({revision:2,model:'anthropic/opus',thinking_level:'medium',capabilities:{models:true,thinking:true}}));await flush();byLabel(m.target,'Session settings').click();await flush();return m}
+ it('shows provider navigation, selected model rows and effort without issuing commands',async()=>{
+  const m=await ready();expect(byLabel(m.target,'Model providers')).toBeTruthy();expect(byLabel(m.target,'Claude Opus · Anthropic').checked).toBe(true);expect(byLabel(m.target,'Search models')).toBeTruthy();expect(byLabel(m.target,'Thinking level').value).toBe('medium');byLabel(m.target,'Provider OpenAI').click();await flush();expect(byLabel(m.target,'GPT Codex · OpenAI')).toBeTruthy();expect(byLabel(m.target,'Claude Opus · Anthropic')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+ it('searches across providers, gives an empty state, and dismisses without applying the draft',async()=>{
+  const m=await ready();type(byLabel(m.target,'Search models'),'codex');await flush();expect(byLabel(m.target,'GPT Codex · OpenAI')).toBeTruthy();type(byLabel(m.target,'Search models'),'no such model');await flush();expect(m.target.textContent).toContain('No models found');byLabel(m.target,'Close session settings').click();await flush();expect(m.target.querySelector('[role="dialog"]')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+
+
+})

@@ -41,7 +41,8 @@
   let preparing = 0, attachmentInput, photoInput, cameraInput
   let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
-  let settingsOpen = false, modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
+  let settingsGeneration = 0
+  let settingsOpen = false, modelProvider = '', modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
   let searchOpen = false, searchQuery = '', searchInput
   let subagentsOpen = false, subagentsElement, subagentsTrigger, subagentsButton
   $: subagentFeed = snap?.subagents
@@ -67,7 +68,13 @@
   $: activeCommandId = paletteVisible && suggestions[selectedCommand] ? commandListId+'-'+selectedCommand : undefined
   $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
   $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
-  $: visibleModels = (s.catalog?.models || []).filter(model => `${model.name} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.toLowerCase()))
+  const providerNames = {anthropic:'Anthropic',openai:'OpenAI',google:'Google', 'anthropic-cli':'Claude', 'openai-codex':'OpenAI Codex', 'github-copilot':'GitHub Copilot', 'amazon-bedrock':'Amazon Bedrock', 'google-gemini-cli':'Gemini CLI', 'google-antigravity':'Google Antigravity', xai:'xAI', groq:'Groq', mistral:'Mistral', openrouter:'OpenRouter'}
+  const providerLabel = provider => providerNames[provider] || provider
+  const providerMark = provider => ({anthropic:'A',openai:'O',google:'G','anthropic-cli':'C','openai-codex':'O',xai:'x'})[provider] || providerLabel(provider).slice(0,2).toUpperCase()
+  $: modelProviders = [...new Set((s.catalog?.models || []).map(model=>model.provider))]
+  $: activeProvider = modelProviders.includes(modelProvider) ? modelProvider : modelProviders[0] || ''
+  $: headerModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)?.name || snap?.model?.split('/').slice(1).join('/') || snap?.model
+  $: visibleModels = (s.catalog?.models || []).filter(model => `${model.name} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.trim().toLowerCase()) && (modelQuery.trim() || model.provider===activeProvider))
   $: if (inlineQuestion?.id && inlineQuestion.id !== focusedPrompt) {
     focusedPrompt = inlineQuestion.id; answerText = ''; answerChoice = null
     tick().then(() => { const element=questionElement; element?.focus() })
@@ -243,8 +250,8 @@
     if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}
     else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}
   }
-  function openSettings(){settingsTrigger=document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>settingsElement?.querySelector('input,select,button')?.focus())}
-  function closeSettings(){settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
+  function openSettings(){settingsGeneration++;settingsTrigger=document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';modelProvider=snap?.model?.split('/')[0] || '';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>(settingsElement?.querySelector('input[type=search]') || settingsElement?.querySelector('select,button'))?.focus())}
+  function closeSettings(){settingsGeneration++;settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
   function settingsKeydown(event){
     if(event.key==='Escape'){event.preventDefault();closeSettings();return}
     if(event.key!=='Tab')return
@@ -254,13 +261,14 @@
     else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
   }
   async function applySettings(){
-    const binding={...$chat.binding}
-    const model=s.catalog?.models?.find(model=>`${model.provider}/${model.id}`===chosenModel)
+    const binding={...$chat.binding}, generation=settingsGeneration
+    const requested={model:chosenModel,thinking:chosenThinking}
+    const model=s.catalog?.models?.find(model=>`${model.provider}/${model.id}`===requested.model)
     let accepted=true
-    if(model&&chosenModel!==snap.model)accepted=await chat.setModel(model.provider,model.id)
+    if(model&&requested.model!==snap.model)accepted=await chat.setModel(model.provider,model.id)
     if(binding.instance!==$chat.binding?.instance||binding.session_id!==$chat.binding?.session_id)return
-    if(accepted&&chosenThinking!==snap.thinking_level&&flags.thinking)accepted=await chat.setThinking(chosenThinking)
-    if(accepted)closeSettings()
+    if(accepted&&requested.thinking!==snap.thinking_level&&flags.thinking)accepted=await chat.setThinking(requested.thinking)
+    if(accepted&&generation===settingsGeneration)closeSettings()
   }
   async function loadEarlier(){
     const element=listEl,oldHeight=element?.scrollHeight||0,oldTop=element?.scrollTop||0
@@ -383,7 +391,7 @@
         {status.label}{#if waiting}<span class="font-normal text-amber-300"> · needs you</span>{/if}
       </div>
       {#if snap?.model}
-        {#if flags.models || flags.thinking}<button type="button" aria-label="Session settings" class="max-w-full truncate text-[12px] min-h-[44px] text-gray-400 text-left" on:click={openSettings}>{snap.model}⌄</button>
+        {#if flags.models || flags.thinking}<button type="button" aria-label="Session settings" class="max-w-full truncate text-[12px] min-h-[44px] text-gray-400 text-left" on:click={openSettings}>{headerModel}<span class="text-gray-500">{snap.thinking_level && snap.thinking_level!=='off' ? ' · '+snap.thinking_level : ''} ▾</span></button>
         {:else}<div class="font-mono text-[12px] text-gray-500 truncate">{snap.model}</div>{/if}
       {/if}
     </div>
@@ -731,7 +739,49 @@
       <footer class="shrink-0 p-3 border-t border-white/10"><button type="button" class="min-h-[44px] px-4 rounded-lg border border-white/15 text-[14px]" on:click={()=>{closeSubagents();onTerminal?.()}}>Open Terminal</button></footer>
     </div>
   {/if}
-  {#if settingsOpen}<div bind:this={settingsElement} on:keydown={settingsKeydown} tabindex="-1" class="absolute inset-0 z-50 bg-[#0a0e1a] p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Session settings"><div class="max-w-lg mx-auto space-y-4"><div class="flex items-center justify-between"><h2 class="text-[18px] font-medium">Session settings</h2><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close session settings" on:click={closeSettings}>×</button></div>{#if s.catalogLoading}<p>Loading available controls…</p>{/if}{#if s.catalogError}<p role="alert" class="text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] underline" on:click={()=>chat.loadCatalog()}>Try again</button>{/if}{#if flags.models}<label class="block text-[14px] space-y-2">Find a model<input aria-label="Find a model" bind:value={modelQuery} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]" /></label><label class="block text-[14px] space-y-2">Model<select aria-label="Model" bind:value={chosenModel} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]">{#each visibleModels as model (model.provider+'/'+model.id)}<option value={model.provider+'/'+model.id}>{model.name || model.id} · {model.provider}</option>{/each}</select></label>{/if}{#if flags.thinking && s.catalog?.thinking_levels?.length}<label class="block text-[14px] space-y-2">Thinking<select aria-label="Thinking level" bind:value={chosenThinking} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]">{#each s.catalog.thinking_levels as level}<option value={level}>{level}</option>{/each}</select></label>{/if}{#if s.controlPending}<p role="status" class="text-[14px] text-gray-400">Applying settings… This request will not be repeated automatically.</p>{/if}{#if s.error}<p role="alert" class="text-[14px] text-amber-200">{s.error}</p>{/if}<p class="text-[13px] text-gray-400">Changes apply to this conversation while Pi is idle.</p><button type="button" class="min-h-[44px] px-5 rounded-xl bg-gray-100 text-gray-900 disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog} on:click={applySettings}>Apply settings</button></div></div>{/if}
+  {#if settingsOpen}
+    <div class="absolute inset-0 z-50 flex items-start justify-start p-3 pt-16 sm:p-4 sm:pt-16 bg-black/30">
+      <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeSettings}></button>
+      <section bind:this={settingsElement} on:keydown={settingsKeydown} tabindex="-1" class="relative flex w-full max-w-[420px] max-h-full min-h-0 overflow-hidden rounded-2xl border border-white/10 bg-[#1c1c1f] shadow-2xl" role="dialog" aria-modal="true" aria-label="Session settings">
+        {#if flags.models && modelProviders.length}
+          <nav aria-label="Model providers" class="shrink-0 w-[52px] flex flex-col items-center gap-1 overflow-y-auto bg-black/25 py-3 border-r border-white/5">
+            {#each modelProviders as provider}
+              <button type="button" aria-label={'Provider '+providerLabel(provider)} aria-pressed={activeProvider===provider && !modelQuery.trim()} title={providerLabel(provider)} class={'shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(activeProvider===provider && !modelQuery.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{modelProvider=provider;modelQuery=''}}>{providerMark(provider)}</button>
+            {/each}
+          </nav>
+        {/if}
+        <div class="flex flex-col flex-1 min-w-0 min-h-0">
+          <header class="shrink-0 flex items-start gap-2 pl-4 pr-2 pt-3 pb-2">
+            <div class="flex-1 min-w-0"><h2 class="text-[15px] font-medium truncate">{modelQuery.trim() ? 'Search models' : flags.models ? providerLabel(activeProvider) || 'Models' : 'Model settings'}</h2><p class="text-[12px] text-gray-500 truncate">{modelQuery.trim() ? 'Across all providers' : 'Models available in Pi'}</p></div>
+            <button type="button" class="shrink-0 w-11 h-11 -mt-1 rounded-lg text-gray-400 hover:bg-white/5" aria-label="Close session settings" on:click={closeSettings}>×</button>
+          </header>
+          {#if flags.models}<div class="shrink-0 px-2 pb-2"><input type="search" aria-label="Search models" placeholder="Search models" bind:value={modelQuery} class="block w-full min-w-0 h-11 rounded-xl px-3 bg-white/[0.06] placeholder:text-gray-500 text-[16px] sm:text-[14px] outline-none focus:ring-1 focus:ring-white/25" /></div>{/if}
+          <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2">
+            {#if s.catalogLoading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{/if}
+            {#if s.catalogError}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={()=>chat.loadCatalog()}>Try again</button>{/if}
+            {#if flags.models}
+              <fieldset class="min-w-0 border-0 p-0 m-0"><legend class="sr-only">Model</legend>
+                {#each visibleModels as model (model.provider+'/'+model.id)}
+                  <label class={'flex items-center gap-2.5 px-2 py-2 min-h-[44px] rounded-lg cursor-pointer hover:bg-white/5 '+(chosenModel===model.provider+'/'+model.id ? 'text-white' : 'text-gray-300')}>
+                    <input type="radio" name={commandListId+'-model'} aria-label={(model.name || model.id)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosenModel} class="shrink-0 w-4 h-4 accent-white" />
+                    <span class="min-w-0 flex-1"><span class="block text-[14px] leading-5 break-words">{model.name || model.id}</span>{#if modelQuery.trim()}<span class="block text-[11px] text-gray-500 break-words">{providerLabel(model.provider)}</span>{/if}</span>
+                    {#if model.provider+'/'+model.id===snap?.model}<span class="shrink-0 text-[10px] text-gray-500">Current</span>{/if}
+                  </label>
+                {/each}
+              </fieldset>
+              {#if !visibleModels.length && !s.catalogLoading && !s.catalogError}<p role="status" class="px-3 py-6 text-[13px] text-gray-400">{modelQuery.trim() ? 'No models found' : 'No models available'}</p>{/if}
+            {/if}
+          </div>
+          <footer class="shrink-0 border-t border-white/10">
+            {#if flags.thinking && s.catalog?.thinking_levels?.length}<label class="flex items-center justify-between gap-3 pl-4 pr-2 py-2 text-[13px] text-gray-400">Effort<select aria-label="Thinking level" bind:value={chosenThinking} class="min-h-[44px] min-w-0 max-w-[65%] rounded-xl px-3 bg-white/[0.06] text-[14px] text-gray-200 capitalize">{#each s.catalog.thinking_levels as level}<option value={level}>{level.charAt(0).toUpperCase()+level.slice(1)}</option>{/each}</select></label>{/if}
+            {#if s.controlPending}<p role="status" class="px-4 pb-2 text-[12px] text-gray-400">Applying settings…</p>{/if}
+            {#if s.error}<p role="alert" class="px-4 pb-2 text-[13px] text-amber-200 break-words">{s.error}</p>{/if}
+            <div class="px-3 pb-3 flex items-center justify-between gap-2"><p class="text-[11px] text-gray-500">{snap?.state!=='idle' ? 'Available when Pi is idle' : 'For this conversation'}</p><button type="button" class="min-h-[44px] px-4 rounded-xl bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog || (flags.models && !s.catalog.models?.some(model=>model.provider+'/'+model.id===chosenModel))} on:click={applySettings}>Apply settings</button></div>
+          </footer>
+        </div>
+      </section>
+    </div>
+  {/if}
 </section>
 
 <style>

@@ -183,3 +183,13 @@ notifications are reconciled with their child rows. New conversations clear the
 previous conversation's activity. The observer is bundled into the immutable
 bridge runtime, so existing stable-loader sessions receive it at a safe idle
 boundary after installation. Refresh the browser for the UI.
+
+## Model picker
+
+Tap the model name in Chat to open the compact picker. The provider rail filters
+available models; search looks across all providers. Choose a model row and an
+Effort level, then use **Apply settings** while Pi is idle. Browsing and dismissal
+never apply a draft. The current model is labelled separately from the staged
+choice. Provider and model availability comes directly from Pi's catalog; no
+unsupported model-age or default labels are invented. This UI-only update arrives
+on browser refresh, without restarting Pi.

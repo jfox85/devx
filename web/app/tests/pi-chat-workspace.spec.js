@@ -22,7 +22,7 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
     if (url.pathname === '/api/windows') json = { windows: [{ index: 0, name: 'pi', active: active === 0 }, { index: 1, name: 'shell', active: active === 1 }] }
     if (url.pathname === '/api/switch-window') active = Number(url.searchParams.get('window'))
     if (url.pathname === '/api/pi-chat') json = available && url.searchParams.get('window') === '0' ? { available: true, binding, snapshot: conversation } : { available: false }
-    if (url.pathname === '/api/pi-chat/capabilities' && catalog) json = { ...binding, commands: catalog }
+    if (url.pathname === '/api/pi-chat/capabilities' && catalog) json = { ...binding, ...(Array.isArray(catalog) ? { commands: catalog } : catalog) }
     if (url.pathname === '/api/pi-chat/commands' && route.request().method() === 'POST') { commandPosts.push(route.request().postDataJSON()); json = { state: 'accepted' } }
     if (url.pathname === '/api/pi-chat/events') return route.fulfill({ contentType: 'text/event-stream', body: 'event: snapshot\ndata: ' + JSON.stringify(conversation) + '\n\n' })
     if (url.pathname === '/api/events') return route.abort()
@@ -372,4 +372,159 @@ test('queue editor preserves unsent edits when another client wins and gates unc
   await expect(editor).toHaveCount(0)
   expect(requests.commandPosts).toHaveLength(0)
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
+})
+
+const modelPickerCatalog = {
+  commands: autocompleteCatalog,
+  thinking_levels: ['off', 'low', 'medium', 'high'],
+  models: [
+    { provider: 'anthropic', id: 'claude-opus-5-5', name: 'Claude Opus 5.5', supports_images: true },
+    { provider: 'anthropic', id: 'claude-sonnet', name: 'Claude Sonnet', supports_images: true },
+    { provider: 'openai', id: 'gpt-5.5', name: 'GPT 5.5', supports_images: true },
+    { provider: 'openai', id: 'gpt-5.5-mini', name: 'GPT 5.5 Mini', supports_images: false },
+    { provider: 'anthropic', id: 'shared-a', name: 'Shared model', supports_images: true },
+    { provider: 'openai', id: 'shared-o', name: 'Shared model', supports_images: true },
+    { provider: 'google', id: 'gemini-pro', name: 'Gemini Pro', supports_images: true },
+    { provider: 'a-provider-name-that-is-intentionally-long', id: 'long-model-id-that-must-remain-contained-on-a-phone', name: 'An intentionally long model name for checking narrow layouts', supports_images: true },
+  ],
+}
+
+async function setupModelPicker(page) {
+  const conversation = { ...snapshot, model: 'anthropic/claude-opus-5-5', thinking_level: 'medium', capabilities: { commands: true, models: true, thinking: true, queue_edit: true, runtime_updates: true } }
+  await stableConversationEvents(page, conversation)
+  const requests = await setup(page, { conversation, catalog: modelPickerCatalog })
+  await page.getByRole('button', { name: 'Session settings', exact: true }).click()
+  return requests
+}
+
+test('model picker provider rail, global search and local radio choices do not apply implicitly', async ({ page }) => {
+  const requests = await setupModelPicker(page)
+  const dialog = page.getByRole('dialog', { name: 'Session settings', exact: true })
+  const providers = dialog.getByRole('navigation', { name: 'Model providers', exact: true })
+  const search = dialog.getByRole('searchbox', { name: 'Search models', exact: true })
+  await expect(search).toBeFocused()
+  await expect(providers.getByRole('button')).toHaveCount(4)
+  await expect(providers.getByRole('button', { name: 'Provider Anthropic', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByRole('radio')).toHaveCount(3)
+  await expect(dialog.getByRole('radio', { name: 'Claude Opus 5.5 · Anthropic', exact: true })).toBeChecked()
+  await expect(dialog.getByText('Current', { exact: true })).toBeVisible()
+  await providers.getByRole('button', { name: 'Provider OpenAI', exact: true }).click()
+  await expect(dialog.getByRole('radio')).toHaveCount(3)
+  await expect(dialog.getByRole('radio', { name: 'Claude Opus 5.5 · Anthropic', exact: true })).toHaveCount(0)
+  await dialog.getByRole('radio', { name: 'GPT 5.5 · OpenAI', exact: true }).check()
+  await dialog.getByLabel('Thinking level', { exact: true }).selectOption('high')
+  await expect(dialog.locator('footer')).toContainText('Effort')
+  await expect(dialog.getByLabel('Thinking level', { exact: true })).toHaveValue('high')
+  expect(requests.commandPosts).toHaveLength(0)
+  await search.fill('Shared model')
+  await expect(dialog.getByRole('radio')).toHaveCount(2)
+  await expect(dialog.getByRole('radio',{name:'Shared model · Anthropic',exact:true})).toBeVisible()
+  await expect(dialog.getByRole('radio',{name:'Shared model · OpenAI',exact:true})).toBeVisible()
+  await search.fill('  gEmInI  ')
+  await expect(dialog.getByRole('radio')).toHaveCount(1)
+  await expect(dialog.getByRole('radio', { name: 'Gemini Pro · Google', exact: true })).toBeVisible()
+  await expect(dialog).toContainText('Across all providers')
+  await expect(providers.locator('[aria-pressed="true"]')).toHaveCount(0)
+  await search.fill('')
+  await expect(dialog.getByRole('radio', { name: 'GPT 5.5 · OpenAI', exact: true })).toBeChecked()
+  await search.fill('no such model in this catalog')
+  await expect(dialog.getByText('No models found', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('radio')).toHaveCount(0)
+  await providers.getByRole('button', { name: 'Provider Google', exact: true }).click()
+  await expect(search).toHaveValue('')
+  await expect(dialog.getByRole('radio', { name: 'Gemini Pro · Google', exact: true })).toBeVisible()
+  expect(requests.commandPosts).toHaveLength(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  const trigger=page.getByRole('button', { name: 'Session settings', exact: true })
+  await expect(trigger).toBeFocused()
+  await trigger.click()
+  await expect(dialog.getByRole('radio', { name: 'Claude Opus 5.5 · Anthropic', exact: true })).toBeChecked()
+  await expect(dialog.getByLabel('Thinking level', { exact: true })).toHaveValue('medium')
+  expect(requests.commandPosts).toHaveLength(0)
+})
+
+test('model radio list supports keyboard selection and modal focus without sending changes', async ({ page }) => {
+  const requests=await setupModelPicker(page)
+  const dialog=page.getByRole('dialog',{name:'Session settings',exact:true})
+  await dialog.getByRole('button',{name:'Provider OpenAI',exact:true}).click()
+  const first=dialog.getByRole('radio',{name:'GPT 5.5 · OpenAI',exact:true})
+  const second=dialog.getByRole('radio',{name:'GPT 5.5 Mini · OpenAI',exact:true})
+  await first.check();await first.focus();await first.press('ArrowDown')
+  await expect(second).toBeChecked();await expect(second).toBeFocused()
+  await second.press('ArrowUp');await expect(first).toBeChecked()
+  const apply=dialog.getByRole('button',{name:'Apply settings',exact:true})
+  await apply.focus();await apply.press('Tab')
+  await expect(dialog.getByRole('button',{name:'Provider Anthropic',exact:true})).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('button',{name:'Session settings',exact:true})).toBeFocused()
+  expect(requests.commandPosts).toHaveLength(0)
+})
+
+for(const width of [390,1280]){
+  test(`compact model picker current, search and empty views fit ${width}px`, async ({page})=>{
+    await page.setViewportSize({width,height:844})
+    const requests=await setupModelPicker(page)
+    const dialog=page.getByRole('dialog',{name:'Session settings',exact:true})
+    const output=resolve('..','..','.artifacts','pi-chat','model-picker')
+    mkdirSync(output,{recursive:true})
+    await expect(dialog.getByRole('radio',{name:'Claude Opus 5.5 · Anthropic',exact:true})).toBeChecked()
+    const box=await dialog.boundingBox();expect(box.width).toBeLessThanOrEqual(420);expect(box.height).toBeLessThan(744)
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
+    await page.screenshot({path:resolve(output,`selected-${width}.png`)})
+    await dialog.getByRole('searchbox',{name:'Search models',exact:true}).fill('gpt')
+    await expect(dialog.getByRole('radio')).toHaveCount(2)
+    await expect(dialog).toContainText('Across all providers')
+    await page.screenshot({path:resolve(output,`search-${width}.png`)})
+    await dialog.getByRole('searchbox',{name:'Search models',exact:true}).fill('no match expected')
+    await expect(dialog.getByText('No models found',{exact:true})).toBeVisible()
+    await page.screenshot({path:resolve(output,`empty-${width}.png`)})
+    await dialog.getByRole('button',{name:'Provider a-provider-name-that-is-intentionally-long',exact:true}).click()
+    await expect(dialog.getByRole('radio',{name:'An intentionally long model name for checking narrow layouts · a-provider-name-that-is-intentionally-long',exact:true})).toBeVisible()
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
+    await page.screenshot({path:resolve(output,`long-label-${width}.png`)})
+    expect(requests.commandPosts).toHaveLength(0)
+    // Clicking the dimmed backdrop cancels this local preview as Escape does.
+    await page.getByRole('button',{name:'Dismiss model picker',exact:true}).click({position:{x:5,y:5}})
+    await expect(dialog).toHaveCount(0)
+    expect(requests.commandPosts).toHaveLength(0)
+  })
+}
+
+test('pending model Apply keeps its submitted effort and cannot close a reopened picker', async ({page})=>{
+  const requests=await setupModelPicker(page)
+  const dialog=page.getByRole('dialog',{name:'Session settings',exact:true})
+  const controls=[]
+  let releaseModel
+  const modelReply=new Promise(resolve=>{releaseModel=resolve})
+  await page.route('**/api/pi-chat/commands?**',async route=>{
+    if(route.request().method()!=='POST')return route.fallback()
+    const command=route.request().postDataJSON();controls.push(command)
+    if(command.action==='set_model')await modelReply
+    return route.fulfill({json:{request_id:command.request_id,state:'accepted'}})
+  })
+  await dialog.getByRole('button',{name:'Provider OpenAI',exact:true}).click()
+  await dialog.getByRole('radio',{name:'GPT 5.5 · OpenAI',exact:true}).check()
+  await dialog.getByLabel('Thinking level',{exact:true}).selectOption('high')
+  await dialog.getByRole('button',{name:'Apply settings',exact:true}).click()
+  await expect.poll(()=>controls.length).toBe(1)
+  expect(controls[0]).toMatchObject({action:'set_model',provider:'openai',model_id:'gpt-5.5'})
+  await expect(dialog.getByRole('button',{name:'Apply settings',exact:true})).toBeDisabled()
+  // These later edits were never submitted. The old Apply must keep High.
+  await dialog.getByLabel('Thinking level',{exact:true}).selectOption('low')
+  await dialog.getByRole('button',{name:'Provider Google',exact:true}).click()
+  await dialog.getByRole('radio',{name:'Gemini Pro · Google',exact:true}).check()
+  await dialog.getByRole('button',{name:'Close session settings',exact:true}).click()
+  await page.getByRole('button',{name:'Session settings',exact:true}).click()
+  await expect(dialog.getByRole('radio',{name:'Claude Opus 5.5 · Anthropic',exact:true})).toBeChecked()
+  await expect(dialog.getByLabel('Thinking level',{exact:true})).toHaveValue('medium')
+  releaseModel()
+  await expect.poll(()=>controls.length).toBe(2)
+  expect(controls[1]).toMatchObject({action:'set_thinking',level:'high'})
+  await expect(dialog.getByRole('button',{name:'Apply settings',exact:true})).toBeEnabled()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('Thinking level',{exact:true})).toHaveValue('medium')
+  expect(controls.map(command=>command.action)).toEqual(['set_model','set_thinking'])
+  expect(requests.commandPosts).toHaveLength(0)
 })
