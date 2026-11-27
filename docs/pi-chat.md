@@ -193,3 +193,8 @@ never apply a draft. The current model is labelled separately from the staged
 choice. Provider and model availability comes directly from Pi's catalog; no
 unsupported model-age or default labels are invented. This UI-only update arrives
 on browser refresh, without restarting Pi.
+
+The picker shows the actual running Pi version when its public version export is
+available. Older or unresolvable hosts explicitly show “Version unavailable”.
+Provider marks are bundled SVG logos with a generic icon for custom providers;
+no external image requests are needed. Effort and Apply share a compact footer row.

@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatSession } from './bridge.mjs';
+import { pathToFileURL } from 'node:url';
+import { request as httpRequest } from 'node:http';
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'devx-chat-test-'));
@@ -524,4 +526,23 @@ test('hot updates cannot cross admitted input before a real settled turn, even a
  f.chat.queueAdmission.at=Date.now()-3000;f.chat.drainQueue();assert.equal(f.chat.updateState().ready,false);
  f.chat.settledReady=true;assert.equal(f.chat.updateState().ready,false,'idle time cannot prove another extension finished input');
  f.chat.event('agent_settled',{},f.ctx);assert.equal(f.chat.updateState().ready,true);
+});
+test('catalog passes through a bounded actual Pi version and omits unknown values',t=>{
+ const f=fixture(t);
+ const create=agentVersion=>{const chat=new ChatSession(f.chat.pi,f.ctx,{instance:'version-check',receiptPath:join(f.dir,'version.requests.json'),agentVersion});t.after(()=>chat.dispose());return chat.capabilities()};
+ assert.equal(create('1.6.1-dev+build.7').agent_version,'1.6.1-dev+build.7');
+ for(const unknown of [undefined,null,42,'','  ','x'.repeat(129),'1.6.1\nsecret'])assert.equal(create(unknown).agent_version,undefined);
+});
+test('factory reports the actual CLI public package version over a competing runtime package',async t=>{
+ const f=fixture(t),runtime=join(f.dir,'runtime'),host=join(f.dir,'host','node_modules','@earendil-works','pi-coding-agent');mkdirSync(runtime,{recursive:true});mkdirSync(host,{recursive:true});
+ const writePackage=(directory,version)=>{mkdirSync(directory,{recursive:true});writeFileSync(join(directory,'package.json'),JSON.stringify({name:'@earendil-works/pi-coding-agent',type:'module',exports:{'.':{import:'./index.mjs',default:'./index.mjs'}}}));writeFileSync(join(directory,'index.mjs'),`export const VERSION=${JSON.stringify(version)};`)};
+ writePackage(host,'9.8.7-host');writeFileSync(join(host,'cli.mjs'),'// actual process entry fixture');writePackage(join(runtime,'node_modules','@earendil-works','pi-coding-agent'),'0.0.0-wrong');
+ writeFileSync(join(runtime,'bridge.mjs'),readFileSync(new URL('./bridge.mjs',import.meta.url)));writeFileSync(join(runtime,'subagents.mjs'),readFileSync(new URL('./subagents.mjs',import.meta.url)));
+ const argv=process.argv[1],env={};for(const key of ['DEVX_PI_CHAT_DIR','TMUX_PANE','DEVX_PI_AGENT_ID','DEVX_PI_CHAT_CONTAINER_ID'])env[key]=process.env[key];
+ t.after(()=>{process.argv[1]=argv;for(const[key,value]of Object.entries(env)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
+ process.argv[1]=join(host,'cli.mjs');process.env.DEVX_PI_CHAT_DIR=join(f.dir,'registry');process.env.TMUX_PANE='%999';delete process.env.DEVX_PI_AGENT_ID;delete process.env.DEVX_PI_CHAT_CONTAINER_ID;
+ const {default:init}=await import(pathToFileURL(join(runtime,'bridge.mjs')).href);const lifecycle=await init({on(){return()=>{}},registerCommand(){}});t.after(()=>lifecycle.shutdown());f.ctx.mode='tui';await lifecycle.start(f.ctx);
+ const registry=JSON.parse(readFileSync(join(f.dir,'registry','999.json'),'utf8'));
+ const catalog=await new Promise((resolve,reject)=>{const req=httpRequest({socketPath:registry.socket,path:'/capabilities',headers:{Authorization:'Bearer '+registry.token}},res=>{let data='';res.on('data',chunk=>data+=chunk);res.on('end',()=>resolve(JSON.parse(data)))});req.on('error',reject);req.end()});
+ assert.equal(catalog.agent_version,'9.8.7-host');
 });

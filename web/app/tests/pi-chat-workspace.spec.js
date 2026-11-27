@@ -376,7 +376,8 @@ test('queue editor preserves unsent edits when another client wins and gates unc
 
 const modelPickerCatalog = {
   commands: autocompleteCatalog,
-  thinking_levels: ['off', 'low', 'medium', 'high'],
+  agent_version: '1.6.1',
+  thinking_levels: ['off', 'low', 'medium', 'high', 'xhigh', 'maximum-supported-effort-with-a-long-label'],
   models: [
     { provider: 'anthropic', id: 'claude-opus-5-5', name: 'Claude Opus 5.5', supports_images: true },
     { provider: 'anthropic', id: 'claude-sonnet', name: 'Claude Sonnet', supports_images: true },
@@ -389,10 +390,10 @@ const modelPickerCatalog = {
   ],
 }
 
-async function setupModelPicker(page) {
+async function setupModelPicker(page, {catalog=modelPickerCatalog}={}) {
   const conversation = { ...snapshot, model: 'anthropic/claude-opus-5-5', thinking_level: 'medium', capabilities: { commands: true, models: true, thinking: true, queue_edit: true, runtime_updates: true } }
   await stableConversationEvents(page, conversation)
-  const requests = await setup(page, { conversation, catalog: modelPickerCatalog })
+  const requests = await setup(page, { conversation, catalog })
   await page.getByRole('button', { name: 'Session settings', exact: true }).click()
   return requests
 }
@@ -527,4 +528,72 @@ test('pending model Apply keeps its submitted effort and cannot close a reopened
   await expect(dialog.getByLabel('Thinking level',{exact:true})).toHaveValue('medium')
   expect(controls.map(command=>command.action)).toEqual(['set_model','set_thinking'])
   expect(requests.commandPosts).toHaveLength(0)
+})
+
+
+for(const width of [320,390,1280]){
+ test(`model controls share one footer row with long effort at ${width}px`,async({page})=>{
+  await page.setViewportSize({width,height:844})
+  const requests=await setupModelPicker(page)
+  const dialog=page.getByRole('dialog',{name:'Session settings',exact:true})
+  const effort=dialog.getByLabel('Thinking level',{exact:true})
+  const output=resolve('..','..','.artifacts','pi-chat','model-picker-polish')
+  mkdirSync(output,{recursive:true})
+  await effort.selectOption('xhigh')
+  await page.screenshot({path:resolve(output,`footer-${width}.png`)})
+  await effort.selectOption('maximum-supported-effort-with-a-long-label')
+  const apply=dialog.getByRole('button',{name:'Apply settings',exact:true})
+  const [selectBox,applyBox,dialogBox]=await Promise.all([effort.boundingBox(),apply.boundingBox(),dialog.boundingBox()])
+  expect(Math.abs(selectBox.y+selectBox.height/2-applyBox.y-applyBox.height/2)).toBeLessThanOrEqual(2)
+  expect(selectBox.x).toBeGreaterThanOrEqual(dialogBox.x)
+  expect(selectBox.x+selectBox.width).toBeLessThanOrEqual(dialogBox.x+dialogBox.width)
+  expect(applyBox.x+applyBox.width).toBeLessThanOrEqual(dialogBox.x+dialogBox.width)
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
+  await page.screenshot({path:resolve(output,`footer-long-effort-${width}.png`)})
+  expect(requests.commandPosts).toHaveLength(0)
+ })
+}
+
+
+test('provider logos load from local SVG bytes and picker reports catalog Pi version',async({page})=>{
+ const imageRequests=[]
+ page.on('request',request=>{if(request.resourceType()==='image')imageRequests.push(request.url())})
+ const requests=await setupModelPicker(page)
+ const dialog=page.getByRole('dialog',{name:'Session settings',exact:true})
+ await expect(dialog.getByLabel('Pi version',{exact:true})).toHaveText('Pi 1.6.1')
+ const bytes=[]
+ for(const provider of ['Anthropic','OpenAI','Google']){
+  const icon=dialog.getByRole('button',{name:'Provider '+provider,exact:true}).locator('img')
+  await expect(icon).toHaveCount(1);await expect(icon).toHaveAttribute('alt','')
+  await expect.poll(()=>icon.evaluate(image=>image.complete&&image.naturalWidth>0)).toBe(true)
+  const src=await icon.getAttribute('src')
+  let svg
+  if(src.startsWith('data:')){
+   const split=src.indexOf(',')
+   svg=src.slice(0,split).includes(';base64')?Buffer.from(src.slice(split+1),'base64').toString('utf8'):decodeURIComponent(src.slice(split+1))
+  }else{
+   const url=new URL(src,page.url());expect(url.origin).toBe(new URL(page.url()).origin)
+   const response=await page.request.get(url.href);expect(response.status()).toBe(200)
+   expect(response.headers()['content-type']).toMatch(/image\/svg\+xml/)
+   svg=await response.text()
+  }
+  expect(svg).toMatch(/<svg[\s>]/);expect(svg).toMatch(/<(path|circle|polygon|rect|g)[\s>]/)
+  bytes.push(svg)
+ }
+ expect(new Set(bytes).size).toBe(3)
+ await expect(dialog.getByRole('button',{name:'Provider a-provider-name-that-is-intentionally-long',exact:true}).locator('svg,img')).toHaveCount(1)
+ const external=imageRequests.filter(src=>/^https?:/.test(src)&&new URL(src).origin!==new URL(page.url()).origin)
+ expect(external).toEqual([]);expect(requests.commandPosts).toHaveLength(0)
+ const output=resolve('..','..','.artifacts','pi-chat','model-picker-polish')
+ mkdirSync(output,{recursive:true})
+ await dialog.screenshot({path:resolve(output,'picker-closeup-390.png')})
+})
+
+test('missing Pi catalog version uses explicit unavailable wording',async({page})=>{
+ const {agent_version,...catalog}=modelPickerCatalog
+ const requests=await setupModelPicker(page,{catalog})
+ const version=page.getByRole('dialog',{name:'Session settings',exact:true}).getByLabel('Pi version',{exact:true})
+ await expect(version).toContainText('Version unavailable')
+ await expect(version).not.toContainText('1.6.1')
+ expect(requests.commandPosts).toHaveLength(0)
 })

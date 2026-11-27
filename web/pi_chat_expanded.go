@@ -54,6 +54,7 @@ type piChatModelInfo struct {
 	SupportsImages bool   `json:"supports_images"`
 }
 type piChatCapabilities struct {
+	AgentVersion      string              `json:"agent_version,omitempty"`
 	Instance          string              `json:"instance"`
 	SessionID         string              `json:"session_id"`
 	Commands          []piChatCommandInfo `json:"commands"`

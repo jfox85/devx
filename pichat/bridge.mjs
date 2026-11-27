@@ -3,8 +3,10 @@
 import { createServer } from 'node:http';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync, statSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync, statSync, realpathSync } from 'node:fs';
+import { join, dirname, isAbsolute } from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { SubagentObserver } from './subagents.mjs';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
@@ -89,9 +91,22 @@ function sendContent(c,model) {
   return images.length?[{type:'text',text},...images]:text;
 }
 
+async function actualPiVersion() {
+  try {
+    const entry=process.argv[1];
+    if(typeof entry!=='string'||!isAbsolute(entry))return;
+    // Anchor public package resolution at the running CLI's real entry file,
+    // never the worktree, an inferred node_modules path, or a shell command.
+    const host=realpathSync(entry);if(!statSync(host).isFile())return;
+    const resolved=createRequire(host).resolve('@earendil-works/pi-coding-agent',{conditions:new Set(['node','import','default'])});
+    const {VERSION}=await import(pathToFileURL(resolved).href);return VERSION;
+  }catch{/* Older hosts or unavailable public exports omit the version. */}
+}
+
 export class ChatSession {
-  constructor(pi, ctx, { instance, receiptPath, supportedThinkingLevels, readOnly=false, managedState=null, queueOwner='local' }) {
+  constructor(pi, ctx, { instance, receiptPath, supportedThinkingLevels, agentVersion, readOnly=false, managedState=null, queueOwner='local' }) {
     this.origin=new AsyncLocalStorage();this.supportedThinkingLevels=supportedThinkingLevels;
+    this.agentVersion=typeof agentVersion==='string'&&agentVersion.trim()&&agentVersion.length<=128&&!/[\x00-\x1f\x7f]/.test(agentVersion)?agentVersion:undefined;
     this.readOnly=readOnly;this.managedState=managedState;this.runtimeVersion=pi.__devxRuntimeVersion;this.runtimeUpdate=this.runtimeVersion?{state:'current',current_version:this.runtimeVersion}:null;
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
     this.receiptPath=receiptPath;this.queueOwner=queueOwner;this.queuePath=join(dirname(receiptPath),'owned-'+createHash('sha256').update(queueOwner+'\0'+this.sessionId).digest('hex').slice(0,32)+'.queue.json');this.settledReady=ctx.isIdle();this.followups=[];this.queuePaused=false;this.disposed=false;this.queueTimer=null; this.receipts={}; this.revision=1; this.live=[];
@@ -325,7 +340,7 @@ export class ChatSession {
   }
   capabilities() {
     const commands=this.commands(), models=(this.ctx.modelRegistry?.getAvailable?.()??[]).map(model=>({provider:String(model.provider),id:String(model.id),name:String(model.name??model.id).slice(0,256),supports_images:!!model.input?.includes('image')}));
-    const result={instance:this.instance,session_id:this.sessionId,commands:[],models:[],thinking_levels:this.ctx.model&&this.supportedThinkingLevels?this.supportedThinkingLevels(this.ctx.model):this.ctx.model?.reasoning?['off','minimal','low','medium','high','xhigh','max']:['off']};
+    const result={instance:this.instance,session_id:this.sessionId,...(this.agentVersion?{agent_version:this.agentVersion}:{}),commands:[],models:[],thinking_levels:this.ctx.model&&this.supportedThinkingLevels?this.supportedThinkingLevels(this.ctx.model):this.ctx.model?.reasoning?['off','minimal','low','medium','high','xhigh','max']:['off']};
     let bytes=Buffer.byteLength(JSON.stringify(result))+128;
     for(const key of ['commands','models']) {
       const items=key==='commands'?commands:models;
@@ -544,7 +559,9 @@ export default async function(pi) {
     try{pi.events?.emit('devx:managed:read-state',request);}catch{clearTimeout(timer);settled=true;resolve(null);}
   });
   let supportedThinkingLevels;
-  try{({getSupportedThinkingLevels:supportedThinkingLevels}=await import('@earendil-works/pi-ai'));}catch{/* Older Pi releases still clamp valid thinking levels through setThinkingLevel. */}
+  const imports=await Promise.allSettled([import('@earendil-works/pi-ai'),actualPiVersion()]);
+  if(imports[0].status==='fulfilled')supportedThinkingLevels=imports[0].value.getSupportedThinkingLevels;
+  const agentVersion=imports[1].status==='fulfilled'?imports[1].value:undefined;
   let server, chat, socket, registry, generation=0, runtimeStatus=pi.__devxRuntimeVersion?{state:'current',current_version:pi.__devxRuntimeVersion}:null;
   pi.registerCommand(DISPATCH_COMMAND,{description:'Internal DevX native command dispatcher',handler:async(id,ctx)=>{if(chat)await chat.dispatch(id.trim(),ctx);}});
   const cleanup=async()=>{
@@ -563,7 +580,7 @@ export default async function(pi) {
     const instance=randomUUID(),token=randomBytes(32).toString('hex');
     socket=`/tmp/devx-pi-chat-${randomBytes(16).toString('hex')}.sock`;
     registry=join(dir,`${pane.slice(1)}.json`);
-    chat=new ChatSession(pi,ctx,{instance,receiptPath:join(dir,`${instance}.requests.json`),supportedThinkingLevels,readOnly,managedState,queueOwner:pane});
+    chat=new ChatSession(pi,ctx,{instance,receiptPath:join(dir,`${instance}.requests.json`),supportedThinkingLevels,agentVersion,readOnly,managedState,queueOwner:pane});
     if(runtimeStatus)chat.setUpdateStatus(runtimeStatus);
     const current=generation;
     server=createServer(async(req,res)=>{

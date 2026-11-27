@@ -65,3 +65,23 @@ func TestPiChatCommandDocumentationSurvivesTypedProxy(t *testing.T) {
 		}
 	}
 }
+
+func TestPiChatAgentVersionSurvivesTypedCatalogProxy(t *testing.T) {
+	const payload = `{"instance":"launch-a","session_id":"pi-session-a","agent_version":"1.6.1-dev+build.7","commands":[],"models":[],"thinking_levels":["off"]}`
+	var catalog piChatCapabilities
+	if err := json.Unmarshal([]byte(payload), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"agent_version":"1.6.1-dev+build.7"`) {
+		t.Fatalf("actual Pi version discarded: %s", data)
+	}
+	var unknown piChatCapabilities
+	empty, _ := json.Marshal(unknown)
+	if strings.Contains(string(empty), `agent_version`) {
+		t.Fatalf("unknown version must be omitted: %s", empty)
+	}
+}

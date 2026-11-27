@@ -10,6 +10,7 @@
   import { prepareAttachment } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
+  import { providerLogo } from './providerLogos.js'
 
   export let sessionName
   export let windowIndex
@@ -69,8 +70,8 @@
   $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
   $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
   const providerNames = {anthropic:'Anthropic',openai:'OpenAI',google:'Google', 'anthropic-cli':'Claude', 'openai-codex':'OpenAI Codex', 'github-copilot':'GitHub Copilot', 'amazon-bedrock':'Amazon Bedrock', 'google-gemini-cli':'Gemini CLI', 'google-antigravity':'Google Antigravity', xai:'xAI', groq:'Groq', mistral:'Mistral', openrouter:'OpenRouter'}
-  const providerLabel = provider => providerNames[provider] || provider
-  const providerMark = provider => ({anthropic:'A',openai:'O',google:'G','anthropic-cli':'C','openai-codex':'O',xai:'x'})[provider] || providerLabel(provider).slice(0,2).toUpperCase()
+  const providerLabel = provider => Object.hasOwn(providerNames, provider) ? providerNames[provider] : provider
+
   $: modelProviders = [...new Set((s.catalog?.models || []).map(model=>model.provider))]
   $: activeProvider = modelProviders.includes(modelProvider) ? modelProvider : modelProviders[0] || ''
   $: headerModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)?.name || snap?.model?.split('/').slice(1).join('/') || snap?.model
@@ -746,13 +747,13 @@
         {#if flags.models && modelProviders.length}
           <nav aria-label="Model providers" class="shrink-0 w-[52px] flex flex-col items-center gap-1 overflow-y-auto bg-black/25 py-3 border-r border-white/5">
             {#each modelProviders as provider}
-              <button type="button" aria-label={'Provider '+providerLabel(provider)} aria-pressed={activeProvider===provider && !modelQuery.trim()} title={providerLabel(provider)} class={'shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(activeProvider===provider && !modelQuery.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{modelProvider=provider;modelQuery=''}}>{providerMark(provider)}</button>
+              <button type="button" aria-label={'Provider '+providerLabel(provider)} aria-pressed={activeProvider===provider && !modelQuery.trim()} title={providerLabel(provider)} class={'shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(activeProvider===provider && !modelQuery.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{modelProvider=provider;modelQuery=''}}><img src={providerLogo(provider)} alt="" aria-hidden="true" class={'w-5 h-5 mx-auto brightness-0 invert '+(activeProvider===provider && !modelQuery.trim() ? 'opacity-100' : 'opacity-60')} /></button>
             {/each}
           </nav>
         {/if}
         <div class="flex flex-col flex-1 min-w-0 min-h-0">
           <header class="shrink-0 flex items-start gap-2 pl-4 pr-2 pt-3 pb-2">
-            <div class="flex-1 min-w-0"><h2 class="text-[15px] font-medium truncate">{modelQuery.trim() ? 'Search models' : flags.models ? providerLabel(activeProvider) || 'Models' : 'Model settings'}</h2><p class="text-[12px] text-gray-500 truncate">{modelQuery.trim() ? 'Across all providers' : 'Models available in Pi'}</p></div>
+            <div class="flex-1 min-w-0"><h2 class="text-[15px] font-medium truncate">{modelQuery.trim() ? 'Search models' : flags.models ? providerLabel(activeProvider) || 'Models' : 'Model settings'}</h2><p aria-label="Pi version" class="text-[12px] text-gray-500 truncate">{s.catalog?.agent_version ? 'Pi '+s.catalog.agent_version : s.catalogLoading ? 'Reading Pi version…' : 'Pi · Version unavailable'}</p></div>
             <button type="button" class="shrink-0 w-11 h-11 -mt-1 rounded-lg text-gray-400 hover:bg-white/5" aria-label="Close session settings" on:click={closeSettings}>×</button>
           </header>
           {#if flags.models}<div class="shrink-0 px-2 pb-2"><input type="search" aria-label="Search models" placeholder="Search models" bind:value={modelQuery} class="block w-full min-w-0 h-11 rounded-xl px-3 bg-white/[0.06] placeholder:text-gray-500 text-[16px] sm:text-[14px] outline-none focus:ring-1 focus:ring-white/25" /></div>{/if}
@@ -760,6 +761,7 @@
             {#if s.catalogLoading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{/if}
             {#if s.catalogError}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={()=>chat.loadCatalog()}>Try again</button>{/if}
             {#if flags.models}
+              {#if modelQuery.trim()}<p class="px-2 pb-2 text-[12px] text-gray-400">Across all providers</p>{/if}
               <fieldset class="min-w-0 border-0 p-0 m-0"><legend class="sr-only">Model</legend>
                 {#each visibleModels as model (model.provider+'/'+model.id)}
                   <label class={'flex items-center gap-2.5 px-2 py-2 min-h-[44px] rounded-lg cursor-pointer hover:bg-white/5 '+(chosenModel===model.provider+'/'+model.id ? 'text-white' : 'text-gray-300')}>
@@ -772,11 +774,21 @@
               {#if !visibleModels.length && !s.catalogLoading && !s.catalogError}<p role="status" class="px-3 py-6 text-[13px] text-gray-400">{modelQuery.trim() ? 'No models found' : 'No models available'}</p>{/if}
             {/if}
           </div>
-          <footer class="shrink-0 border-t border-white/10">
-            {#if flags.thinking && s.catalog?.thinking_levels?.length}<label class="flex items-center justify-between gap-3 pl-4 pr-2 py-2 text-[13px] text-gray-400">Effort<select aria-label="Thinking level" bind:value={chosenThinking} class="min-h-[44px] min-w-0 max-w-[65%] rounded-xl px-3 bg-white/[0.06] text-[14px] text-gray-200 capitalize">{#each s.catalog.thinking_levels as level}<option value={level}>{level.charAt(0).toUpperCase()+level.slice(1)}</option>{/each}</select></label>{/if}
-            {#if s.controlPending}<p role="status" class="px-4 pb-2 text-[12px] text-gray-400">Applying settings…</p>{/if}
-            {#if s.error}<p role="alert" class="px-4 pb-2 text-[13px] text-amber-200 break-words">{s.error}</p>{/if}
-            <div class="px-3 pb-3 flex items-center justify-between gap-2"><p class="text-[11px] text-gray-500">{snap?.state!=='idle' ? 'Available when Pi is idle' : 'For this conversation'}</p><button type="button" class="min-h-[44px] px-4 rounded-xl bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog || (flags.models && !s.catalog.models?.some(model=>model.provider+'/'+model.id===chosenModel))} on:click={applySettings}>Apply settings</button></div>
+          <footer class="shrink-0 border-t border-white/10 p-3 space-y-2">
+            <div aria-label="Model controls" class="flex items-center justify-between gap-2">
+              {#if flags.thinking && s.catalog?.thinking_levels?.length}
+                <label class="flex items-center flex-1 min-w-0 gap-2 text-[12px] text-gray-400">Effort
+                  <span class="relative flex-1 min-w-0 max-w-[112px]">
+                    <select aria-label="Thinking level" bind:value={chosenThinking} class="appearance-none w-full min-w-0 min-h-[44px] rounded-lg pl-3 pr-7 border border-white/[0.06] bg-white/[0.05] text-[13px] text-gray-200 capitalize outline-none focus:ring-1 focus:ring-white/30">{#each s.catalog.thinking_levels as level}<option value={level}>{level.charAt(0).toUpperCase()+level.slice(1)}</option>{/each}</select>
+                    <svg aria-hidden="true" class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3 h-3 text-gray-500" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4" /></svg>
+                  </span>
+                </label>
+              {:else}<span class="text-[12px] text-gray-500">Model</span>{/if}
+              <button type="button" aria-label="Apply settings" class="shrink-0 min-h-[44px] px-3 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog || (flags.models && !s.catalog.models?.some(model=>model.provider+'/'+model.id===chosenModel))} on:click={applySettings}>Apply</button>
+            </div>
+            {#if snap?.state!=='idle'}<p class="text-[11px] text-gray-500">Available when Pi is idle</p>{/if}
+            {#if s.controlPending}<p role="status" class="text-[12px] text-gray-400">Applying settings…</p>{/if}
+            {#if s.error}<p role="alert" class="text-[13px] text-amber-200 break-words">{s.error}</p>{/if}
           </footer>
         </div>
       </section>

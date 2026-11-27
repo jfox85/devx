@@ -1,7 +1,7 @@
 // Independent real browser -> Go -> interactive Pi expanded-feature coverage.
 import { chromium, expect } from './app/node_modules/@playwright/test/index.mjs';
-import { mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, writeFileSync, appendFileSync, readFileSync, realpathSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const [baseURL, outputDir] = process.argv.slice(2);
@@ -107,10 +107,20 @@ try {
  // receipts incorrectly chaining a second operation while the first is busy.
  const beforeSettingsPosts=commandPosts.length;
  await page.getByRole('button',{name:'Session settings',exact:true}).click();
+ const versionResponse=await context.request.get(baseURL+'/api/pi-chat/capabilities?name=pi-chat-e2e&window=0&instance='+encodeURIComponent((await snapshot()).instance));
+ expect(versionResponse.status()).toBe(200);
+ const catalogVersion=(await versionResponse.json()).agent_version;
+ expect(catalogVersion).toMatch(/^\d+\.\d+\.\d+/);
+ const installedVersion=process.env.DEVX_PI_BIN ? JSON.parse(readFileSync(join(dirname(realpathSync(process.env.DEVX_PI_BIN)),'..','..','package.json'),'utf8')).version : catalogVersion;
+ expect(catalogVersion).toBe(installedVersion);
+ await expect(page.getByLabel('Pi version',{exact:true})).toHaveText('Pi '+installedVersion);
+ writeFileSync(join(outputDir,'agent-version.json'),JSON.stringify({catalog_agent_version:catalogVersion,installed_pi_version:installedVersion},null,2));
  await page.getByRole('radio',{name:/faux-2/}).check();
  await page.getByLabel('Thinking level',{exact:true}).selectOption('high');
  await expect(page.getByRole('radio',{name:/faux-2/})).toBeChecked();
  expect(commandPosts.length).toBe(beforeSettingsPosts);
+ const [effortBox,applyBox]=await Promise.all([page.getByLabel('Thinking level',{exact:true}).boundingBox(),page.getByRole('button',{name:'Apply settings',exact:true}).boundingBox()]);
+ expect(Math.abs(effortBox.y+effortBox.height/2-applyBox.y-applyBox.height/2)).toBeLessThanOrEqual(2);
  await page.screenshot({path:join(outputDir,'settings-mobile.png')});
  await page.getByRole('button',{name:'Apply settings',exact:true}).click();
  await expect.poll(async()=>{const s=await snapshot();return `${s.model}:${s.thinking_level}`},{timeout:20000}).toBe('devx-faux/faux-2:high');
