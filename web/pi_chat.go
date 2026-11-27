@@ -66,6 +66,7 @@ type piChatSnapshot struct {
 	SessionID string          `json:"session_id"`
 	Revision  int64           `json:"revision"`
 	State     string          `json:"state"`
+	Activity  string          `json:"activity,omitempty"`
 	Model     string          `json:"model"`
 	RunID     string          `json:"run_id,omitempty"`
 	Messages  []piChatMessage `json:"messages"`

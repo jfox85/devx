@@ -34,6 +34,29 @@ describe('createPiChatController — discovery and streaming', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
+  it('explicit offline closes a live-looking stream and fences late updates until waking', async () => {
+    const t = setup({ initial: available(), handler: () => json(available()) })
+    t.controller.start()
+    const stale = t.ES.instances[0]
+    stale.emit('snapshot', snapshot({ revision: 2, state: 'running', run_id: 'run-1', activity: 'thinking' }))
+    expect(t.state.canStop).toBe(true)
+    t.controller.offline()
+    expect(stale.closed).toBe(true)
+    expect(t.state.phase).toBe('offline')
+    expect(t.state.connected).toBe(false)
+    expect(t.state.canStop).toBe(false)
+    stale.emit('snapshot', snapshot({ revision: 3, state: 'running', run_id: 'run-1' }))
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(t.state.connected).toBe(false)
+    expect(t.ES.instances).toHaveLength(1)
+    t.controller.wake()
+    await flush()
+    expect(t.ES.instances).toHaveLength(2)
+    t.ES.instances[1].emit('snapshot', snapshot({ revision: 4 }))
+    expect(t.state.connected).toBe(true)
+    expect(t.state.snapshot.state).toBe('idle')
+  })
+
   it('renders the initial discovery snapshot immediately but enables Send only after the stream opens', async () => {
     const t = setup({ initial: available(snapshot({ messages: msgs('hi') })) })
     t.controller.start()

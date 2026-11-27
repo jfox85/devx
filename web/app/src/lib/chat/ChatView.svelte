@@ -46,6 +46,12 @@
   $: status = STATUS[s.phase] || STATUS.connecting
   $: running = !!snap && snap.state === 'running'
   $: waiting = s.connected && snap?.state === 'waiting'
+  $: activeTools = [...new Set(s.messages.filter(m => m.role === 'tool' && m.streaming).map(m => m.name || 'tool'))]
+  $: activity = s.connected && running
+    ? activeTools.length ? 'working' : ['thinking', 'writing'].includes(snap.activity) ? snap.activity : 'working'
+    : null
+  $: activityLabel = activity === 'thinking' ? 'Thinking…' : activity === 'writing' ? 'Writing…' : 'Working…'
+  $: toolLabel = activeTools.slice(0, 2).join(', ') + (activeTools.length > 2 ? ` +${activeTools.length - 2}` : '')
   $: showStop = !!snap && snap.state !== 'idle'
   $: sendHint = !s.connected
     ? 'Waiting for a live connection'
@@ -133,15 +139,19 @@
 
   function handleVisibility() {
     if (document.hidden) chat.flushDrafts()
+    else if (navigator.onLine === false) chat.offline()
     else chat.wake()
   }
   const handlePageHide = () => chat.flushDrafts()
   const handleOnline = () => chat.wake()
+  const handleOffline = () => chat.offline()
 
   onMount(() => {
     document.addEventListener('visibilitychange', handleVisibility)
     window.addEventListener('pagehide', handlePageHide)
     window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+    if (navigator.onLine === false) chat.offline()
     tick().then(() => { autoGrow(); scrollIfPinned() })
   })
 
@@ -151,6 +161,7 @@
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', handlePageHide)
       window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
     }
   })
 </script>
@@ -201,7 +212,7 @@
     <span class="w-1.5 h-1.5 rounded-full shrink-0 {status.dot}" aria-hidden="true"></span>
     <div class="min-w-0 flex-1" role="status" aria-live="polite">
       <div class="text-[14px] font-medium text-gray-100 truncate">
-        {status.label}{#if s.connected && snap?.state === 'running'}<span class="font-normal text-gray-400"> · working</span>{:else if waiting}<span class="font-normal text-amber-300"> · needs you</span>{/if}
+        {status.label}{#if waiting}<span class="font-normal text-amber-300"> · needs you</span>{/if}
       </div>
       {#if snap?.model}<div class="font-mono text-[12px] text-gray-500 truncate">{snap.model}</div>{/if}
     </div>
@@ -310,6 +321,16 @@
       >Jump to latest ↓</button>
     {/if}
   </div>
+
+  {#if activity}
+    <div class="shrink-0 px-4 pb-2 pt-2" aria-label="Pi activity">
+      <div class="max-w-[44rem] mx-auto flex items-center gap-2 text-[14px] leading-6 text-gray-400 min-w-0">
+        <span class="w-1.5 h-1.5 rounded-full bg-gray-400 motion-safe:animate-pulse shrink-0" aria-hidden="true"></span>
+        <span role="status" aria-live="polite">{activityLabel}</span>
+        {#if toolLabel}<span class="truncate font-mono text-[12px]" title={toolLabel}>· {toolLabel}</span>{/if}
+      </div>
+    </div>
+  {/if}
 
   {#if waiting}
     <div class="flex items-center gap-2 px-4 py-2.5 text-[14px] leading-[1.45] bg-amber-950/25 border-t border-amber-900/40 text-amber-200 shrink-0" role="status">

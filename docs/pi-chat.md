@@ -23,6 +23,13 @@ Open that session in DevX Web. A compatible connected pane offers **Chat** and
 remembered. Selecting a shell or another TUI returns to the regular terminal.
 Existing Pi processes are not restarted or adopted automatically.
 
+To enable Chat on an existing Pi conversation, wait for its turn to finish,
+exit Pi normally, then run `devx pi --continue` in the same DevX tmux pane and
+working directory. This resumes the most recent conversation in that directory;
+use `devx pi --resume` to choose a particular older session instead. Refresh
+DevX Web to discover the connection. MCP-managed agents are not supported by
+this launcher yet.
+
 The launcher honors `pi_mcp.pi_command` and `pi_mcp.pi_args` and otherwise runs
 `pi` from PATH. It adds an explicit extension without changing Pi's settings,
 providers, tools or global extension discovery. Stop Pi normally to disconnect.
@@ -33,6 +40,10 @@ providers, tools or global extension discovery. Stop Pi normally to disconnect.
   visible custom messages. Completed messages are reconstructed from Pi; full
   snapshots replace the browser's state after reconnect, avoiding replay
   duplicates. Context-compaction and branch-summary entries are labeled.
+- A live activity row above the composer shows Thinking, Writing or Working,
+  with active tool names. Thinking is shown only when Pi emits a thinking
+  event; reasoning text is never displayed. Idle and disconnected sessions
+  hide the activity row, while input prompts use the existing Terminal banner.
 - Send admits text only while Pi is idle, with no queued input, open UI prompt or
   unsent terminal editor text. This slice does not provide busy-time steering,
   attachments or a model picker. Slash commands and custom widgets use Terminal.

@@ -483,6 +483,20 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
 
     dismissError() { set({ error: '', failedText: null }) },
 
+    offline() {
+      if (destroyed || !started) return
+      // Existing SSE connections can appear live after the browser goes
+      // offline. Fence their callbacks immediately; keep history and drafts.
+      closeStream()
+      if (discovery) { discovery.abort(); discovery = null }
+      if (receiptAbort) receiptAbort.abort()
+      if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null }
+      if (receiptTimer !== null) { clearTimeout(receiptTimer); receiptTimer = null }
+      if (state.pending?.status === 'sending') set({ pending: { ...state.pending, status: 'unknown' } })
+      set({ connected: false, phase: 'offline' })
+      drafts.flush()
+    },
+
     // Called on visibility/online: reconnect promptly if we're not live.
     wake() {
       if (destroyed || !started) return

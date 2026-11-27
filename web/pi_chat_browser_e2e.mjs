@@ -16,6 +16,7 @@ try {
   localStorage.setItem('devx_authed','1');
   const NativeEventSource=window.EventSource;
   window.__testChatStreams=[];
+  window.__testOfflineEvents=0;window.addEventListener('offline',()=>window.__testOfflineEvents++);
   window.EventSource=class extends NativeEventSource{
    constructor(...args){super(...args);this.__frozen=false;window.__testChatStreams.push(this)}
    addEventListener(type,listener,options){
@@ -41,9 +42,11 @@ try {
  await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeEnabled({timeout:10000});
  await expect(page.getByText(/ECHO: SLOW browser-real-stream/)).toBeVisible();
  await expect.poll(async()=>await page.getByText(/ECHO: SLOW browser-real-stream/).innerText().then(t=>t.length),{timeout:10000}).toBeGreaterThan(600);
+ await expect(page.locator('[aria-label="Pi activity"]')).toContainText('Writing…');
  await page.screenshot({timeout:4000,path:join(outputDir,'mobile-real-stream.png')});
  await page.getByRole('button',{name:'Stop',exact:true}).click();
  await expect.poll(async()=>{const res=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');return (await res.json()).snapshot?.state},{timeout:10000}).toBe('idle');
+ await expect(page.locator('[aria-label="Pi activity"]')).toHaveCount(0);
  // Changing presentation and a full page reload must show the same history.
  await page.getByRole('button',{name:'Terminal',exact:true}).first().click();
  await expect(page.getByRole('textbox',{name:'terminal input composer'})).toBeVisible();
@@ -75,6 +78,41 @@ try {
  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled({timeout:15000});
  await expect(composer).toHaveValue('draft survives reconnect');
  await expect(page.getByText('SLOW browser-real-stream',{exact:true})).toHaveCount(1);
+ // Exercise activity metadata through actual Pi thinking/tool/text events.
+ // Private thinking stays out of both the transcript and this live status row.
+ await composer.fill('ACTIVITY_FULL browser activity');
+ await page.getByRole('button',{name:'Send',exact:true}).click();
+ const activity=page.locator('[aria-label="Pi activity"]');
+ await expect(activity).toContainText('Thinking…',{timeout:10000});
+ await expect(page.getByText(/ACTIVITY_PRIVATE_THOUGHT/)).toHaveCount(0);
+ const thinkingResponse=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');
+ const thinkingSnapshot=(await thinkingResponse.json()).snapshot;
+ expect(thinkingSnapshot.activity).toBe('thinking');
+ expect(JSON.stringify(thinkingSnapshot.messages)).not.toContain('ACTIVITY_PRIVATE_THOUGHT');
+ await page.screenshot({timeout:4000,path:join(outputDir,'mobile-activity-thinking.png')});
+ // Offline must remove the status even when the last snapshot was thinking.
+ await context.setOffline(true);
+ console.log('Activity offline diagnostic:',await page.evaluate(()=>({online:navigator.onLine,offlineEvents:window.__testOfflineEvents})));
+ await expect(activity).toHaveCount(0,{timeout:5000});
+ await context.setOffline(false);
+ await expect(activity).toBeVisible({timeout:15000});
+ await expect(activity).toContainText('Working…',{timeout:15000});
+ await expect(activity).toContainText('activity_probe');
+ await expect(activity).not.toContainText('ACTIVITY_TOOL_OUTPUT_ONLY_IN_TRANSCRIPT');
+ const workingResponse=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');
+ expect((await workingResponse.json()).snapshot.activity).toBe('working');
+ await page.screenshot({timeout:4000,path:join(outputDir,'mobile-activity-working.png')});
+ await expect(activity).toContainText('Writing…',{timeout:15000});
+ await expect(activity).not.toContainText('activity_probe');
+ await expect(page.getByText(/ACTIVITY_PRIVATE_THOUGHT/)).toHaveCount(0);
+ await page.screenshot({timeout:4000,path:join(outputDir,'mobile-activity-writing.png')});
+ await expect.poll(async()=>{const res=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');return (await res.json()).snapshot?.state},{timeout:20000}).toBe('idle');
+ await expect(activity).toHaveCount(0);
+ const settledResponse=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');
+ const settledSnapshot=(await settledResponse.json()).snapshot;
+ expect(settledSnapshot.activity).toBeUndefined();
+ expect(JSON.stringify(settledSnapshot.messages)).not.toContain('ACTIVITY_PRIVATE_THOUGHT');
+ console.log('Real activity e2e passed: Thinking → Working(activity_probe) → Writing; no private reasoning, no tool output in activity, no stale offline/settled activity.');
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw new Error('mobile document overflows horizontally');
  await page.screenshot({timeout:4000,path:join(outputDir,'mobile-real-reconnected.png')});
  if(errors.length)throw new Error('browser errors: '+errors.join('; '));

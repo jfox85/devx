@@ -16,6 +16,29 @@ function fixture(t) {
   return {chat,ctx,calls,dir,setEntries:x=>entries=x,setIdle:x=>idle=x,setEditor:x=>editor=x,get aborts(){return aborts}};
 }
 const send=(id='00000000-0000-4000-8000-000000000001',text='hello')=>({instance:'launch-one',session_id:'pi-one',request_id:id,action:'send',text});
+test('activity follows Pi events without publishing private thinking text and resets after settling',t=>{
+ const f=fixture(t);
+ f.setIdle(false);
+ f.chat.event('agent_start',{},f.ctx);
+ assert.equal(f.chat.snapshot().activity,'working');
+ f.chat.event('message_start',{message:{role:'assistant',content:[]}},f.ctx);
+ f.chat.event('message_update',{message:{role:'assistant',content:[{type:'thinking',thinking:'private reasoning'}]},assistantMessageEvent:{type:'thinking_delta'}},f.ctx);
+ assert.equal(f.chat.snapshot().activity,'thinking');
+ assert.ok(!JSON.stringify(f.chat.snapshot()).includes('private reasoning'));
+ f.chat.event('message_update',{message:{role:'assistant',content:[{type:'text',text:'Hello'}]},assistantMessageEvent:{type:'text_delta'}},f.ctx);
+ assert.equal(f.chat.snapshot().activity,'writing');
+ f.chat.event('message_end',{message:{role:'assistant',content:[{type:'text',text:'Hello'}]}},f.ctx);
+ assert.equal(f.chat.snapshot().activity,'working');
+ f.chat.event('tool_execution_start',{toolCallId:'one',toolName:'bash',args:{}},f.ctx);
+ assert.equal(f.chat.snapshot().activity,'working');
+ f.chat.event('ui_prompt_start',{kind:'confirm'},f.ctx);
+ assert.equal(f.chat.snapshot().activity,undefined);
+ f.chat.event('ui_prompt_end',{},f.ctx);
+ f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);
+ assert.equal(f.chat.snapshot().activity,undefined);
+ f.setIdle(false);f.chat.event('agent_start',{},f.ctx);
+ assert.equal(f.chat.snapshot().activity,'working');
+});
 test('history is selected branch; live updates replace message text and settled history is not duplicated',t=>{
  const f=fixture(t);
  f.setEntries([{type:'message',id:'u',message:{role:'user',content:'earlier'}}]);

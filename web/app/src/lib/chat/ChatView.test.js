@@ -72,6 +72,30 @@ function type(el, value) {
 }
 
 describe('ChatView', () => {
+  it('shows live activity near the composer and removes stale activity on disconnect, waiting and idle', () => {
+    const { target, ES } = render()
+    const stream = ES.instances[0]
+    for (const [revision, activity, label] of [[2, 'thinking', 'Thinking…'], [3, 'writing', 'Writing…'], [4, 'working', 'Working…']]) {
+      stream.emit('snapshot', snapshot({ revision, state: 'running', run_id: 'run-1', activity }))
+      flushSync()
+      expect(byLabel(target, 'Pi activity')?.textContent).toContain(label)
+    }
+    stream.emit('snapshot', snapshot({ revision: 5, state: 'running', run_id: 'run-1', messages: [{ id: 't1', role: 'tool', name: 'bash', text: '', streaming: true }] }))
+    flushSync()
+    expect(byLabel(target, 'Pi activity')?.textContent).toContain('bash')
+    stream.onerror()
+    flushSync()
+    expect(byLabel(target, 'Pi activity')).toBeNull()
+  })
+
+  it('never presents an idle or waiting Pi as still thinking', () => {
+    const { target, ES } = render()
+    for (const [revision, state] of [[2, 'idle'], [3, 'waiting']]) {
+      ES.instances[0].emit('snapshot', snapshot({ revision, state, activity: 'thinking', waiting: { title: 'Confirm' } }))
+      flushSync()
+      expect(byLabel(target, 'Pi activity')).toBeNull()
+    }
+  })
   it('exposes accessible Message Pi / Send / Terminal controls and gates Send on the live stream', () => {
     const { target, ES } = render()
     const box = byLabel(target, 'Message Pi')

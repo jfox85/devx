@@ -20,7 +20,7 @@ export class ChatSession {
     this.origin=new AsyncLocalStorage();
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
     this.receiptPath=receiptPath; this.receipts={}; this.revision=1; this.live=[];
-    this.waiting=null; this.runId=null; this.pending=null; this.seq=0; this.history=[];
+    this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];
     this.syncHistory();
   }
   syncHistory() {
@@ -53,6 +53,8 @@ export class ChatSession {
       return {...m};
     });
     const snapshot = {instance:this.instance,session_id:this.sessionId,revision:this.revision,state:this.waiting?'waiting':this.runId||this.pending||!this.ctx.isIdle()?'running':'idle',run_id:this.runId,model:this.ctx.model ? `${this.ctx.model.provider}/${this.ctx.model.id}` : '',messages,...(this.waiting?{waiting:{...this.waiting}}:{}),...(truncated?{truncated:true}:{})};
+    // Activity is metadata only. Thinking content never enters the transcript.
+    if(snapshot.state==='running') snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
     while(Buffer.byteLength(JSON.stringify(snapshot)) > 3*1024*1024 && snapshot.messages.length) {
       snapshot.messages.shift();snapshot.truncated=true;
     }
@@ -60,9 +62,16 @@ export class ChatSession {
   }
   event(name,e,ctx) {
     this.ctx=ctx;
-    if(name==='agent_start') {this.syncHistory();this.runId=randomUUID();}
+    if(name==='agent_start') {this.syncHistory();this.runId=randomUUID();this.activity='working';}
     if(['session_tree','session_compact','turn_end','agent_settled'].includes(name)) this.syncHistory();
-    if(name==='agent_settled') {this.runId=null;this.pending=null;}
+    if(name==='agent_settled') {this.runId=null;this.pending=null;this.activity=null;}
+    if(name==='turn_end'||name==='message_end') this.activity='working';
+    if(name==='message_update') {
+      const type=e.assistantMessageEvent?.type;
+      if(type==='thinking_start'||type==='thinking_delta') this.activity='thinking';
+      else if(type==='text_start'||type==='text_delta') this.activity='writing';
+      else if(type==='thinking_end'||type==='text_end'||type?.startsWith('toolcall_')) this.activity='working';
+    }
     if(name==='ui_prompt_start') this.waiting={kind:e.kind,title:e.title ?? 'Pi needs input in Terminal'};
     if(name==='ui_prompt_end') this.waiting=null;
     if(name==='message_start') {
@@ -87,6 +96,7 @@ export class ChatSession {
       if(m&&target) Object.assign(target,m,{id:target.id,streaming:name==='message_update'});
     }
     if(name.startsWith('tool_execution_')) {
+      this.activity='working';
       const id=`tool:${e.toolCallId}`;
       let m=this.live.find(x=>x.id===id);
       if(!m){m={id,role:'tool',name:e.toolName,text:'',streaming:true};this.live.push(m)}

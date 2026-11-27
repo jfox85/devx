@@ -107,7 +107,7 @@ func TestPiChatRealPiE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	bridge, _ := filepath.Abs("../pichat/bridge.mjs")
-	faux, _ := filepath.Abs("../piagent/testdata/faux-model.ts")
+	faux, _ := filepath.Abs("testdata/pi-chat-activity.ts")
 	earlyTransform := filepath.Join(root, "early-input.mjs")
 	lateTransform := filepath.Join(root, "late-input.mjs")
 	if err := os.WriteFile(earlyTransform, []byte(`export default function(pi){pi.on("input",async e=>{if(e.text==="EARLY_TRANSFORM"){await new Promise(r=>setTimeout(r,20));return {action:"transform",text:"early transformed input"}}return {action:"continue"}})}`), 0600); err != nil {
