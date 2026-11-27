@@ -114,7 +114,7 @@ func TestPiChatRealPiE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	bridge, _ := filepath.Abs("../pichat/bridge.mjs")
-	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" {
+	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" || os.Getenv("DEVX_PI_CHAT_SUBAGENTS_E2E") == "1" {
 		var err error
 		bridge, err = pichat.WriteExtension(filepath.Join(home, ".config", "devx", "pi-chat"))
 		if err != nil {
@@ -134,6 +134,31 @@ func TestPiChatRealPiE2E(t *testing.T) {
 
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
 	argv := []string{"/usr/bin/env", "-u", "DEVX_PI_AGENT_ID", "PI_CODING_AGENT_DIR=" + piDir, "GATEPOST_HOST_DISABLE=1", "DEVX_PI_CHAT_DIR=" + filepath.Join(worktree, ".devx", "pi-chat"), "DEVX_PI_CHAT_WORKTREE=" + worktree, "DEVX_PI_CHAT_SESSION_INSTANCE=" + sess.InstanceID, "DEVX_PI_CHAT_SESSION_CREATED_AT=" + created.Format(time.RFC3339Nano), piBin, "--offline", "--no-extensions", "--no-skills", "--no-context-files", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e", faux, "-e", earlyTransform, "-e", bridge, "-e", lateTransform, "--model", "devx-faux/faux-1", "--session-dir", filepath.Join(root, "sessions")}
+	if os.Getenv("DEVX_PI_CHAT_SUBAGENTS_E2E") == "1" {
+		module := os.Getenv("DEVX_PI_SUBAGENTS_RPC_MODULE")
+		if module == "" {
+			if account, err := user.Current(); err == nil {
+				module = filepath.Join(account.HomeDir, ".pi", "agent", "npm", "node_modules", "pi-subagents", "src", "extension", "rpc.js")
+			}
+		}
+		if _, err := os.Stat(module); err != nil {
+			t.Skip("installed pi-subagents public RPC module required for optional observer E2E")
+		}
+		control := filepath.Join(root, "subagents-control.json")
+		if err := os.WriteFile(control, []byte(`{"jobs":[],"foregroundStage":"pending","mode":"unavailable"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DEVX_PI_SUBAGENTS_RPC_MODULE", module)
+		t.Setenv("DEVX_PI_SUBAGENTS_CONTROL", control)
+		t.Setenv("DEVX_PI_CHAT_SUBAGENTS_TEST_ROOT", root)
+		extra, _ := filepath.Abs("testdata/pi-chat-subagents.ts")
+		for index, arg := range argv {
+			if arg == bridge {
+				argv = append(argv[:index-1], append([]string{"-e", extra}, argv[index-1:]...)...)
+				break
+			}
+		}
+	}
 	parts := make([]string, len(argv))
 	for i, arg := range argv {
 		parts[i] = quote(arg)
@@ -254,7 +279,7 @@ func TestPiChatRealPiE2E(t *testing.T) {
 		d = discover()
 		return d.Snapshot.State == "idle" && countText(d.Snapshot, "tui-first", "user") == 1 && strings.Contains(fmt.Sprint(d.Snapshot.Messages), "ECHO: tui-first")
 	}, "TUI turn shared with web history")
-	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" {
+	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" || os.Getenv("DEVX_PI_CHAT_SUBAGENTS_E2E") == "1" {
 		// This independent lifecycle scenario starts before the baseline's
 		// intentionally unknown handled-input receipt, which must fence updates.
 		runPiChatBrowserE2E(t, sess, fx)
@@ -565,6 +590,10 @@ func runPiChatBrowserE2E(t *testing.T, sess *session.Session, fx *tmuxfixture.Fi
 	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" {
 		script = "pi_chat_hotupdate_browser_e2e.mjs"
 		output, _ = filepath.Abs("../.artifacts/pi-chat/hot-update/e2e")
+	}
+	if os.Getenv("DEVX_PI_CHAT_SUBAGENTS_E2E") == "1" {
+		script = "pi_chat_subagents_browser_e2e.mjs"
+		output, _ = filepath.Abs("../.artifacts/pi-chat/subagents/e2e")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()

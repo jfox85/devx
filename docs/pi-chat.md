@@ -161,3 +161,25 @@ The integration uses a real Pi process with deterministic local fixtures.
 Desktop Chromium phone viewports do not establish physical-device keyboard or
 OS-level tab-eviction behavior. Container transport tests use a real isolated
 Docker container and a simulated provider; managed read-only tests use real Pi.
+
+## Subagent activity
+
+Chat has a **Subagents** strip below its header. Open it to see agent tasks,
+status, current tools, progress, models and activity times. Background agents stay
+visible while the parent is idle; finished and failed work remains available in
+the conversation. The panel is read-only; use Terminal for subagent controls.
+
+The bridge observes the installed `pi-subagents` public event-bus status API
+(`ping` and `status` only), with exact parent-session binding. Foreground tool
+updates and conversation history provide a fallback for structured subagent
+results. Other TUIs retain their existing Terminal experience. Providers without
+structured status show an honest unavailable state. Disconnected or timed-out
+status retains last-known activity with a delayed indicator.
+
+The projection is bounded to 64 rows and allowlisted metadata. It never reads
+child transcript files or exposes private session paths or reasoning. Counts use
+the provider's active total with fresh foreground activity as a lower bound; workflow wrappers and completion
+notifications are reconciled with their child rows. New conversations clear the
+previous conversation's activity. The observer is bundled into the immutable
+bridge runtime, so existing stable-loader sessions receive it at a safe idle
+boundary after installation. Refresh the browser for the UI.

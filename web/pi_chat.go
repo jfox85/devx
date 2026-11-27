@@ -76,7 +76,30 @@ type piChatBridgeUpdate struct {
 	AvailableVersion string `json:"available_version,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 }
+type piChatSubagent struct {
+	Activity    string `json:"activity,omitempty"`
+	ID          string `json:"id"`
+	Agent       string `json:"agent"`
+	Status      string `json:"status"`
+	Task        string `json:"task,omitempty"`
+	CurrentTool string `json:"current_tool,omitempty"`
+	Progress    string `json:"progress,omitempty"`
+	Model       string `json:"model,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
+	Summary     string `json:"summary,omitempty"`
+	Source      string `json:"source"`
+}
+type piChatSubagents struct {
+	Available   bool             `json:"available"`
+	State       string           `json:"state"`
+	ActiveCount int              `json:"active_count"`
+	Omitted     int              `json:"omitted"`
+	Error       string           `json:"error,omitempty"`
+	Items       []piChatSubagent `json:"items"`
+}
 type piChatSnapshot struct {
+	Subagents         *piChatSubagents    `json:"subagents,omitempty"`
 	BridgeUpdate      *piChatBridgeUpdate `json:"bridge_update,omitempty"`
 	QueuedFollowups   []piChatFollowup    `json:"queued_followups,omitempty"`
 	QueuePaused       bool                `json:"queue_paused,omitempty"`

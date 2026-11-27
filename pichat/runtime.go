@@ -8,11 +8,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
+
+// RuntimeSource bundles trusted helper code into the exact immutable module.
+// No relative imports can escape the content-addressed version boundary.
+func RuntimeSource() ([]byte, error) {
+	bridge, err := source.ReadFile("bridge.mjs")
+	if err != nil {
+		return nil, err
+	}
+	helper, err := source.ReadFile("subagents.mjs")
+	if err != nil {
+		return nil, err
+	}
+	const dependency = "import { SubagentObserver } from './subagents.mjs';"
+	if !strings.Contains(string(bridge), dependency) {
+		return nil, fmt.Errorf("Pi Chat helper import does not match the bundle contract")
+	}
+	helper = regexp.MustCompile(`(?m)^export (class|function|const|let) `).ReplaceAll(helper, []byte("$1 "))
+	out := append([]byte("// DevX bundled runtime: private, immutable helper + bridge.\n"), helper...)
+	out = append(out, '\n')
+	out = append(out, []byte(strings.Replace(string(bridge), dependency, "", 1))...)
+	return out, nil
+}
 
 // RuntimeVersion identifies the exact compiled chat bridge.
 func RuntimeVersion() string {
-	data, _ := source.ReadFile("bridge.mjs")
+	data, _ := RuntimeSource()
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -101,7 +125,7 @@ func installRuntime(dir string) (string, error) {
 	if err := privateDirectory(versions); err != nil {
 		return "", err
 	}
-	bridge, err := source.ReadFile("bridge.mjs")
+	bridge, err := RuntimeSource()
 	if err != nil {
 		return "", err
 	}

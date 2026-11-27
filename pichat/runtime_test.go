@@ -94,3 +94,25 @@ func TestRuntimeInstallerRejectsUntrustedPathsAndTampering(t *testing.T) {
 		t.Fatal("accepted tampered content-addressed source")
 	}
 }
+
+func TestRuntimeBundlesSubagentObserver(t *testing.T) {
+	data, err := RuntimeSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if strings.Contains(text, "from './subagents.mjs'") || !strings.Contains(text, "class SubagentObserver") {
+		t.Fatal("published runtime must contain its observer without relative dependencies")
+	}
+	dir := t.TempDir()
+	if _, err := WriteExtension(dir); err != nil {
+		t.Fatal(err)
+	}
+	published, err := os.ReadFile(filepath.Join(dir, "versions", RuntimeVersion()+".mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(published) != text {
+		t.Fatal("published runtime differs from bundled source")
+	}
+}

@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { SubagentObserver } from './subagents.mjs';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
 const MAX_TOOL_TEXT = 8192;
@@ -97,6 +98,8 @@ export class ChatSession {
     this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];
     this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
     this.syncHistory();if(!this.readOnly){this.restoreQueue();this.installQuestions(ctx);}
+    this.subagentObserver=new SubagentObserver(pi,{getContext:()=>this.ctx,randomId:randomUUID,onChange:()=>{this.revision++;}});
+    this.subagentObserver.hydrate(ctx.sessionManager.getBranch());this.subagentObserver.start(ctx);
   }
   updateState() {
     if(this.readOnly||process.env.DEVX_PI_AGENT_ID||process.env.DEVX_PI_CHAT_CONTAINER_ID)return {ready:false,reason:'Managed and container sessions require a manual bridge restart'};
@@ -201,7 +204,7 @@ export class ChatSession {
     if(this.runtimeVersion&&!this.readOnly&&!process.env.DEVX_PI_AGENT_ID&&!process.env.DEVX_PI_CHAT_CONTAINER_ID){snapshot.capabilities.runtime_updates=true;snapshot.bridge_update=this.runtimeUpdate;}
     else if(!this.readOnly)snapshot.bridge_update={state:'manual',reason:process.env.DEVX_PI_CHAT_CONTAINER_ID?'Container sessions require a manual bridge restart':'Automatic updates need a new launcher connection'};
     snapshot.thinking_level=this.pi.getThinkingLevel?.()??this.ctx.thinkingLevel??'off';
-    snapshot.queue=this.queue.map(q=>({...q}));
+    snapshot.queue=this.queue.map(q=>({...q}));snapshot.capabilities.subagents=true;snapshot.subagents=this.subagentObserver?.snapshot()??{available:false,state:'unavailable',items:[],active_count:0,omitted:0};
     snapshot.history_generation=this.historyGeneration;
     const persisted=new Set(this.history.map(m=>m.id));
     // Reserve the longest possible cursor spelling before fitting the suffix;
@@ -216,7 +219,7 @@ export class ChatSession {
     return snapshot;
   }
   event(name,e,ctx) {
-    this.ctx=ctx;
+    this.ctx=ctx;this.subagentObserver?.observe(name,e);
     if(name==='input'){this.inputAdmissionPending=true;this.settledReady=false;}
     if(name==='input'&&!this.readOnly&&e.source==='extension'){
       if(e.streamingBehavior===undefined)this.confirmFollowup(this.origin.getStore());
@@ -387,6 +390,7 @@ export class ChatSession {
     }
   }
   dispose() {
+    this.subagentObserver?.dispose();
     this.disposed=true;if(this.queueTimer)clearInterval(this.queueTimer);this.queueTimer=null;if(!this.readOnly){try{this.ctx.ui?.setStatus?.('devx-chat-queue',undefined)}catch{}}
     this.question?.answer(null);
     for(const {ui,kind,original,wrapper} of this.questionWrappers) if(ui[kind]===wrapper)ui[kind]=original;

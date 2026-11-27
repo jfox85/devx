@@ -8,7 +8,7 @@ var containerProxySource []byte
 // ContainerSources returns the compiled resources installed into an opted-in
 // container worktree. Neither resource contains runtime credentials.
 func ContainerSources() (map[string][]byte, error) {
-	bridge, err := source.ReadFile("bridge.mjs")
+	bridge, err := RuntimeSource()
 	if err != nil {
 		return nil, err
 	}

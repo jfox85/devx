@@ -17,6 +17,13 @@ export default function (pi: any) {
     registerProvider(name: string, config: any) {
       const activity = createFauxCore({ api: config.api, provider: name, models: [{ id: "faux-1" }, { id: "faux-2" }], tokensPerSecond: 45 });
       const messagePolish = createFauxCore({ api: config.api, provider: name, models: [{ id: "faux-1" }, { id: "faux-2" }] });
+      const subagents = createFauxCore({ api: config.api, provider: name, models: [{ id: "faux-1" }, { id: "faux-2" }] });
+      subagents.appendResponses(Array.from({ length: 20 }, () => (context: any) => {
+        const last=(context.messages || []).at(-1);
+        return last?.role==='toolResult'
+          ? fauxAssistantMessage("SUBAGENT_E2E parent finished; background observation continues without another parent turn.")
+          : fauxAssistantMessage(fauxToolCall("subagent", { task: "Inspect the isolated foreground fixture" }), { stopReason: "toolUse" });
+      }));
       const rawPolish = "## Message polish complete\n\n**Exact Markdown**, `inline code`, and [a link](https://example.com).\n\n```js\nconst message = \"" + "a-long-code-value-".repeat(40) + "\";\n```\n\n" + "Paragraph with exact whitespace and Unicode: café — Pi.\n\n".repeat(240);
       messagePolish.appendResponses(Array.from({ length: 10 }, () => () => fauxAssistantMessage(rawPolish)));
       activity.appendResponses(Array.from({ length: 20 }, () => (context: any) => {
@@ -35,6 +42,7 @@ export default function (pi: any) {
         ...config,
         models: config.models.map((model: any) => ({ ...model, reasoning: true, input: ["text", "image"] })),
         streamSimple(model: any, context: any, options: any) {
+          if (lastUser(context).startsWith("SUBAGENT_E2E")) return subagents.streamSimple(model,context,options);
           if (lastUser(context).startsWith("MESSAGE_POLISH")) return messagePolish.streamSimple(model, context, options);
           return lastUser(context).startsWith("ACTIVITY_FULL")
             ? activity.streamSimple(model, context, options)

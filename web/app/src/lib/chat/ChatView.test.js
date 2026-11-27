@@ -349,3 +349,21 @@ it('explains deferred bridge updates and keeps a typed draft intact',async()=>{
 it('shows a one-time updater hint even if the older bridge already supports commands and queue editing',async()=>{
  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities:{commands:true,queue:true,queue_edit:true}}));await flush();expect(byLabel(m.target,'Pi connection update').textContent).toContain('automatic bridge updates');expect(byLabel(m.target,'Pi connection update').textContent).toContain('devx pi --continue')
 })
+
+describe('subagent activity',()=>{
+ const activity={available:true,state:'live',active_count:2,omitted:0,items:[{id:'one',agent:'reviewer',status:'running',task:'Review the queue safety boundaries',current_tool:'read',progress:'Checking cancellation',model:'faux/reviewer',source:'async'},{id:'two',agent:'tester',status:'paused',task:'Exercise mobile flows',summary:'Waiting for fixture access',source:'foreground'}]}
+ async function ready(){const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,state:'idle',subagents:activity}));await flush();return m}
+ it('keeps background agents visible while the parent is idle and opens read-only details',async()=>{
+  const m=await ready();expect(byLabel(m.target,'Subagents').textContent).toContain('2 active');byLabel(m.target,'Subagents').click();await flush();const panel=byLabel(m.target,'Subagent activity');expect(panel).toBeTruthy();expect(panel.textContent).toContain('reviewer');expect(panel.textContent).toContain('Checking cancellation');expect(panel.textContent).toContain('Review the queue safety boundaries');expect(panel.textContent).toContain('Paused');expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0);byLabel(m.target,'Close subagent activity').click();await flush();expect(byLabel(m.target,'Subagent activity')).toBeNull();expect(document.activeElement).toBe(byLabel(m.target,'Subagents'))
+ })
+ it('retains failed and completed work, and labels stale data without inventing completion',async()=>{
+  const m=await ready();byLabel(m.target,'Subagents').click();await flush();m.ES.instances[0].emit('snapshot',snapshot({revision:3,subagents:{...activity,active_count:0,items:[{...activity.items[0],status:'failed',summary:'Fixture failed'},{...activity.items[1],status:'completed',summary:'Checks passed'}]}}));await flush();const panel=byLabel(m.target,'Subagent activity');expect(panel.textContent).toContain('Failed');expect(panel.textContent).toContain('Completed');m.ES.instances[0].emit('snapshot',snapshot({revision:4,subagents:{...activity,state:'stale'}}));await flush();expect(panel.textContent).toContain('last known');expect(panel.textContent).toContain('Running')
+ })
+ it('explains an unavailable provider and never exposes raw metadata',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,subagents:{available:false,state:'unavailable',active_count:0,items:[],error:'No supported subagent status provider',private_path:'/private/internal.json',reasoning:'PRIVATE_REASONING'}}));await flush();byLabel(m.target,'Subagents').click();await flush();const panel=byLabel(m.target,'Subagent activity');expect(panel.textContent).toContain('No supported subagent status provider');expect(panel.textContent).not.toContain('PRIVATE_REASONING');expect(panel.textContent).not.toContain('/private/internal.json');expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+})
+
+it('never calls unknown or paused subagents finished when no live count is available',async()=>{
+ const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,subagents:{available:true,state:'live',active_count:0,items:[{id:'unknown',agent:'worker',status:'unknown'}]}}));await flush();expect(byLabel(m.target,'Subagents').textContent).not.toContain('finished');m.ES.instances[0].emit('snapshot',snapshot({revision:3,subagents:{available:true,state:'live',active_count:0,items:[{id:'paused',agent:'worker',status:'paused'}]}}));await flush();expect(byLabel(m.target,'Subagents').textContent).toContain('paused')
+})

@@ -1,0 +1,65 @@
+// A real pi-subagents public RPC bridge over Pi's in-process event bus.
+// Its read-only state is deterministic; no child process/provider is started.
+import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { Type } from 'typebox';
+const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+export default async function(pi:any){
+ const modulePath=process.env.DEVX_PI_SUBAGENTS_RPC_MODULE;
+ const controlPath=process.env.DEVX_PI_SUBAGENTS_CONTROL;
+ if(!modulePath||!controlPath)throw new Error('Subagent fixture requires private control and installed RPC module');
+ const {registerSubagentRpcBridge}=await import(pathToFileURL(modulePath).href);
+ let context:any=null,originalSession:string|undefined,control:any={};
+ try{originalSession=JSON.parse(readFileSync(controlPath+'.owner.json','utf8')).session}catch{}
+ const state:any={baseCwd:process.cwd(),currentSessionId:null,statusProjectionSessionId:null,asyncJobs:new Map(),fleetJobs:new Map(),foregroundControls:new Map(),lastForegroundControlId:null,activeAsyncCapacity:{used:0,limit:8}};
+ const tracePath=controlPath+'.rpc.jsonl';
+ function readControl(){try{return JSON.parse(readFileSync(controlPath,'utf8'))}catch{return {}}}
+ function refresh(){
+  control=readControl();if(!context)return;
+  const current=context.sessionManager.getSessionFile()??context.sessionManager.getSessionId();
+  const owner=control.mode==='wrong-parent'?'/isolated/foreign-parent-session.jsonl':current;
+  state.currentSessionId=owner;state.statusProjectionSessionId=owner;
+  state.asyncJobs.clear();state.fleetJobs.clear();
+  for(const [index,item] of (control.jobs||[]).entries()){
+   const sessionId=item.owner==='foreign'?'/isolated/foreign-parent-session.jsonl':item.owner==='current'?owner:originalSession;
+   const time=Date.now();
+   const job={asyncId:item.id||'fixture-job-'+index,asyncDir:'/nonexistent/isolated-subagent-fixture',sessionId,status:item.status||'running',mode:'single',agents:[item.agent||'fixture-reviewer'],startedAt:time-2000,updatedAt:time,activityState:item.activity||'working',currentTool:item.currentTool||'read',description:item.task||'Isolated fixture background task',steps:[{index:0,agent:item.agent||'fixture-reviewer',status:item.status||'running',model:'devx-faux/faux-child',startedAt:time-2000,lastActivityAt:time,activityState:item.activity||'working',currentTool:item.currentTool||'read',progressText:item.progress||'Reviewing isolated fixture files',progressUpdatedAt:time}]};
+   state.asyncJobs.set(job.asyncId,job);
+  }
+ }
+ const events={
+  on(name:string,handler:any){return pi.events.on(name,(request:any)=>{
+   if(name==='subagents:rpc:v1:request'){
+    refresh();appendFileSync(tracePath,JSON.stringify({method:request?.method,requestId:request?.requestId,sessionId:context?.sessionManager.getSessionId()})+'\n');
+    if(control.mode==='unavailable'||(control.mode==='drop-status'&&request.method==='status'))return;
+   }
+   return handler(request);
+  })},
+  emit(name:string,data:any){return pi.events.emit(name,data)},
+ };
+ const rpc=registerSubagentRpcBridge({events,getContext:()=>{
+  if(!context)return null;
+  if(control.mode==='wrong-parent')return {...context,sessionManager:new Proxy(context.sessionManager,{get(target,key){if(key==='getSessionId')return()=> 'different-parent-session';if(key==='getSessionFile')return()=> '/isolated/foreign-parent-session.jsonl';const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value}})};
+  return context;
+ },state,execute:async(_id:string,params:any)=>{appendFileSync(tracePath,JSON.stringify({execute:params?.action})+'\n');throw new Error('Read-only fixture never executes child commands')}});
+ pi.on('session_start',(_event:any,ctx:any)=>{context=ctx;originalSession??=ctx.sessionManager.getSessionFile()??ctx.sessionManager.getSessionId();writeFileSync(controlPath+'.owner.json',JSON.stringify({session:originalSession}),{mode:0o600});refresh();rpc.emitReady(ctx)});
+ const timer=setInterval(()=>{const previous=JSON.stringify(control);refresh();if(JSON.stringify(control)!==previous){pi.events.emit('subagent:jobs-changed',{sessionId:context?.sessionManager.getSessionId()});rpc.emitReady()}},100);timer.unref?.();
+ pi.on('session_shutdown',()=>{clearInterval(timer);rpc.dispose()});
+ try{readFileSync(tracePath)}catch{writeFileSync(tracePath,'',{mode:0o600})}
+ pi.registerTool({name:'subagent',label:'Fixture subagent',description:'Deterministic foreground child progress without launching a child provider.',parameters:Type.Object({task:Type.String()}),
+  async execute(_id:string,params:any,signal:AbortSignal,onUpdate:any){
+   const runId='foreground-fixture';let previous='';
+   while(!signal.aborted){
+    refresh();const stage=control.foregroundStage||'pending';
+    const status=stage==='pending'?'pending':stage==='completed'?'completed':stage==='failed'?'failed':'running';
+    const progress={index:0,agent:'fixture-foreground',task:params.task,status,progressText:'FOREGROUND_PROGRESS_'+stage,activityState:stage==='needs_input'?'needs_attention':'working',currentTool:'read',lastActivityAt:Date.now(),recentTools:[],recentOutput:[],toolCount:1,tokens:12};
+    const result={index:0,agent:'fixture-foreground',task:params.task,exitCode:stage==='failed'?1:0,model:'devx-faux/faux-child',usage:{input:1,output:1,totalTokens:2},progress,...(stage==='failed'?{error:'Isolated child failure'}:{}),...(stage==='cancelled'?{stopped:true,exitCode:1}:{})};
+    const details={mode:'single',runId,results:[result],progress:[progress]};
+    if(stage!==previous){onUpdate?.({content:[{type:'text',text:'Foreground fixture '+stage}],details});previous=stage}
+    if(['completed','failed','cancelled'].includes(stage))return {content:[{type:'text',text:'Foreground fixture finished '+stage}],details};
+    await pause(100);
+   }
+   throw new Error('Foreground fixture stopped');
+  },
+ });
+}

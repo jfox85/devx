@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-//go:embed bridge.mjs loader.mjs
+//go:embed bridge.mjs loader.mjs subagents.mjs
 var source embed.FS
 
 // WriteExtension installs the bridge outside the worktree so repository files

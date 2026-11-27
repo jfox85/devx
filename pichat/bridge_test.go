@@ -10,7 +10,7 @@ func TestBridgeProtocol(t *testing.T) {
 	if err != nil {
 		t.Skip("node is required for Pi extension tests")
 	}
-	out, err := exec.Command(node, "--test", "bridge.test.mjs", "loader.test.mjs").CombinedOutput()
+	out, err := exec.Command(node, "--test", "bridge.test.mjs", "loader.test.mjs", "subagents.test.mjs").CombinedOutput()
 	if err != nil {
 		t.Fatalf("Pi chat bridge: %v\n%s", err, out)
 	}

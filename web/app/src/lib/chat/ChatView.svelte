@@ -43,6 +43,16 @@
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsOpen = false, modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
   let searchOpen = false, searchQuery = '', searchInput
+  let subagentsOpen = false, subagentsElement, subagentsTrigger, subagentsButton
+  $: subagentFeed = snap?.subagents
+  $: subagentItems = subagentFeed?.items || []
+  $: subagentDelayed = !s.connected || subagentFeed?.state==='stale'
+  $: subagentFailures = subagentItems.filter(agent=>['failed','rejected'].includes(agent.status)).length
+  $: subagentPaused = subagentItems.filter(agent=>agent.status==='paused').length
+  $: subagentFinished = subagentItems.filter(agent=>['completed','failed','stopped','cancelled','rejected'].includes(agent.status)).length
+  $: subagentSummary = subagentDelayed ? 'Status delayed' : subagentFeed?.active_count ? subagentFeed.active_count+' active'+(subagentFailures ? ' · '+subagentFailures+' failed' : '') : subagentFailures ? subagentFailures+' failed' : subagentPaused ? subagentPaused+' paused' : subagentItems.length ? (subagentFinished===subagentItems.length ? subagentFinished+' finished' : 'Recent activity') : subagentFeed?.available ? 'None running' : 'Not available'
+  const agentStates={queued:'Queued',pending:'Queued',running:'Running',completed:'Completed',failed:'Failed',paused:'Paused',stopped:'Stopped',cancelled:'Cancelled',rejected:'Rejected',partial:'Partial',unknown:'Unknown'}
+  const agentStateLabel = state => agentStates[state] || 'Unknown'
   let focusedPrompt = '', answerText = '', answerChoice = null, questionElement
   let queueEdit = null, queueEditor, queueOpen = false, queueAcknowledgements = {}
   $: followups = snap?.queued_followups || []
@@ -220,6 +230,19 @@
     if(!queueEdit)return
     chat.setDraft(s.draft ? s.draft+'\n\n'+queueEdit.text : queueEdit.text);queueEdit=null;tick().then(()=>inputEl?.focus())
   }
+  function openSubagents(){
+    subagentsTrigger=subagentsButton || document.activeElement;subagentsOpen=true;settingsOpen=false;commandsOpen=false;paletteHidden=true;actionsOpen=false
+    tick().then(()=>subagentsElement?.querySelector('button')?.focus())
+  }
+  function closeSubagents(){subagentsOpen=false;tick().then(()=>subagentsTrigger?.focus())}
+  function subagentsKeydown(event){
+    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeSubagents();return}
+    if(event.key!=='Tab')return
+    const targets=Array.from(subagentsElement?.querySelectorAll('button,summary,[tabindex="0"]') || []).filter(el=>!el.disabled)
+    const first=targets[0],last=targets.at(-1)
+    if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}
+    else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}
+  }
   function openSettings(){settingsTrigger=document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>settingsElement?.querySelector('input,select,button')?.focus())}
   function closeSettings(){settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
   function settingsKeydown(event){
@@ -371,6 +394,12 @@
       class="shrink-0 px-3.5 min-h-[36px] text-[13px] rounded-full border border-white/10 text-gray-300 hover:bg-white/[0.05] active:bg-white/10"
     >Terminal</button>
   </header>
+
+  {#if subagentFeed}
+    <button bind:this={subagentsButton} type="button" aria-label="Subagents" aria-expanded={subagentsOpen} aria-haspopup="dialog" class="shrink-0 w-full min-h-[44px] flex items-center justify-between gap-3 px-4 py-2 border-b border-white/10 text-[13px] text-left hover:bg-white/[0.03]" on:click={openSubagents}>
+      <span class="flex items-center gap-2 min-w-0"><span aria-hidden="true" class={'w-1.5 h-1.5 rounded-full shrink-0 '+(subagentDelayed || subagentFailures ? 'bg-amber-400' : subagentFeed.active_count ? 'bg-emerald-400' : 'bg-gray-500')}></span><span>Subagents</span></span><span class="text-gray-400 text-right">{subagentSummary} <span aria-hidden="true">›</span></span>
+    </button>
+  {/if}
 
   {#if snap?.read_only}<div class="shrink-0 px-4 py-2 text-[13px] text-gray-400 border-b border-white/10" role="status">Agent conversation · Read only. Use Terminal or the agent controls to send messages.</div>{/if}
 
@@ -672,6 +701,36 @@
     </div>
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
   </form>
+  {#if subagentsOpen}
+    <div bind:this={subagentsElement} on:keydown={subagentsKeydown} tabindex="-1" class="absolute inset-0 z-50 bg-[#0a0e1a] flex flex-col min-h-0" role="dialog" aria-modal="true" aria-label="Subagent activity">
+      <header class="shrink-0 px-4 py-3 border-b border-white/10 flex items-center justify-between gap-3"><div><h2 class="text-[18px] font-medium">Subagents</h2><p class="text-[13px] text-gray-400">{subagentSummary}{snap?.state==='idle' && subagentFeed?.active_count ? ' · Parent is idle' : ''}</p></div><button type="button" class="min-w-[44px] min-h-[44px] rounded-lg" aria-label="Close subagent activity" on:click={closeSubagents}>×</button></header>
+      <div class="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+        {#if subagentDelayed}<p role="status" class="text-[13px] text-amber-200">Subagent status is delayed. Showing last known activity.</p>{/if}
+        {#if subagentFeed?.error}<p role="status" class="text-[13px] text-gray-400 break-words">{subagentFeed.error}</p>{/if}
+        {#if !subagentItems.length}<p class="text-[15px] text-gray-400 py-6">{subagentFeed?.available ? 'No subagent activity yet in this conversation.' : 'Subagent status is not available for this connection.'}</p>{/if}
+        {#each subagentItems as agent (agent.id)}
+          <article aria-label={'Subagent '+agent.agent} class="rounded-2xl border border-white/10 bg-white/[0.025] px-4 py-3 space-y-2">
+            <div class="flex items-start justify-between gap-3"><h3 class="font-medium text-[16px] break-words min-w-0">{agent.agent}</h3><span class={'shrink-0 text-[12px] px-2 py-1 rounded-full border '+(['failed','rejected'].includes(agent.status) ? 'text-red-200 border-red-400/20' : ['paused','partial','unknown'].includes(agent.status) ? 'text-amber-200 border-amber-400/20' : agent.status==='running' ? 'text-emerald-200 border-emerald-400/20' : 'text-gray-400 border-white/10')}>{agentStateLabel(agent.status)}</span></div>
+            {#if agent.task}<p class="text-[14px] leading-relaxed text-gray-300 whitespace-pre-wrap break-words line-clamp-2">{agent.task}</p>{/if}
+            {#if agent.activity==='needs_attention'}<p class="text-[13px] text-amber-200">Needs attention</p>{/if}
+            {#if agent.current_tool}<p class="text-[13px] text-gray-400 break-words">Using {agent.current_tool}</p>{/if}
+            {#if agent.progress}<p class="text-[13px] text-gray-300 whitespace-pre-wrap break-words">{agent.progress}</p>{/if}
+            <details class="text-[13px]"><summary aria-label={'Details for '+agent.agent} class="min-h-[44px] flex items-center cursor-pointer text-gray-400">Details <span aria-hidden="true" class="ml-2">▾</span></summary><div class="pb-2 space-y-2">
+              {#if agent.task}<div><span class="text-gray-500">Task</span><p class="whitespace-pre-wrap break-words text-gray-300">{agent.task}</p></div>{/if}
+              {#if agent.summary}<div><span class="text-gray-500">Summary</span><p class="whitespace-pre-wrap break-words text-gray-300">{agent.summary}</p></div>{/if}
+              {#if agent.model}<p class="text-gray-400 break-words">Model · {agent.model}</p>{/if}
+              {#if formatMessageTime(agent.started_at)}<p class="text-gray-500">Started <time datetime={agent.started_at} title={formatMessageTime(agent.started_at).title}>{formatMessageTime(agent.started_at).label}</time></p>{/if}
+              {#if formatMessageTime(agent.updated_at)}<p class="text-gray-500">Last activity <time datetime={agent.updated_at} title={formatMessageTime(agent.updated_at).title}>{formatMessageTime(agent.updated_at).label}</time></p>{/if}
+              {#if !agent.task && !agent.summary && !agent.model}<p class="text-gray-500">No additional details reported.</p>{/if}
+            </div></details>
+          </article>
+        {/each}
+        {#if subagentFeed?.omitted}<p class="text-[13px] text-gray-400">{subagentFeed.omitted} more items are not shown. Open Terminal for the full activity view.</p>{/if}
+        <p class="text-[12px] text-gray-500">Status and details only. Use Terminal for the subagent controls.</p>
+      </div>
+      <footer class="shrink-0 p-3 border-t border-white/10"><button type="button" class="min-h-[44px] px-4 rounded-lg border border-white/15 text-[14px]" on:click={()=>{closeSubagents();onTerminal?.()}}>Open Terminal</button></footer>
+    </div>
+  {/if}
   {#if settingsOpen}<div bind:this={settingsElement} on:keydown={settingsKeydown} tabindex="-1" class="absolute inset-0 z-50 bg-[#0a0e1a] p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Session settings"><div class="max-w-lg mx-auto space-y-4"><div class="flex items-center justify-between"><h2 class="text-[18px] font-medium">Session settings</h2><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close session settings" on:click={closeSettings}>×</button></div>{#if s.catalogLoading}<p>Loading available controls…</p>{/if}{#if s.catalogError}<p role="alert" class="text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] underline" on:click={()=>chat.loadCatalog()}>Try again</button>{/if}{#if flags.models}<label class="block text-[14px] space-y-2">Find a model<input aria-label="Find a model" bind:value={modelQuery} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]" /></label><label class="block text-[14px] space-y-2">Model<select aria-label="Model" bind:value={chosenModel} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]">{#each visibleModels as model (model.provider+'/'+model.id)}<option value={model.provider+'/'+model.id}>{model.name || model.id} · {model.provider}</option>{/each}</select></label>{/if}{#if flags.thinking && s.catalog?.thinking_levels?.length}<label class="block text-[14px] space-y-2">Thinking<select aria-label="Thinking level" bind:value={chosenThinking} class="block w-full min-w-0 min-h-[44px] rounded-lg px-3 bg-[#141b2b] text-[16px]">{#each s.catalog.thinking_levels as level}<option value={level}>{level}</option>{/each}</select></label>{/if}{#if s.controlPending}<p role="status" class="text-[14px] text-gray-400">Applying settings… This request will not be repeated automatically.</p>{/if}{#if s.error}<p role="alert" class="text-[14px] text-amber-200">{s.error}</p>{/if}<p class="text-[13px] text-gray-400">Changes apply to this conversation while Pi is idle.</p><button type="button" class="min-h-[44px] px-5 rounded-xl bg-gray-100 text-gray-900 disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog} on:click={applySettings}>Apply settings</button></div></div>{/if}
 </section>
 
