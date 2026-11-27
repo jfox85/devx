@@ -379,6 +379,8 @@
   }
 
   export function focusTerminalSurface() {
+    // Session-switch retries must not steal focus from Chat or terminal dialogs.
+    if (document.activeElement?.closest?.('[role="dialog"]')) return
     if (chatActive) { document.querySelector('[aria-label="Message Pi"]')?.focus(); return }
     focusTerminalSoon()
   }

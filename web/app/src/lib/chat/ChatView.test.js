@@ -394,3 +394,14 @@ describe('sent image previews',()=>{
   const m=await ready(req=>json(req.path.endsWith('/image') ? {error:'Not available'} : {...BINDING,models:[],commands:[]},req.path.endsWith('/image')?404:200));expect(byLabel(m.target,'Retry attached image 1')).toBeTruthy();expect(m.target.textContent).toContain('Image unavailable');m.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities:{image_previews:true},messages:[{...message,text:''}]}));await flush();expect(byLabel(m.target,'Copy message')).toBeNull()
  })
 })
+
+describe('subagent notice cards',()=>{
+ const raw='Subagent needs attention: worker\nRun: 9ce95429-d020-4a8e-a74f-d64886f8dc6b step 1\nSignal: worker has had tool bash open for 240s\nRecovery: inspect the command before deciding whether to interrupt.\nStatus: subagent({ action: "status" })'
+ const notice={kind:'attention',agent:'worker',signal:'tool_open_threshold',reason:'Long-running tool',current_tool:'bash',tool_duration_ms:240000,turns:80,tokens:133846,tool_count:93}
+ it('shows a concise read-only card and keeps full diagnostics collapsed',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,messages:[{id:'notice',role:'assistant',text:raw,subagent_notice:notice}],subagents:{available:true,state:'live',active_count:1,items:[]}}));await flush();const card=byLabel(m.target,'Subagent notice');expect(card).toBeTruthy();expect(card.textContent).toContain('bash had been running for 4m.');expect(card.textContent).toContain('133.8k tokens');expect(card.querySelector('details').open).toBe(false);expect(card.querySelector('pre').textContent).toBe(raw);byLabel(m.target,'View subagents').click();await flush();expect(byLabel(m.target,'Subagent activity')).toBeTruthy();expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
+ })
+ it('does not reinterpret ordinary assistant text that quotes a control notice',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,messages:[{id:'quoted',role:'assistant',text:raw}]}));await flush();expect(byLabel(m.target,'Subagent notice')).toBeNull();expect(byLabel(m.target,'Pi response').textContent).toContain('Subagent needs attention')
+ })
+})

@@ -570,3 +570,23 @@ test('preview ordinal limits and live source replacement cannot authorize remove
  image.data=Buffer.concat([Buffer.from(previewPng.data,'base64'),Buffer.from([0])]).toString('base64');f.chat.event('message_end',{message:{role:'user',content:[image]}},f.ctx);assert.ok(f.chat.historyGeneration>generation);assert.throws(()=>f.chat.image(query),/changed/i);
  query=imageQuery(f,live.id);f.chat.event('message_end',{message:{role:'user',content:'image removed'}},f.ctx);assert.throws(()=>f.chat.image(query),/changed/i);assert.throws(()=>f.chat.image(imageQuery(f,live.id)),/unavailable/i);assert.equal(f.chat.snapshot().messages.at(-1).images,undefined);
 });
+const noticeEvent={type:'needs_attention',to:'needs_attention',ts:1700000000000,agent:'reviewer',reason:'tool_open_threshold',runId:'private-run-id',message:'Please inspect the current tool',currentTool:'bash',currentToolDurationMs:240000,elapsedMs:600000,turns:80,tokens:133800,toolCount:93,currentPath:'/PRIVATE/path',childIntercomTarget:'PRIVATE-command',workflowKey:'review'};
+test('exact custom control notices project safe historical and live cards while retaining raw text',t=>{
+ const f=fixture(t),raw='Subagent needs attention\nrunId: private-run-id\nTool open: bash 4m\nCommands: do not execute';
+ f.setEntries([{type:'custom_message',id:'notice',display:true,customType:'subagent_control_notice',content:raw,details:{event:noticeEvent,childIntercomTarget:'PRIVATE command'}}]);f.chat.event('session_tree',{},f.ctx);
+ const message=f.chat.snapshot().messages[0];assert.equal(message.text,raw);assert.equal(message.subagent_notice.kind,'attention');assert.equal(message.subagent_notice.reason,'Long-running tool');assert.equal(message.subagent_notice.tool_duration_ms,240000);assert.equal(message.subagent_notice.tokens,133800);assert.equal(message.subagent_notice.current_tool,'bash');assert.ok(!JSON.stringify(message.subagent_notice).includes('PRIVATE'));assert.ok(!JSON.stringify(message.subagent_notice).includes('private-run-id'));
+ f.chat.event('message_start',{message:{role:'custom',customType:'subagent_control_notice',content:raw,details:{event:{...noticeEvent,type:'active_long_running',reason:'active_long_running'}}}},f.ctx);assert.equal(f.chat.snapshot().messages.at(-1).subagent_notice.kind,'activity');
+});
+test('user quotes, assistant prose, hidden messages and unknown custom notices are never typed controls',t=>{
+ const f=fixture(t);for(const message of [{role:'user',customType:'subagent_control_notice',details:{event:noticeEvent},content:'quoted notice'},{role:'assistant',customType:'subagent_control_notice',details:{event:noticeEvent},content:'assistant quote'},{role:'custom',customType:'unknown_notice',details:{event:noticeEvent},content:'unknown'},{role:'custom',customType:'subagent_control_notice',details:{event:{...noticeEvent,type:'future_type'}},content:'future'}])assert.equal(f.chat.message(message,'id').subagent_notice,undefined);
+ assert.equal(f.chat.message({role:'custom',display:false,customType:'subagent_control_notice',details:{event:noticeEvent},content:'hidden'},'id'),null);
+});
+test('typed control notice metadata is bounded and ignores malformed metrics and tool paths',t=>{
+ const f=fixture(t),event={...noticeEvent,agent:'🤖'.repeat(200),currentTool:'/private/command',turns:-1,tokens:Infinity,toolCount:1.5,currentToolDurationMs:NaN,elapsedMs:0,workflowKey:'../../private'};
+ const projected=f.chat.message({role:'custom',customType:'subagent_control_notice',content:'raw',details:{event}},'id').subagent_notice;assert.ok(Buffer.byteLength(projected.agent)<=128);assert.ok(!projected.agent.includes('\uFFFD'));for(const key of ['current_tool','turns','tokens','tool_count','tool_duration_ms','step'])assert.equal(projected[key],undefined);assert.equal(projected.elapsed_ms,0);
+});
+test('notice summaries are bounded plain text and live replacements clear obsolete typed cards',t=>{
+ const f=fixture(t),message={role:'custom',customType:'subagent_control_notice',content:'original raw',details:{event:{...noticeEvent,message:'\u001b[31m'+ '🤖'.repeat(500)+'\u0000'}}};const notice=f.chat.message(message,'n').subagent_notice;assert.ok(Buffer.byteLength(notice.summary)<=512);assert.ok(!notice.summary.includes('\uFFFD'));assert.ok(!notice.summary.includes('\u001b'));assert.ok(!notice.summary.includes('\u0000'));
+ f.chat.event('message_start',{message},f.ctx);assert.ok(f.chat.snapshot().messages.at(-1).subagent_notice);
+ f.chat.event('message_end',{message:{role:'custom',customType:'future_notice',content:'plain replacement',details:{event:noticeEvent}}},f.ctx);const final=f.chat.snapshot().messages.at(-1);assert.equal(final.text,'plain replacement');assert.equal(final.subagent_notice,undefined);
+});

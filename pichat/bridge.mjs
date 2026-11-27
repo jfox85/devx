@@ -114,6 +114,26 @@ function previewRaster(part) {
 }
 function previewFailure(status,message){return Object.assign(new Error(message),{status});}
 
+function noticeString(value,limit) {
+  if(typeof value!=='string')return;
+  const text=value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'').trim();
+  return text?(boundedText(text,limit)??text):undefined;
+}
+function projectSubagentNotice(message) {
+  if(message.role!=='custom'||message.display===false||message.customType!=='subagent_control_notice')return;
+  const event=message.details?.event;
+  if(!event||!['needs_attention','active_long_running'].includes(event.type))return;
+  const agent=noticeString(event.agent,128);if(!agent)return;
+  const reasons={tool_open_threshold:'Long-running tool',tool_failures:'Tool failure notice',supervisor_request:'Supervisor input requested',idle:'No recent activity',time_threshold:'Elapsed time notice',turn_threshold:'Turn count notice',token_threshold:'Token usage notice',active_long_running:'Still working'};
+  const signal=typeof event.reason==='string'&&Object.hasOwn(reasons,event.reason)?event.reason:event.type;
+  const notice={kind:event.type==='needs_attention'?'attention':'activity',agent,reason:reasons[signal]??(event.type==='needs_attention'?'Subagent needs attention':'Still working'),signal};
+  const summary=noticeString(event.message,512);if(summary)notice.summary=summary;
+  if(typeof event.currentTool==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(event.currentTool))notice.current_tool=event.currentTool;
+  if(typeof event.workflowKey==='string'&&/^[A-Za-z0-9_.:-]{1,64}$/.test(event.workflowKey))notice.step=event.workflowKey;
+  for(const [field,key]of [['tool_duration_ms','currentToolDurationMs'],['elapsed_ms','elapsedMs'],['turns','turns'],['tokens','tokens'],['tool_count','toolCount']])if(Number.isSafeInteger(event[key])&&event[key]>=0)notice[field]=event[key];
+  return notice;
+}
+
 export class ChatSession {
   constructor(pi, ctx, { instance, receiptPath, supportedThinkingLevels, agentVersion, readOnly=false, managedState=null, queueOwner='local' }) {
     this.origin=new AsyncLocalStorage();this.supportedThinkingLevels=supportedThinkingLevels;
@@ -189,7 +209,7 @@ export class ChatSession {
     this.history = this.ctx.sessionManager.getBranch().flatMap(entry => {
       const timestamp=timestampOf(undefined,entry.timestamp);
       if (entry.type === 'message') return [this.message(entry.message, entry.id, entry.timestamp)];
-      if (entry.type === 'custom_message' && entry.display) return [this.message({role:'custom',content:entry.content},entry.id,entry.timestamp)];
+      if (entry.type === 'custom_message' && entry.display) return [this.message({role:'custom',content:entry.content,customType:entry.customType,details:entry.details,display:entry.display},entry.id,entry.timestamp)];
       if (entry.type === 'compaction' || entry.type === 'branch_summary') return [{id:entry.id,role:'assistant',...(timestamp ? {timestamp} : {}),text:`[${entry.type === 'compaction' ? 'Context compacted' : 'Branch summary'}]\n${entry.summary ?? ''}`}];
       return [];
     }).filter(Boolean);
@@ -198,7 +218,7 @@ export class ChatSession {
   }
   message(m, id, entryTimestamp) {
     if (!m || !['user','assistant','toolResult','custom'].includes(m.role) || (m.role==='custom' && m.display===false)) return null;
-    const tool=m.role==='toolResult';
+    const tool=m.role==='toolResult',subagentNotice=projectSubagentNotice(m);
     const timestamp=timestampOf(m.timestamp,entryTimestamp);
     let text=textOf(m.content) || (m.errorMessage ? m.errorMessage : '');
     const images=[],sources=new Map();
@@ -208,7 +228,7 @@ export class ChatSession {
     }
     if(m.role==='user'&&id){const previous=this.imageSources.get(id)??this.imagePriorSources?.get(id);if(previous&&(previous.size!==sources.size||[...previous].some(([index,image])=>image.data!==sources.get(index)?.data||image.mimeType!==sources.get(index)?.mimeType)))this.historyGeneration++;if(sources.size)this.imageSources.set(id,sources);else this.imageSources.delete(id);}
 
-    return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(images.length?{images}:{}),...(timestamp ? {timestamp} : {}),...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
+    return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(subagentNotice?{subagent_notice:subagentNotice}:{}),...(images.length?{images}:{}),...(timestamp ? {timestamp} : {}),...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
   }
   image(query) {
     this.snapshot();
@@ -314,7 +334,7 @@ export class ChatSession {
     if(name==='message_update'||name==='message_end') {
       const m=this.message(e.message,'');
       const target=[...this.live].reverse().find(x=>x.role===m?.role && (m?.role!=='tool'||x.id===m.id));
-      if(m&&target){const updated=this.message(e.message,target.id);if(!updated.images)delete target.images;Object.assign(target,updated,{id:target.id,...(target.timestamp ? {timestamp:target.timestamp} : {}),streaming:name==='message_update'});}
+      if(m&&target){const updated=this.message(e.message,target.id);if(!updated.images)delete target.images;if(!updated.subagent_notice)delete target.subagent_notice;Object.assign(target,updated,{id:target.id,...(target.timestamp ? {timestamp:target.timestamp} : {}),streaming:name==='message_update'});}
     }
     if(name.startsWith('tool_execution_')) {
       this.activity='working';

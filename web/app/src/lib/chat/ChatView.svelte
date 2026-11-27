@@ -13,6 +13,7 @@
   import { providerLogo } from './providerLogos.js'
   import { modelDisplayName } from './modelDisplayName.js'
   import { imageKey } from './chatImages.js'
+  import { noticeSummary, noticeMetrics } from './subagentNotices.js'
 
   export let sessionName
   export let windowIndex
@@ -277,8 +278,8 @@
     if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}
     else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
   }
-  function openSubagents(){
-    subagentsTrigger=subagentsButton || document.activeElement;subagentsOpen=true;settingsOpen=false;commandsOpen=false;paletteHidden=true;actionsOpen=false
+  function openSubagents(trigger=subagentsButton || document.activeElement){
+    subagentsTrigger=trigger;subagentsOpen=true;settingsOpen=false;commandsOpen=false;paletteHidden=true;actionsOpen=false
     tick().then(()=>subagentsElement?.querySelector('button')?.focus())
   }
   function closeSubagents(){subagentsOpen=false;tick().then(()=>subagentsTrigger?.focus())}
@@ -446,7 +447,7 @@
   </header>
 
   {#if subagentFeed}
-    <button bind:this={subagentsButton} type="button" aria-label="Subagents" aria-expanded={subagentsOpen} aria-haspopup="dialog" class="shrink-0 w-full min-h-[44px] flex items-center justify-between gap-3 px-4 py-2 border-b border-white/10 text-[13px] text-left hover:bg-white/[0.03]" on:click={openSubagents}>
+    <button bind:this={subagentsButton} type="button" aria-label="Subagents" aria-expanded={subagentsOpen} aria-haspopup="dialog" class="shrink-0 w-full min-h-[44px] flex items-center justify-between gap-3 px-4 py-2 border-b border-white/10 text-[13px] text-left hover:bg-white/[0.03]" on:click={event=>openSubagents(event.currentTarget)}>
       <span class="flex items-center gap-2 min-w-0"><span aria-hidden="true" class={'w-1.5 h-1.5 rounded-full shrink-0 '+(subagentDelayed || subagentFailures ? 'bg-amber-400' : subagentFeed.active_count ? 'bg-emerald-400' : 'bg-gray-500')}></span><span>Subagents</span></span><span class="text-gray-400 text-right">{subagentSummary} <span aria-hidden="true">›</span></span>
     </button>
   {/if}
@@ -566,6 +567,23 @@
                 {#if item.message.text}<div class="whitespace-pre-wrap" data-message-text>{item.message.text}</div>{/if}
               </div>
               {@render messageFooter(item.message, item.id, true)}
+            </article>
+          {:else if item.message.subagent_notice && ['attention','activity'].includes(item.message.subagent_notice.kind)}
+            {@const notice=item.message.subagent_notice}
+            {@const metrics=noticeMetrics(notice)}
+            <article aria-label="Subagent notice" data-message-id={item.message.id} tabindex="-1" class="min-w-0 max-w-full">
+              <div class={'rounded-2xl border px-4 pt-3 pb-1 space-y-2 '+(notice.kind==='attention'?'border-amber-400/20 bg-amber-400/[0.035]':'border-white/10 bg-white/[0.025]')}>
+                <p class="text-[11px] text-gray-400">Subagent notice</p>
+                <div class="flex items-start justify-between gap-3"><h3 class="min-w-0 text-[16px] leading-6 font-medium text-gray-100 break-words">{notice.agent}</h3><span class={'shrink-0 rounded-full px-2 py-1 text-[11px] '+(notice.kind==='attention'?'bg-amber-400/10 text-amber-200':'bg-white/5 text-gray-300')}><span class="sr-only">Status when reported: </span>{notice.kind==='attention'?'Needs attention':'Still working'}</span></div>
+                <p class="text-[14px] leading-relaxed text-gray-300 whitespace-pre-wrap break-words">{noticeSummary(notice)}</p>
+                {#if notice.signal==='tool_open_threshold'}<p class="text-[12px] text-gray-400">Long-running tools may be intentional.</p>{/if}
+                {#if metrics.length}<p class="flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-gray-400">{#each metrics as metric}<span>{metric}</span>{/each}</p>{/if}
+                <div class="relative">
+                  <details class="min-w-0"><summary aria-label="Subagent notice details" class="min-h-[44px] w-fit max-w-[50%] flex items-center gap-2 cursor-pointer text-[13px] text-gray-400">Details <span aria-hidden="true">▾</span></summary><pre class="max-w-full min-w-0 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-black/15 p-3 mb-3 text-[12px] leading-relaxed text-gray-400" data-message-text>{item.message.text}</pre></details>
+                  {#if subagentFeed}<button type="button" aria-label="View subagents" class="absolute top-0 right-0 min-h-[44px] px-2 rounded-lg text-[13px] text-gray-300 hover:bg-white/5" on:click={event=>openSubagents(event.currentTarget)}>View subagents <span aria-hidden="true">›</span></button>{/if}
+                </div>
+              </div>
+              {@render messageFooter(item.message,item.id,false)}
             </article>
           {:else if item.message.text}
             <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="Pi response" data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>

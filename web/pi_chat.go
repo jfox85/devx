@@ -53,15 +53,16 @@ type piChatBinding struct {
 	WindowID  string `json:"window_id"`
 }
 type piChatMessage struct {
-	Images    []piChatMessageImage `json:"images,omitempty"`
-	ID        string               `json:"id"`
-	Role      string               `json:"role"`
-	Text      string               `json:"text"`
-	Name      string               `json:"name,omitempty"`
-	Error     bool                 `json:"error,omitempty"`
-	Streaming bool                 `json:"streaming,omitempty"`
-	Timestamp string               `json:"timestamp,omitempty"`
-	Truncated bool                 `json:"truncated,omitempty"`
+	SubagentNotice *piChatSubagentNotice `json:"subagent_notice,omitempty"`
+	Images         []piChatMessageImage  `json:"images,omitempty"`
+	ID             string                `json:"id"`
+	Role           string                `json:"role"`
+	Text           string                `json:"text"`
+	Name           string                `json:"name,omitempty"`
+	Error          bool                  `json:"error,omitempty"`
+	Streaming      bool                  `json:"streaming,omitempty"`
+	Timestamp      string                `json:"timestamp,omitempty"`
+	Truncated      bool                  `json:"truncated,omitempty"`
 }
 type piChatWaiting struct {
 	ID          string   `json:"id,omitempty"`

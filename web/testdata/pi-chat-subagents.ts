@@ -9,6 +9,7 @@ export default async function(pi:any){
  const controlPath=process.env.DEVX_PI_SUBAGENTS_CONTROL;
  if(!modulePath||!controlPath)throw new Error('Subagent fixture requires private control and installed RPC module');
  const {registerSubagentRpcBridge}=await import(pathToFileURL(modulePath).href);
+ const {handleSubagentControlNotice}=await import(new URL('./control-notices.js',pathToFileURL(modulePath)).href);
  let context:any=null,originalSession:string|undefined,control:any={};
  try{originalSession=JSON.parse(readFileSync(controlPath+'.owner.json','utf8')).session}catch{}
  const state:any={baseCwd:process.cwd(),currentSessionId:null,statusProjectionSessionId:null,asyncJobs:new Map(),fleetJobs:new Map(),foregroundControls:new Map(),lastForegroundControlId:null,activeAsyncCapacity:{used:0,limit:8}};
@@ -46,6 +47,16 @@ export default async function(pi:any){
  const timer=setInterval(()=>{const previous=JSON.stringify(control);refresh();if(JSON.stringify(control)!==previous){pi.events.emit('subagent:jobs-changed',{sessionId:context?.sessionManager.getSessionId()});rpc.emitReady()}},100);timer.unref?.();
  pi.on('session_shutdown',()=>{clearInterval(timer);rpc.dispose()});
  try{readFileSync(tracePath)}catch{writeFileSync(tracePath,'',{mode:0o600})}
+ const controlEvent={type:'needs_attention',to:'needs_attention',ts:Date.now(),agent:'fixture-worker',index:0,runId:'7ad2868b-2356-4387-a537-b79c5a4f4271',message:'Bash command is still active in the isolated fixture',reason:'tool_open_threshold',currentTool:'bash',toolCallId:'fixture-bash-call',hasCommandController:true,currentToolDurationMs:240000,elapsedMs:300000,turns:4,tokens:1234,toolCount:7,workflowKey:'verify-fixture'};
+ const visibleControlNotices=new Set();
+ const fixtureProducer={sendMessage:(message:any)=>{writeFileSync(controlPath+'.notice.txt',String(message.content),{mode:0o600});return pi.sendMessage(message,{triggerTurn:false})}};
+ pi.registerCommand('e2e-control-notice',{description:'Emit a real package control notice without a model turn',handler:()=>{
+  handleSubagentControlNotice({pi:fixtureProducer,state,visibleControlNotices,details:{event:controlEvent,source:'async',childIntercomTarget:'fixture-control-target'}});
+ }});
+ pi.registerCommand('e2e-unknown-notice',{description:'Emit an unsupported notice type for plain-text fallback',handler:()=>{
+  const raw=readFileSync(controlPath+'.notice.txt','utf8');
+  pi.sendMessage({customType:'unrecognized_control_notice',content:raw,display:true,details:{event:controlEvent,source:'async',noticeText:raw}},{triggerTurn:false});
+ }});
  pi.registerTool({name:'subagent',label:'Fixture subagent',description:'Deterministic foreground child progress without launching a child provider.',parameters:Type.Object({task:Type.String()}),
   async execute(_id:string,params:any,signal:AbortSignal,onUpdate:any){
    const runId='foreground-fixture';let previous='';

@@ -224,3 +224,19 @@ Supported previews are PNG, JPEG, GIF and WebP up to 2 MiB each, from the first
 eight original image parts of a user message. Unsupported or oversized historical
 images retain the text fallback. Stable-loader Pi sessions receive this bridge
 update at a safe idle boundary; refresh DevX for the frontend.
+
+## Subagent attention notices
+
+Structured `subagent_control_notice` messages render as compact cards with the
+agent, reported status, concise signal and available turn/token/tool counts.
+Tool-duration summaries describe the activity at the time of the notice; elapsed
+time does not establish that an agent is stuck. Supervisor questions remain
+visible. **Details** preserves the original diagnostics and recovery guidance;
+Copy retains the full original text. **View subagents** opens the read-only
+activity panel without executing a command.
+
+Only the exact producer type and supported structured event metadata opt into
+this presentation. Ordinary assistant/user quotes, unknown custom types and
+unsupported events retain their existing text rendering. Cards also survive
+reload and earlier-history pagination; Terminal and the underlying Pi messages
+remain unchanged.

@@ -1,0 +1,96 @@
+// Real installed pi-subagents producer -> real Pi custom message -> Go -> browser.
+import { chromium,expect } from './app/node_modules/@playwright/test/index.mjs';
+import {readFileSync,writeFileSync,renameSync,mkdirSync,appendFileSync} from 'node:fs';
+import {join} from 'node:path';
+const [baseURL,outputDir]=process.argv.slice(2),fixture=process.env.DEVX_PI_CHAT_SUBAGENTS_TEST_ROOT;
+if(!fixture?.startsWith('/tmp/dxpc-e2e-'))throw new Error('Private notice fixture required');
+const controlPath=join(fixture,'subagents-control.json'),runId='7ad2868b-2356-4387-a537-b79c5a4f4271';
+mkdirSync(outputDir,{recursive:true});writeFileSync(join(outputDir,'progress.log'),'');
+const progress=text=>{console.log(text);appendFileSync(join(outputDir,'progress.log'),text+'\n')};
+const control={...JSON.parse(readFileSync(controlPath,'utf8')),mode:'live',jobs:[{id:runId,agent:'fixture-worker',status:'running',activity:'needs_attention',progress:'Read-only fixture activity'}]};
+writeFileSync(controlPath+'.next',JSON.stringify(control),{mode:0o600});renameSync(controlPath+'.next',controlPath);
+const browser=await chromium.launch();let page;
+try{
+ const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block',extraHTTPHeaders:{Authorization:'Bearer e2e-private-token'}});
+ await context.grantPermissions(['clipboard-read','clipboard-write']);
+ await context.addInitScript(()=>localStorage.setItem('devx_authed','1'));
+ page=await context.newPage();page.setDefaultTimeout(15000);
+ const posts=[],errors=[];page.on('pageerror',error=>errors.push(error.message));
+ page.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/api/pi-chat/commands'))posts.push(request.postDataJSON())});
+ const snapshot=async()=>{const response=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');expect(response.status()).toBe(200);return (await response.json()).snapshot};
+ const idle=()=>expect.poll(async()=> (await snapshot())?.state,{timeout:30000}).toBe('idle');
+ await page.goto(baseURL);await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
+ const composer=page.getByRole('combobox',{name:'Message Pi',exact:true});await expect(composer).toBeVisible();
+ await expect.poll(async()=> (await snapshot()).subagents?.state,{timeout:20000}).toBe('live');
+ const submit=async text=>{await composer.fill(text);await page.getByRole('button',{name:'Send',exact:true}).click()};
+ const before=await snapshot(),beforeIds=new Set(before.messages.map(message=>message.id));
+ await submit('/e2e-control-notice');
+ await expect.poll(async()=> (await snapshot()).messages.some(message=>message.subagent_notice?.agent==='fixture-worker')).toBe(true);
+ await idle();
+ const after=await snapshot(),notice=after.messages.find(message=>message.subagent_notice?.agent==='fixture-worker');
+ const raw=readFileSync(controlPath+'.notice.txt','utf8');
+ expect(notice.text).toBe(raw);expect(raw).toContain(runId);expect(raw).toContain('Recovery:');
+ expect(after.messages.filter(message=>!beforeIds.has(message.id))).toHaveLength(1);
+ expect(notice.subagent_notice).toMatchObject({kind:'attention',agent:'fixture-worker',signal:'tool_open_threshold',current_tool:'bash',tool_duration_ms:240000,turns:4,tokens:1234,tool_count:7});
+ const article=id=>page.locator('[data-message-id="'+id+'"]'),card=article(notice.id);
+ await card.scrollIntoViewIfNeeded();await expect(card).toHaveAttribute('aria-label','Subagent notice');
+ await expect(card.getByRole('heading',{name:'fixture-worker',exact:true})).toBeVisible();
+ const visible=await card.innerText();
+ expect(visible).toContain('Needs attention');expect(visible).toMatch(/bash[\s\S]*4m/i);
+ expect(visible).toMatch(/4 turns/);expect(visible).toMatch(/(?:1,?234|1\.2k) tokens/i);expect(visible).toMatch(/7 tool calls/);
+ for(const hidden of [runId,'Hint:','Recovery:','subagent({','command.cancel','stuck'])expect(visible).not.toContain(hidden);
+ expect(visible).toContain('Long-running tools may be intentional.');
+ await expect(card.getByRole('button',{name:/^(Cancel|Interrupt|Resume|Steer|Yield)$/i})).toHaveCount(0);
+ for(const width of [320,390,1280]){
+  await page.setViewportSize({width,height:844});await card.scrollIntoViewIfNeeded();expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+  await page.screenshot({path:join(outputDir,`notice-${width}.png`)});await card.screenshot({path:join(outputDir,`notice-closeup-${width}.png`)});
+ }
+ await page.setViewportSize({width:390,height:844});
+ await card.getByLabel('Subagent notice details',{exact:true}).click();
+ await expect(card.locator('pre')).toBeVisible();expect(await card.locator('pre').innerText()).toBe(raw);
+ await card.getByRole('button',{name:'Copy response',exact:true}).click();expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(raw);
+ await page.screenshot({path:join(outputDir,'notice-details-mobile.png')});
+ const postsBeforeView=posts.length,view=card.getByRole('button',{name:'View subagents',exact:true});
+ await view.click();const drawer=page.getByRole('dialog',{name:'Subagent activity',exact:true});await expect(drawer).toBeVisible();
+ await expect(drawer.getByRole('article',{name:'Subagent fixture-worker',exact:true})).toBeVisible();
+ const closeDrawer=page.getByRole('button',{name:'Close subagent activity',exact:true});await expect(closeDrawer).toBeFocused();
+ const drawerFocus=await page.evaluate(()=>{const label=()=>document.activeElement?.getAttribute('aria-label');const before=label();window.dispatchEvent(new Event('devx:focusTerminal'));return{before,after:label()}});
+ expect(drawerFocus).toEqual({before:'Close subagent activity',after:'Close subagent activity'});
+ expect(posts.length).toBe(postsBeforeView);
+ await page.getByRole('button',{name:'Close subagent activity',exact:true}).click();await expect(view).toBeFocused();
+ progress('NOTICES: real package notice renders concise status/metrics; raw instructions only in Details; exact clipboard; read-only drawer');
+ await page.reload();await page.getByRole('button',{name:/^Pi chat live e2e/}).click();await card.scrollIntoViewIfNeeded();
+ expect(await card.innerText()).not.toContain(runId);await expect(card.getByLabel('Subagent notice details',{exact:true})).toBeVisible();
+ // Unsupported custom types and actual user/assistant lookalikes stay ordinary text.
+ const beforeUnknown=await snapshot(),knownIds=new Set(beforeUnknown.messages.map(message=>message.id));
+ await submit('/e2e-unknown-notice');
+ await expect.poll(async()=> (await snapshot()).messages.filter(message=>!knownIds.has(message.id)).length).toBe(1);await idle();
+ const unknown=(await snapshot()).messages.find(message=>!knownIds.has(message.id));
+ expect(unknown.text).toBe(raw);expect(unknown.subagent_notice).toBeUndefined();
+ await article(unknown.id).scrollIntoViewIfNeeded();expect(await article(unknown.id).innerText()).toContain(runId);
+ await expect(article(unknown.id).getByRole('button',{name:'View subagents',exact:true})).toHaveCount(0);
+ const quoted='Quoted notice example only:\n\n'+raw;
+ await submit(quoted);
+ await expect.poll(async()=>{const messages=(await snapshot()).messages;return messages.some(message=>message.role==='user'&&message.text===quoted)&&messages.some(message=>message.role==='assistant'&&message.text.startsWith('ECHO: Quoted notice example only:')&&!message.streaming)},{timeout:30000}).toBe(true);
+ await idle();
+ const quotedSnapshot=await snapshot(),userQuote=quotedSnapshot.messages.find(message=>message.role==='user'&&message.text===quoted),assistantQuote=quotedSnapshot.messages.find(message=>message.role==='assistant'&&message.text.startsWith('ECHO: Quoted notice example only:'));
+ expect(userQuote).toBeTruthy();expect(assistantQuote).toBeTruthy();expect(userQuote.subagent_notice).toBeUndefined();expect(assistantQuote.subagent_notice).toBeUndefined();
+ await expect(page.getByRole('article',{name:'Subagent notice',exact:true})).toHaveCount(1);
+ for(const plain of [userQuote,assistantQuote]){await article(plain.id).scrollIntoViewIfNeeded();expect(await article(plain.id).innerText()).toContain(runId);await expect(article(plain.id).getByRole('button',{name:'View subagents',exact:true})).toHaveCount(0)}
+ progress('NOTICES: unknown custom type plus actual user/assistant quoted lookalikes remain plain and inert');
+ await submit('/e2e-seed-history');
+ await expect.poll(async()=> (await snapshot()).history_has_more).toBe(true);
+ await expect.poll(async()=> (await snapshot()).messages.some(message=>message.role==='assistant'&&message.text.startsWith('ECHO: seeded history ready')&&!message.streaming),{timeout:20000}).toBe(true);await idle();
+ expect((await snapshot()).messages.some(message=>message.id===notice.id)).toBe(false);
+ await page.getByRole('button',{name:'Load earlier messages',exact:true}).click();await card.scrollIntoViewIfNeeded();
+ await expect(card).toHaveAttribute('aria-label','Subagent notice');expect(await card.innerText()).not.toContain(runId);
+ await card.getByRole('button',{name:'Copy response',exact:true}).click();expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(raw);
+ await card.screenshot({path:join(outputDir,'older-notice-closeup.png')});
+ const rpc=readFileSync(controlPath+'.rpc.jsonl','utf8').trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
+ expect(rpc.every(row=>['ping','status'].includes(row.method))).toBe(true);expect(rpc.some(row=>row.execute)).toBe(false);
+ expect(errors).toEqual([]);
+ writeFileSync(join(outputDir,'producer-proof.json'),JSON.stringify({producer:'pi-subagents/src/extension/control-notices.js',source:'async',triggerTurn:false,raw_characters:raw.length,read_only_rpc_methods:[...new Set(rpc.map(row=>row.method))],messages_added_by_notice:1},null,2));
+ progress('NOTICES: reload and older-history card/copy preserved; only read-only public RPC, no automatic interruption or child/model control');
+ await context.close();
+}catch(error){if(page){await page.screenshot({path:join(outputDir,'failure.png')}).catch(()=>{});console.error((await page.locator('body').innerText()).slice(-7000))}throw error}
+finally{await browser.close()}

@@ -462,6 +462,14 @@ test('model radio list supports keyboard selection and modal focus without sendi
   const apply=dialog.getByRole('button',{name:'Apply settings',exact:true})
   await apply.focus();await apply.press('Tab')
   await expect(dialog.getByRole('button',{name:'Provider Anthropic',exact:true})).toBeFocused()
+  const workspaceFocus=await page.evaluate(()=>{
+    const label=()=>document.activeElement?.getAttribute('aria-label')
+    const before=label()
+    window.dispatchEvent(new Event('devx:focusTerminal'))
+    return {before,after:label()}
+  })
+  expect(workspaceFocus).toEqual({before:'Provider Anthropic',after:'Provider Anthropic'})
+  await expect(dialog.getByRole('button',{name:'Provider Anthropic',exact:true})).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(page.getByRole('button',{name:'Session settings',exact:true})).toBeFocused()
