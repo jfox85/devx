@@ -91,13 +91,26 @@ function sendContent(c,model) {
 export class ChatSession {
   constructor(pi, ctx, { instance, receiptPath, supportedThinkingLevels, readOnly=false, managedState=null, queueOwner='local' }) {
     this.origin=new AsyncLocalStorage();this.supportedThinkingLevels=supportedThinkingLevels;
-    this.readOnly=readOnly;this.managedState=managedState;
+    this.readOnly=readOnly;this.managedState=managedState;this.runtimeVersion=pi.__devxRuntimeVersion;this.runtimeUpdate=this.runtimeVersion?{state:'current',current_version:this.runtimeVersion}:null;
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
     this.receiptPath=receiptPath;this.queueOwner=queueOwner;this.queuePath=join(dirname(receiptPath),'owned-'+createHash('sha256').update(queueOwner+'\0'+this.sessionId).digest('hex').slice(0,32)+'.queue.json');this.settledReady=ctx.isIdle();this.followups=[];this.queuePaused=false;this.disposed=false;this.queueTimer=null; this.receipts={}; this.revision=1; this.live=[];
     this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];
     this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
     this.syncHistory();if(!this.readOnly){this.restoreQueue();this.installQuestions(ctx);}
   }
+  updateState() {
+    if(this.readOnly||process.env.DEVX_PI_AGENT_ID||process.env.DEVX_PI_CHAT_CONTAINER_ID)return {ready:false,reason:'Managed and container sessions require a manual bridge restart'};
+    if(this.disposed||this.ctx.mode!=='tui'||this.ctx.sessionManager.getSessionId()!==this.sessionId)return {ready:false,reason:'Waiting for the current interactive Pi session'};
+    if(!this.settledReady||this.queueAdmission||this.inputAdmissionPending)return {ready:false,reason:'Waiting for Pi to settle after input; finish a turn or reconnect the bridge if the input was handled without a turn'};
+    if(!this.ctx.isIdle()||this.runId)return {ready:false,reason:'Waiting for Pi to finish its turn'};
+    if(this.pending||this.controlPending||this.jobs.size)return {ready:false,reason:'Waiting for the current Chat request'};
+    if(this.waiting||this.question)return {ready:false,reason:'Waiting for the current dialog'};
+    if(this.queueStorageBlocked||this.followups.length||this.queue.length||this.ctx.hasPendingMessages())return {ready:false,reason:'Waiting for queued messages to be resolved'};
+    if(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim())return {ready:false,reason:'Waiting for the Terminal draft to be sent or cleared'};
+    if(Object.values(this.receipts).some(entry=>entry.receipt.state==='unknown'))return {ready:false,reason:'A Chat request has an uncertain outcome; check Terminal before restarting the bridge'};
+    return {ready:true};
+  }
+  setUpdateStatus(status) {if(JSON.stringify(this.runtimeUpdate)!==JSON.stringify(status)){this.runtimeUpdate={...status};this.revision++;}}
   queueDocument(items=this.followups) {return {protocol:1,instance:this.instance,session_id:this.sessionId,owner:this.queueOwner,paused:this.queuePaused,items};}
   persistQueue(items=this.followups,claim=false) {
     if(this.queueStorageBlocked)throw Error('The saved queue needs recovery before it can be changed. Check Terminal.');
@@ -182,9 +195,11 @@ export class ChatSession {
     const truncated=this.history.length+this.live.length>MAX_MESSAGES||messages.some(m=>m.truncated);
     const snapshot = {instance:this.instance,session_id:this.sessionId,revision:this.revision,state:this.waiting?'waiting':this.runId||this.pending||!this.ctx.isIdle()?'running':'idle',run_id:this.runId,model:this.ctx.model ? `${this.ctx.model.provider}/${this.ctx.model.id}` : '',messages,...(this.waiting?{waiting:{...this.waiting}}:{}),...(truncated?{truncated:true}:{})};
     if(snapshot.state==='running')snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
-    snapshot.capabilities={commands:true,questions:this.questionWrappers.length>0,queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true,queue_edit:true};
+    snapshot.capabilities={commands:true,questions:this.questionWrappers.length>0,queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true,queue_edit:true,runtime_updates:false};
     if(this.readOnly){snapshot.read_only=true;snapshot.capabilities={commands:false,questions:false,queue:false,models:false,thinking:false,history:true,images:false,text_attachments:false,queue_edit:false};if(this.managedState)snapshot.managed={agent_id:this.managedState.agent_id,lease:this.managedState.lease};}
     snapshot.queued_followups=this.followups.map(({id,version,text,status,error,command})=>({id,version,text,status,...(error?{error}:{}),image_count:command.images?.length??0,text_attachment_count:command.attachments?.length??0}));snapshot.queue_paused=this.queuePaused;snapshot.native_pending=!!this.ctx.hasPendingMessages();if(this.queueError)snapshot.queue_error=this.queueError;
+    if(this.runtimeVersion&&!this.readOnly&&!process.env.DEVX_PI_AGENT_ID&&!process.env.DEVX_PI_CHAT_CONTAINER_ID){snapshot.capabilities.runtime_updates=true;snapshot.bridge_update=this.runtimeUpdate;}
+    else if(!this.readOnly)snapshot.bridge_update={state:'manual',reason:process.env.DEVX_PI_CHAT_CONTAINER_ID?'Container sessions require a manual bridge restart':'Automatic updates need a new launcher connection'};
     snapshot.thinking_level=this.pi.getThinkingLevel?.()??this.ctx.thinkingLevel??'off';
     snapshot.queue=this.queue.map(q=>({...q}));
     snapshot.history_generation=this.historyGeneration;
@@ -202,6 +217,7 @@ export class ChatSession {
   }
   event(name,e,ctx) {
     this.ctx=ctx;
+    if(name==='input'){this.inputAdmissionPending=true;this.settledReady=false;}
     if(name==='input'&&!this.readOnly&&e.source==='extension'){
       if(e.streamingBehavior===undefined)this.confirmFollowup(this.origin.getStore());
       const id=this.origin.getStore(),queued=this.queue.find(q=>q.request_id===id&&q.delivery===e.streamingBehavior);
@@ -213,7 +229,7 @@ export class ChatSession {
     if(name==='agent_start') {this.queueAdmission=null;this.settledReady=false;this.syncHistory();this.runId=randomUUID();this.activity='working';}
     if(['session_tree','session_compact','turn_end','agent_settled'].includes(name)) this.syncHistory();
     if(name==='agent_settled') {
-      this.queueAdmission=null;this.settledReady=true;
+      this.inputAdmissionPending=false;this.queueAdmission=null;this.settledReady=true;
       const unconfirmed=this.followups.find(item=>item.id===this.pending?.queued_id&&item.status==='dispatching');if(unconfirmed){unconfirmed.status='unknown';unconfirmed.version++;unconfirmed.error='Pi settled without confirming delivery. Check Terminal before dismissing.';this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue uncertainty could not be saved.';}}
       if(e.aborted&&this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. The queue remains paused in this connection.';}}
       this.runId=null;this.pending=null;this.activity=null;
@@ -525,7 +541,7 @@ export default async function(pi) {
   });
   let supportedThinkingLevels;
   try{({getSupportedThinkingLevels:supportedThinkingLevels}=await import('@earendil-works/pi-ai'));}catch{/* Older Pi releases still clamp valid thinking levels through setThinkingLevel. */}
-  let server, chat, socket, registry, generation=0;
+  let server, chat, socket, registry, generation=0, runtimeStatus=pi.__devxRuntimeVersion?{state:'current',current_version:pi.__devxRuntimeVersion}:null;
   pi.registerCommand(DISPATCH_COMMAND,{description:'Internal DevX native command dispatcher',handler:async(id,ctx)=>{if(chat)await chat.dispatch(id.trim(),ctx);}});
   const cleanup=async()=>{
     generation++;
@@ -534,7 +550,7 @@ export default async function(pi) {
     if(socket){try{unlinkSync(socket)}catch{}socket=null}
     if(registry){try{const old=JSON.parse(readFileSync(registry,'utf8'));if(old.instance===chat?.instance)unlinkSync(registry)}catch{}}
   };
-  pi.on('session_start',async(_e,ctx)=>{
+  const start=async(ctx)=>{
     await cleanup();
     if(ctx.mode!=='tui') return;
     const managedState=readOnly?await readManaged(ctx):null;
@@ -544,6 +560,7 @@ export default async function(pi) {
     socket=`/tmp/devx-pi-chat-${randomBytes(16).toString('hex')}.sock`;
     registry=join(dir,`${pane.slice(1)}.json`);
     chat=new ChatSession(pi,ctx,{instance,receiptPath:join(dir,`${instance}.requests.json`),supportedThinkingLevels,readOnly,managedState,queueOwner:pane});
+    if(runtimeStatus)chat.setUpdateStatus(runtimeStatus);
     const current=generation;
     server=createServer(async(req,res)=>{
       const auth=Buffer.from(req.headers.authorization??'');const expected=Buffer.from(`Bearer ${token}`);
@@ -576,9 +593,11 @@ export default async function(pi) {
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socket,resolve)});
     chmodSync(socket,0o600);
     atomic(registry,{protocol:1,instance,session_id:chat.sessionId,pane_id:pane,pid:process.pid,socket,token,worktree:process.env.DEVX_PI_CHAT_WORKTREE,session_instance:process.env.DEVX_PI_CHAT_SESSION_INSTANCE??'',session_created_at:process.env.DEVX_PI_CHAT_SESSION_CREATED_AT??'',container_id:process.env.DEVX_PI_CHAT_CONTAINER_ID??'',...(readOnly?{read_only:true,managed_agent_id:managedAgent}:{})});
-  });
+  };
+  pi.on('session_start',(_event,ctx)=>start(ctx));
   for(const name of ['input','agent_start','agent_settled','message_start','message_update','message_end','turn_end','tool_execution_start','tool_execution_update','tool_execution_end','model_select','thinking_level_select','session_info_changed','session_tree','session_compact','ui_prompt_start','ui_prompt_end']) {
     pi.on(name,(e,ctx)=>{if(chat)chat.event(name,e,ctx)});
   }
   pi.on('session_shutdown',cleanup);
+  return {start,shutdown:cleanup,updateState:()=>chat?.updateState()??{ready:false,reason:'Waiting for the Pi Chat session'},setUpdateStatus:status=>{runtimeStatus={...status};chat?.setUpdateStatus(status);}};
 }

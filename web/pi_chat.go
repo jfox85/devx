@@ -70,7 +70,14 @@ type piChatWaiting struct {
 	Options     []string `json:"options,omitempty"`
 	Placeholder string   `json:"placeholder,omitempty"`
 }
+type piChatBridgeUpdate struct {
+	State            string `json:"state"`
+	CurrentVersion   string `json:"current_version,omitempty"`
+	AvailableVersion string `json:"available_version,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+}
 type piChatSnapshot struct {
+	BridgeUpdate      *piChatBridgeUpdate `json:"bridge_update,omitempty"`
 	QueuedFollowups   []piChatFollowup    `json:"queued_followups,omitempty"`
 	QueuePaused       bool                `json:"queue_paused,omitempty"`
 	NativePending     bool                `json:"native_pending,omitempty"`

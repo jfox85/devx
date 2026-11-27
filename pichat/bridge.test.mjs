@@ -499,3 +499,29 @@ test('dispatch storage failure publishes a new paused revision and retries only 
  f.chat.drainQueue();const snapshot=f.chat.snapshot();assert.equal(snapshot.queue_paused,true);assert.ok(snapshot.revision>revision);assert.match(snapshot.queue_error,/save queue dispatch/);f.chat.drainQueue();assert.equal(attempts,1);assert.equal(f.calls.length,0);
  f.chat.persistQueue=save;assert.equal(f.chat.command(queueAction(91,'queue_resume',{})).state,'accepted');f.chat.drainQueue();assert.equal(f.calls.length,1);
 });
+
+test('runtime update readiness gates every writer, draft, queue and uncertain request',t=>{
+ const f=richFixture(t);f.ctx.mode='tui';assert.equal(f.chat.updateState().ready,true);
+ for(const field of ['runId','pending','controlPending','waiting','question']){f.chat[field]={};assert.equal(f.chat.updateState().ready,false,field);f.chat[field]=null;}
+ f.chat.jobs.set('job',{});assert.equal(f.chat.updateState().ready,false);f.chat.jobs.clear();
+ f.chat.queue.push({});assert.equal(f.chat.updateState().ready,false);f.chat.queue=[];
+ f.chat.followups.push({});assert.equal(f.chat.updateState().ready,false);f.chat.followups=[];
+ f.setEditor('unsent terminal draft');assert.equal(f.chat.updateState().ready,false);f.setEditor('');
+ f.ctx.hasPendingMessages=()=>true;assert.equal(f.chat.updateState().ready,false);f.ctx.hasPendingMessages=()=>false;
+ f.chat.receipts.uncertain={receipt:{state:'unknown'}};assert.equal(f.chat.updateState().ready,false);delete f.chat.receipts.uncertain;
+ f.setIdle(false);assert.equal(f.chat.updateState().ready,false);f.setIdle(true);assert.equal(f.chat.updateState().ready,true);
+});
+test('runtime update status changes revision and raw bridges request a one-time new launcher',t=>{
+ const f=fixture(t);assert.equal(f.chat.snapshot().capabilities.runtime_updates,false);assert.equal(f.chat.snapshot().bridge_update.state,'manual');
+ f.chat.runtimeVersion='version-one';const before=f.chat.revision;f.chat.setUpdateStatus({state:'waiting',current_version:'version-one',available_version:'version-two',reason:'Terminal draft'});
+ const snapshot=f.chat.snapshot();assert.equal(snapshot.capabilities.runtime_updates,true);assert.equal(snapshot.bridge_update.available_version,'version-two');assert.ok(snapshot.revision>before);
+ f.chat.setUpdateStatus({...snapshot.bridge_update});assert.equal(f.chat.revision,snapshot.revision);
+});
+test('hot updates cannot cross admitted input before a real settled turn, even after idle recovery',t=>{
+ const f=richFixture(t);f.ctx.mode='tui';f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command(queuedSend(100));f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);f.chat.drainQueue();
+ f.chat.origin.run(qid(100),()=>f.chat.event('input',{source:'extension'},f.ctx));
+ assert.equal(f.chat.updateState().ready,false);assert.match(f.chat.updateState().reason,/settle|input/i);
+ f.chat.queueAdmission.at=Date.now()-3000;f.chat.drainQueue();assert.equal(f.chat.updateState().ready,false);
+ f.chat.settledReady=true;assert.equal(f.chat.updateState().ready,false,'idle time cannot prove another extension finished input');
+ f.chat.event('agent_settled',{},f.ctx);assert.equal(f.chat.updateState().ready,true);
+});

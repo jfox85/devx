@@ -3,24 +3,31 @@ package pichat
 
 import (
 	"embed"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 )
 
-//go:embed bridge.mjs
+//go:embed bridge.mjs loader.mjs
 var source embed.FS
 
 // WriteExtension installs the bridge outside the worktree so repository files
 // cannot replace the code loaded by `devx pi`.
 func WriteExtension(dir string) (string, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
-	}
-	data, err := source.ReadFile("bridge.mjs")
+	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
 	}
+	loader, err := installRuntime(dir)
+	if err != nil {
+		return "", err
+	}
+	if err = atomicRuntimeFile(filepath.Join(dir, "current.json"), runtimeManifest(), true); err != nil {
+		return "", err
+	}
+	encoded, _ := json.Marshal(dir)
+	data := []byte(fmt.Sprintf("import loadBridge from './%s';\nexport default pi => loadBridge(pi,{directory:%s});\n", loader, encoded))
 	f, err := os.CreateTemp(dir, "bridge-*.mjs")
 	if err != nil {
 		return "", err

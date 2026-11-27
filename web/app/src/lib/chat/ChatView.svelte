@@ -383,9 +383,17 @@
     </div>
   {/if}
 
-  {#if s.connected && snap && (!snap.capabilities || (flags.queue && !flags.queue_edit)) && !snap.read_only}
+  {#if s.connected && snap && (!snap.capabilities || !flags.runtime_updates) && !snap.read_only}
     <div role="status" aria-label="Pi connection update" class="shrink-0 px-4 py-3 text-[13px] text-amber-200 bg-amber-950/20 border-y border-amber-900/30">
-      This Pi connection needs an update for {flags.commands ? 'editable queues' : 'slash commands and editable queues'}. When its current turn finishes, exit Pi normally and resume with <code>devx pi --continue</code>, then refresh.
+      {#if snap.bridge_update?.state==='manual'}{snap.bridge_update.reason}
+      {:else}This Pi connection needs an update for {!flags.commands ? 'slash commands, editable queues and automatic bridge updates' : !flags.queue_edit ? 'editable queues and automatic bridge updates' : 'automatic bridge updates'}. When its current turn finishes, exit Pi normally and resume with <code>devx pi --continue</code>, then refresh. This loads the updater for future bridge changes.{/if}
+    </div>
+  {/if}
+  {#if flags.runtime_updates && snap?.bridge_update && snap.bridge_update.state!=='current'}
+    <div aria-label="Chat connection update" role="status" class="shrink-0 px-4 py-3 text-[13px] border-y border-white/10 text-gray-300 bg-white/[0.03]">
+      {#if snap.bridge_update.state==='updating'}Updating the chat connection… Your conversation will reconnect.
+      {:else if snap.bridge_update.state==='error'}Chat connection update needs attention. {snap.bridge_update.reason}
+      {:else}Chat update ready. {snap.bridge_update.reason || 'Waiting for Pi to be idle.'}{/if}
     </div>
   {/if}
   {#if s.error}

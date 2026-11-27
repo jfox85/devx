@@ -28,6 +28,31 @@ Pi bridge lacks command or editable-queue capabilities; a frontend update alone
 cannot hot-reload an already running Pi process. Startup templates can use `devx pi -c` for future
 sessions without interrupting existing ones.
 
+## Automatic bridge updates
+
+Web UI changes arrive on refresh. Pi loads its Chat bridge into memory, so
+existing connections need one normal exit/resume to adopt the stable updater:
+`devx pi --continue`. After that, routine human-owned host bridge updates are
+applied automatically without restarting Pi or creating another conversation.
+
+The main DevX web server selects the installed bridge version after binding its
+listener. A private publisher lease prevents another running server from
+replacing that selection; opening an older desktop app or starting Pi from an older CLI never changes it.
+The stable loader checks private, content-addressed modules and replaces only
+DevX's handlers/socket. It does not run `/reload` or refresh other Pi extensions.
+
+Updates wait until Pi settles, with no terminal editor draft, blocking dialog,
+queued input, pending command, or uncertain receipt. Browser drafts survive the
+connection change. Chat shows why an update is waiting, and reconnects to the
+same Pi process, selected session and history after replacement. A failed
+activation rolls back to the pinned previous bridge; a rejected version is not
+retried automatically. Uncertain requests can require a manual resume.
+
+Managed agents and container connections retain explicit manual update behavior.
+Updates to Pi itself, the stable loader, or an incompatible bridge protocol may
+also require a normal exit/resume. Runtime files stay in the private user config
+directory; project files cannot select executable update code.
+
 ## Conversation features
 
 - Streamed Markdown, visible tool activity, Thinking / Writing / Working status,

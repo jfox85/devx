@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jfox85/devx/internal/tmuxfixture"
+	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/session"
 )
 
@@ -113,6 +114,14 @@ func TestPiChatRealPiE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	bridge, _ := filepath.Abs("../pichat/bridge.mjs")
+	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" {
+		var err error
+		bridge, err = pichat.WriteExtension(filepath.Join(home, ".config", "devx", "pi-chat"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DEVX_PI_CHAT_TEST_UPDATE_ROOT", root)
+	}
 	faux, _ := filepath.Abs("testdata/pi-chat-activity.ts")
 	earlyTransform := filepath.Join(root, "early-input.mjs")
 	lateTransform := filepath.Join(root, "late-input.mjs")
@@ -192,13 +201,20 @@ func TestPiChatRealPiE2E(t *testing.T) {
 	// Remove only the socket advertised by this fixture's own private registry.
 	registryPath := filepath.Join(worktree, ".devx", "pi-chat", strings.TrimPrefix(d.Binding.PaneID, "%")+".json")
 	fixtureInstance := d.Binding.Instance
+	fixturePID := 0
+	if data, err := os.ReadFile(registryPath); err == nil {
+		var registry piChatRegistry
+		if json.Unmarshal(data, &registry) == nil {
+			fixturePID = registry.PID
+		}
+	}
 	t.Cleanup(func() {
 		data, err := os.ReadFile(registryPath)
 		if err != nil {
 			return
 		}
 		var registry piChatRegistry
-		if json.Unmarshal(data, &registry) == nil && registry.Instance == fixtureInstance && piChatSocket.MatchString(registry.Socket) {
+		if json.Unmarshal(data, &registry) == nil && (registry.Instance == fixtureInstance || (os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" && fixturePID > 0 && registry.PID == fixturePID)) && piChatSocket.MatchString(registry.Socket) {
 			_ = os.Remove(registry.Socket)
 		}
 	})
@@ -238,6 +254,12 @@ func TestPiChatRealPiE2E(t *testing.T) {
 		d = discover()
 		return d.Snapshot.State == "idle" && countText(d.Snapshot, "tui-first", "user") == 1 && strings.Contains(fmt.Sprint(d.Snapshot.Messages), "ECHO: tui-first")
 	}, "TUI turn shared with web history")
+	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" {
+		// This independent lifecycle scenario starts before the baseline's
+		// intentionally unknown handled-input receipt, which must fence updates.
+		runPiChatBrowserE2E(t, sess, fx)
+		return
+	}
 	// Open actual streaming HTTP; an initial authoritative snapshot is required.
 	connectStream := func() (*http.Response, *bufio.Scanner, context.CancelFunc) {
 		t.Helper()
@@ -493,6 +515,31 @@ func runPiChatBrowserE2E(t *testing.T, sess *session.Session, fx *tmuxfixture.Fi
 		}
 		writeJSON(w, 200, map[string]any{})
 	})
+	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" {
+		mux.HandleFunc("POST /api/e2e/editor", func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				State string `json:"state"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				http.Error(w, "bad fixture input", 400)
+				return
+			}
+			var err error
+			if body.State == "draft" {
+				_, err = fx.Run("send-keys", "-t", "="+sess.Name+":0", "-l", "--", "unsent native editor input")
+			} else if body.State == "clear" {
+				_, err = fx.Run("send-keys", "-t", "="+sess.Name+":0", "C-u")
+			} else {
+				http.Error(w, "bad fixture state", 400)
+				return
+			}
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true})
+		})
+	}
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"artifact_trigger_key": "Ctrl+Space", "usage_enabled": false})
 	})
@@ -514,6 +561,10 @@ func runPiChatBrowserE2E(t *testing.T, sess *session.Session, fx *tmuxfixture.Fi
 	if os.Getenv("DEVX_PI_CHAT_EXPANDED_E2E") == "1" {
 		script = "pi_chat_expanded_browser_e2e.mjs"
 		output, _ = filepath.Abs("../.artifacts/pi-chat/expanded-chat/e2e")
+	}
+	if os.Getenv("DEVX_PI_CHAT_HOTUPDATE_E2E") == "1" {
+		script = "pi_chat_hotupdate_browser_e2e.mjs"
+		output, _ = filepath.Abs("../.artifacts/pi-chat/hot-update/e2e")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()

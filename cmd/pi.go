@@ -56,7 +56,10 @@ commands, attachments and standard questions; Terminal handles custom widgets
 and commands marked Terminal-only. Send requires an empty terminal editor;
 while Pi works, explicitly choose Queue follow-up or Redirect now.
 Existing Pi processes need to be
-resumed through this command to opt in; nothing is restarted automatically.
+resumed through this command to opt in. Human-owned host connections then
+apply routine Chat bridge updates automatically when idle, without restarting Pi.
+Updates wait for queued input, dialogs, terminal drafts and pending requests.
+Managed/container connections retain manual bridge updates.
 For Docker/Gatepost targets, run this host wrapper in a dedicated host tmux
 pane of the session. It executes Pi inside the verified container without
 restarting another pane or publishing a port. Pi must be installed in the image.

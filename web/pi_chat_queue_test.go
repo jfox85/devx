@@ -68,3 +68,17 @@ func TestPiChatQueueSnapshotPreservesRecoveryFields(t *testing.T) {
 		}
 	}
 }
+
+func TestPiChatBridgeUpdateStatusSurvivesTypedProxy(t *testing.T) {
+	const payload = `{"bridge_update":{"state":"waiting","current_version":"old","available_version":"new","reason":"Waiting for the active turn to finish"}}`
+	var snapshot piChatSnapshot
+	if err := json.Unmarshal([]byte(payload), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(snapshot)
+	for _, field := range []string{`"bridge_update"`, `"state":"waiting"`, `"available_version":"new"`, `"reason":"Waiting for the active turn to finish"`} {
+		if !strings.Contains(string(data), field) {
+			t.Fatalf("dropped update status: %s", data)
+		}
+	}
+}

@@ -327,7 +327,7 @@ test('older live Pi bridge explains missing slash commands without sending or re
   const requests = await setup(page, { conversation: snapshot })
   const composer = page.getByRole('combobox', { name: 'Message Pi', exact: true })
   await composer.fill('/')
-  await expect(page.getByText(/This Pi connection needs an update for slash commands and editable queues/)).toBeVisible()
+  await expect(page.getByText(/This Pi connection needs an update for slash commands.*editable queues/)).toBeVisible()
   await expect(page.getByText(/When its current turn finishes, exit Pi normally and resume with/)).toContainText('devx pi --continue')
   await expect(page.getByRole('listbox', { name: 'Slash command suggestions' })).toHaveCount(0)
   await expect(composer).toHaveValue('/')

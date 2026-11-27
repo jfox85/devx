@@ -342,3 +342,10 @@ it('keeps prepared attachments visible and removable alongside the editable queu
  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities:{queue:true,queue_edit:true,text_attachments:true},queued_followups:[{id:'q',version:1,status:'queued',text:'later'}]}));await flush()
  await m.component.addFiles([{name:'notes.md',type:'text/markdown',size:4,text:async()=> 'note'}]);await flush();expect(byLabel(m.target,'Attachments')).toBeTruthy();expect(byLabel(m.target,'Remove notes.md')).toBeTruthy();byLabel(m.target,'Remove notes.md').click();await flush();expect(byLabel(m.target,'Attachments')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
 })
+
+it('explains deferred bridge updates and keeps a typed draft intact',async()=>{
+ const m=render();const capabilities={commands:true,queue:true,queue_edit:true,runtime_updates:true};m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities,bridge_update:{state:'waiting',reason:'Waiting for the active turn to finish',current_version:'one',available_version:'two'}}));await flush();type(byLabel(m.target,'Message Pi'),'keep my draft');expect(byLabel(m.target,'Chat connection update').textContent).toContain('Waiting for the active turn');m.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities,bridge_update:{state:'error',reason:'Update failed; retry after a newer version is installed'}}));await flush();expect(byLabel(m.target,'Message Pi').value).toBe('keep my draft');expect(byLabel(m.target,'Chat connection update').textContent).toContain('Update failed');expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+})
+it('shows a one-time updater hint even if the older bridge already supports commands and queue editing',async()=>{
+ const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities:{commands:true,queue:true,queue_edit:true}}));await flush();expect(byLabel(m.target,'Pi connection update').textContent).toContain('automatic bridge updates');expect(byLabel(m.target,'Pi connection update').textContent).toContain('devx pi --continue')
+})
