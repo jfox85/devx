@@ -1,0 +1,86 @@
+// Invoked by TestPiChatRealPiE2E with DEVX_PI_CHAT_BROWSER_E2E=1 after npm build.
+// The conversation API, extension, provider and interactive Pi are real. Only
+// session-list/config scaffolding and ttyd display use deterministic fixtures.
+import { chromium, expect } from './app/node_modules/@playwright/test/index.mjs';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const [baseURL, outputDir] = process.argv.slice(2);
+mkdirSync(outputDir, {recursive:true});
+const browser = await chromium.launch({headless:true});
+let page;
+try {
+ const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block',extraHTTPHeaders:{Authorization:'Bearer e2e-private-token'}});
+ await context.addInitScript(()=>{
+  localStorage.setItem('devx_authed','1');
+  const NativeEventSource=window.EventSource;
+  window.__testChatStreams=[];
+  window.EventSource=class extends NativeEventSource{
+   constructor(...args){super(...args);this.__frozen=false;window.__testChatStreams.push(this)}
+   addEventListener(type,listener,options){
+    if(type==='snapshot')return super.addEventListener(type,event=>{if(!this.__frozen)listener.call(this,event)},options);
+    return super.addEventListener(type,listener,options);
+   }
+  };
+ });
+ page=await context.newPage();
+ page.setDefaultTimeout(8000);
+ const errors=[];
+ page.on('pageerror',e=>{errors.push(e.message);console.error('PAGE ERROR:',e.message)});
+ page.on('requestfailed',r=>console.error('REQUEST FAILED:',r.url(),r.failure()?.errorText));
+ page.on('response',async r=>{if(r.url().includes('/api/pi-chat'))console.log('PI RESPONSE:',r.status(),r.url(),r.headers()['content-type'])});
+ await page.goto(baseURL);
+ await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
+ const composer=page.getByRole('textbox',{name:'Message Pi',exact:true});
+ await expect(composer).toBeVisible({timeout:15000});
+ await expect(page.getByText('tui-first',{exact:true})).toBeVisible();
+ await expect(page.getByText('SLOW web-second',{exact:true})).toBeVisible();
+ await composer.fill('SLOW browser-real-stream');
+ await page.getByRole('button',{name:'Send',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Stop',exact:true})).toBeEnabled({timeout:10000});
+ await expect(page.getByText(/ECHO: SLOW browser-real-stream/)).toBeVisible();
+ await expect.poll(async()=>await page.getByText(/ECHO: SLOW browser-real-stream/).innerText().then(t=>t.length),{timeout:10000}).toBeGreaterThan(600);
+ await page.screenshot({timeout:4000,path:join(outputDir,'mobile-real-stream.png')});
+ await page.getByRole('button',{name:'Stop',exact:true}).click();
+ await expect.poll(async()=>{const res=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');return (await res.json()).snapshot?.state},{timeout:10000}).toBe('idle');
+ // Changing presentation and a full page reload must show the same history.
+ await page.getByRole('button',{name:'Terminal',exact:true}).first().click();
+ await expect(page.getByRole('textbox',{name:'terminal input composer'})).toBeVisible();
+ await page.getByRole('button',{name:'Chat',exact:true}).click();
+ await expect(composer).toBeVisible();
+ await expect(page.getByText('SLOW browser-real-stream',{exact:true})).toHaveCount(1);
+ await page.reload();
+ await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
+ await expect(composer).toBeVisible({timeout:15000});
+ await expect(page.getByText('tui-first',{exact:true})).toHaveCount(1);
+ await expect(page.getByText('SLOW browser-real-stream',{exact:true})).toHaveCount(1);
+ // Model a phone thawing with an apparently-live but silent old stream.
+ // Dropping snapshots leaves connected=true and generates no onerror event.
+ await page.evaluate(()=>{for(const es of window.__testChatStreams){if(es.url.includes('/api/pi-chat/events'))es.__frozen=true}});
+ const discoveryResponse=await context.request.get(baseURL+'/api/pi-chat?name=pi-chat-e2e&window=0');
+ const binding=(await discoveryResponse.json()).binding;
+ const wakeSend=await context.request.post(baseURL+'/api/pi-chat/commands?name=pi-chat-e2e&window=0',{headers:{Origin:baseURL},data:{instance:binding.instance,session_id:binding.session_id,request_id:randomUUID(),action:'send',text:'missed while backgrounded'}});
+ expect(wakeSend.status()).toBe(200);
+ await page.waitForTimeout(400);
+ await expect(page.getByText('missed while backgrounded',{exact:true})).toHaveCount(0);
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await expect(page.getByText('missed while backgrounded',{exact:true})).toHaveCount(1,{timeout:10000});
+ // Browser-level offline/online interrupts actual SSE and reconnects to the
+ // authoritative snapshot, retaining the user's current draft.
+ await composer.fill('draft survives reconnect');
+ await context.setOffline(true);
+ await page.waitForTimeout(400);
+ await context.setOffline(false);
+ await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled({timeout:15000});
+ await expect(composer).toHaveValue('draft survives reconnect');
+ await expect(page.getByText('SLOW browser-real-stream',{exact:true})).toHaveCount(1);
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw new Error('mobile document overflows horizontally');
+ await page.screenshot({timeout:4000,path:join(outputDir,'mobile-real-reconnected.png')});
+ if(errors.length)throw new Error('browser errors: '+errors.join('; '));
+ console.log('Real browser e2e passed: mobile rendering, real Pi history/streaming, Send/Stop, Chat/Terminal, reload, offline reconnect, preserved draft, no duplicate user messages.');
+ await context.close();
+}catch(error){
+ if(page){await page.screenshot({timeout:4000,path:join(outputDir,'mobile-real-failure.png')}).catch(()=>{});console.error((await page.locator('body').innerText().catch(()=>'' )).slice(0,5000))}
+ throw error;
+}finally{await browser.close()}
