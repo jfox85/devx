@@ -227,3 +227,22 @@ func TestNativePiChatSubscriptionLimitAndShutdown(t *testing.T) {
 		t.Fatal("subscriptions survive shutdown")
 	}
 }
+
+func TestNativePiChatImagesUseOnlyPinnedFixedReadRoute(t *testing.T) {
+	arg := NativePiChatRequest{Operation: "image", Session: "work", Window: 1, Instance: "launch", SessionID: "pi-one", HistoryGeneration: 2, MessageID: "live:3", ImageIndex: 0}
+	endpoint, method, err := nativePiChatURL("127.0.0.1:43210", arg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(endpoint)
+	if method != "GET" || u.Path != "/api/pi-chat/image" || u.Query().Get("message_id") != "live:3" || u.Query().Get("history_generation") != "2" || u.Query().Get("session_id") != "pi-one" {
+		t.Fatal(endpoint)
+	}
+	for _, change := range []func(*NativePiChatRequest){func(v *NativePiChatRequest) { v.MessageID = "../../etc/passwd" }, func(v *NativePiChatRequest) { v.ImageIndex = 8 }, func(v *NativePiChatRequest) { v.HistoryGeneration = -1 }, func(v *NativePiChatRequest) { v.SessionID = "" }} {
+		bad := arg
+		change(&bad)
+		if _, _, err := nativePiChatURL("127.0.0.1:43210", bad); err == nil {
+			t.Fatal("unsafe image route accepted")
+		}
+	}
+}

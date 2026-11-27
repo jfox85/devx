@@ -13,6 +13,7 @@ function requestTarget(path, options = {}) {
   else if (url.pathname === '/api/pi-chat' && method === 'GET') operation = 'discover'
   else if (url.pathname === '/api/pi-chat/commands') operation = method === 'POST' ? 'command' : method === 'GET' ? 'receipt' : null
   else if (url.pathname === '/api/pi-chat/capabilities' && method === 'GET') operation = 'capabilities'
+  else if (url.pathname === '/api/pi-chat/image' && method === 'GET') operation = 'image'
   else if (url.pathname === '/api/pi-chat/history' && method === 'GET') operation = 'history'
   else if (url.pathname === '/api/pi-chat/events' && method === 'GET') operation = 'events'
   if (!operation) return null
@@ -22,6 +23,7 @@ function requestTarget(path, options = {}) {
   if (query.has('request_id')) target.request_id = query.get('request_id')
   if (query.has('before')) target.before = query.get('before')
   if (query.has('limit')) target.limit = Number(query.get('limit'))
+  if (operation === 'image') { target.session_id=query.get('session_id') || '';target.history_generation=Number(query.get('history_generation'));target.message_id=query.get('message_id') || '';target.index=Number(query.get('index')) }
   if (operation === 'command') target.payload = options.body
   return target
 }

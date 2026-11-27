@@ -53,14 +53,15 @@ type piChatBinding struct {
 	WindowID  string `json:"window_id"`
 }
 type piChatMessage struct {
-	ID        string `json:"id"`
-	Role      string `json:"role"`
-	Text      string `json:"text"`
-	Name      string `json:"name,omitempty"`
-	Error     bool   `json:"error,omitempty"`
-	Streaming bool   `json:"streaming,omitempty"`
-	Timestamp string `json:"timestamp,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
+	Images    []piChatMessageImage `json:"images,omitempty"`
+	ID        string               `json:"id"`
+	Role      string               `json:"role"`
+	Text      string               `json:"text"`
+	Name      string               `json:"name,omitempty"`
+	Error     bool                 `json:"error,omitempty"`
+	Streaming bool                 `json:"streaming,omitempty"`
+	Timestamp string               `json:"timestamp,omitempty"`
+	Truncated bool                 `json:"truncated,omitempty"`
 }
 type piChatWaiting struct {
 	ID          string   `json:"id,omitempty"`
@@ -141,7 +142,7 @@ type piChatCommand struct {
 	SessionID          string                 `json:"session_id"`
 	RequestID          string                 `json:"request_id"`
 	Action             string                 `json:"action"`
-	Text               string                 `json:"text,omitempty"`
+	Text               string                 `json:"text"`
 	RunID              string                 `json:"run_id,omitempty"`
 	Delivery           string                 `json:"delivery,omitempty"`
 	Images             []piChatImage          `json:"images,omitempty"`
@@ -189,6 +190,7 @@ func validPiChatManagedBinding(sess *session.Session, registry piChatRegistry) b
 var errPiChatUnavailable = errors.New("Pi chat is unavailable for this pane")
 
 func registerPiChatRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/pi-chat/image", handlePiChatImage)
 	mux.HandleFunc("GET /api/pi-chat/capabilities", handlePiChatCapabilities)
 	mux.HandleFunc("GET /api/pi-chat/history", handlePiChatHistory)
 	mux.HandleFunc("GET /api/pi-chat", handlePiChatDiscovery)

@@ -54,6 +54,7 @@ function render(props = {}, handler = () => json({ request_id: 'req-1', state: '
       onTerminal,
       deps: { fetch: fetchFn, EventSource: ES, localStorage: fakeStorage(), sessionStorage: fakeStorage(), uuid: () => 'req-1', logger: { warn() {} } },
       ...props,
+      deps: {fetch:fetchFn,EventSource:ES,localStorage:fakeStorage(),sessionStorage:fakeStorage(),uuid:()=> 'req-1',logger:{warn(){}},...props.deps},
     },
   })
   flushSync()
@@ -379,4 +380,17 @@ describe('compact model picker',()=>{
  })
 
 
+})
+
+describe('sent image previews',()=>{
+ afterEach(()=>vi.unstubAllGlobals())
+ const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
+ const message={id:'photo',role:'user',text:'Please review this',images:[{index:0,mime_type:'image/png'}]}
+ async function ready(handler){vi.stubGlobal('IntersectionObserver',undefined);const revokeURL=vi.fn();const m=render({deps:{imagePreview:{createURL:()=> 'blob:unit-image',revokeURL}}},handler|| (req=>json(req.path.endsWith('/image') ? {...BINDING,history_generation:0,message_id:'photo',index:0,mime_type:'image/png',data:png} : {...BINDING,models:[],commands:[]})));m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities:{image_previews:true},messages:[message]}));await flush();return{...m,revokeURL}}
+ it('loads and expands the submitted image, then restores thumbnail focus on Escape',async()=>{
+  const m=await ready();const tile=byLabel(m.target,'Open attached image 1');expect(tile).toBeTruthy();expect(tile.querySelector('img').src).toBe('blob:unit-image');expect(m.target.textContent).toContain('Please review this');tile.click();await flush();const viewer=byLabel(m.target,'Attached image');expect(viewer).toBeTruthy();viewer.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await flush();expect(byLabel(m.target,'Attached image')).toBeNull();expect(document.activeElement).toBe(tile);expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
+ })
+ it('offers a read-only retry when an image is unavailable and hides empty-text copy',async()=>{
+  const m=await ready(req=>json(req.path.endsWith('/image') ? {error:'Not available'} : {...BINDING,models:[],commands:[]},req.path.endsWith('/image')?404:200));expect(byLabel(m.target,'Retry attached image 1')).toBeTruthy();expect(m.target.textContent).toContain('Image unavailable');m.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities:{image_previews:true},messages:[{...message,text:''}]}));await flush();expect(byLabel(m.target,'Copy message')).toBeNull()
+ })
 })

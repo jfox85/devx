@@ -25,6 +25,7 @@ import { createDraftStore, createPendingStore, createAttachmentStore } from './c
 import { piChatFetch, PiChatEventSource } from '../piChatTransport.js'
 import { classifySlash } from './chatCommands.js'
 import { attachmentPayload, validateAttachments } from './chatAttachments.js'
+import { createMessageImageCache } from './chatImages.js'
 
 export const MAX_TEXT_BYTES = 64 * 1024
 export const RECEIPT_GRACE_MS = 5000 // retained for consumers; never proves non-delivery
@@ -93,7 +94,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     connected: false,
     binding: null,
     snapshot: null,
-    messages: [],
+    messages: [], imagePreviews: {},
     draft: '',
     error: '',
     failedText: null,
@@ -107,6 +108,19 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     commandResult: '', commandHandoff: '', controlPending: null, answeredPromptId: null,
     historyLoading: false, historyError: '', historyBefore: null, historyHasMore: false,
   }
+
+  const imageCache=createMessageImageCache({
+    ...deps.imagePreview,
+    getOwner:()=>state.binding&&state.snapshot?.instance===state.binding.instance&&state.snapshot?.session_id===state.binding.session_id ? {instance:state.binding.instance,session_id:state.binding.session_id,history_generation:state.snapshot.history_generation??0} : null,
+    fetchImage:async(owner,messageId,index,signal)=>{
+      const query=baseQuery();for(const [key,value]of Object.entries({...owner,message_id:messageId,index}))query.set(key,String(value))
+      const response=await fetchFn(`/api/pi-chat/image?${query}`,{credentials:'same-origin',signal})
+      if(response.status===401)onUnauthorized()
+      if(!response.ok)throw Error('Image unavailable')
+      return response.json()
+    },
+    onChange:imagePreviews=>set({imagePreviews}),
+  })
 
   function derive(s) {
     const snap = s.snapshot
@@ -143,6 +157,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if (prev.pane_id !== binding.pane_id || prev.window_id !== binding.window_id) set({ binding: { ...binding } })
       return
     }
+    imageCache.reset()
     const patch = { binding: { ...binding } }
     const pending=state.pending
     const origin=pending?.origin || prev
@@ -184,6 +199,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   function acceptSnapshot(snap) {
     const current = state.snapshot
     if (current && current.instance === snap.instance && snap.revision < current.revision) return false
+    if(current&&current.history_generation!==snap.history_generation)imageCache.reset()
     let echo = state.echo
     if (echo && echoBaseline) {
       // Any new user message clears the echo (Pi may normalize the text).
@@ -437,7 +453,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     }
     echoBaseline = new Set(state.messages.filter(m => m?.role === 'user').map(m => m.id))
     drafts.clear(binding.session_id)
-    set({ draft: '', error: '', commandHandoff: '', commandResult: '', failedText: null, pending: { ...record, status: 'sending' }, echo: { text, request_id: command.request_id } })
+    set({ draft: '', error: '', commandHandoff: '', commandResult: '', failedText: null, pending: { ...record, status: 'sending' }, echo: { text, images:command.images || [], request_id: command.request_id } })
 
     let outcome
     try {
@@ -612,6 +628,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     send,
     stop,
     loadCatalog, loadOlder,
+    loadImage:(messageId,index,retry=false)=>imageCache.load(messageId,index,retry),
+    pinImage:key=>imageCache.pin(key),
+    imageFailed:(key,url)=>imageCache.fail(key,url),
     answer: (promptId,value) => {
       const prompt=state.snapshot?.waiting
       if (!prompt?.id || prompt.id!==promptId || state.answeredPromptId===promptId || state.controlPending) return Promise.resolve(false)
@@ -688,6 +707,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       for(const waiter of completionWaiters.values()){clearTimeout(waiter.timer);waiter.resolve(false)}
       completionWaiters.clear()
       destroyed = true
+      imageCache.destroy()
       for (const controller of commandsInFlight) controller.abort()
       commandsInFlight.clear()
       closeStream()

@@ -546,3 +546,27 @@ test('factory reports the actual CLI public package version over a competing run
  const catalog=await new Promise((resolve,reject)=>{const req=httpRequest({socketPath:registry.socket,path:'/capabilities',headers:{Authorization:'Bearer '+registry.token}},res=>{let data='';res.on('data',chunk=>data+=chunk);res.on('end',()=>resolve(JSON.parse(data)))});req.on('error',reject);req.end()});
  assert.equal(catalog.agent_version,'9.8.7-host');
 });
+const previewPng={type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='};
+const imageQuery=(f,id,index=0)=>({instance:'launch-one',session_id:'pi-one',history_generation:f.chat.historyGeneration,message_id:id,index});
+test('sent image metadata stays small while authenticated reads retrieve original raster bytes',t=>{
+ const f=fixture(t);f.setEntries([{type:'message',id:'photo-entry',message:{role:'user',content:[{type:'text',text:'Look at this'},previewPng]}}]);f.chat.event('session_tree',{},f.ctx);
+ const snap=f.chat.snapshot(),message=snap.messages[0];assert.deepEqual(message.images,[{index:0,mime_type:'image/png'}]);assert.equal(message.text,'Look at this');assert.ok(!JSON.stringify(snap).includes(previewPng.data));
+ const image=f.chat.image(imageQuery(f,'photo-entry'));assert.equal(image.data,previewPng.data);assert.equal(image.message_id,'photo-entry');assert.equal(image.mime_type,'image/png');
+ assert.throws(()=>f.chat.image({...imageQuery(f,'photo-entry'),session_id:'wrong'}),/changed/i);assert.throws(()=>f.chat.image({...imageQuery(f,'photo-entry'),history_generation:-1}),/changed/i);
+ f.setEntries([]);f.chat.event('session_tree',{},f.ctx);assert.throws(()=>f.chat.image(imageQuery(f,'photo-entry')),/unavailable/i);
+});
+test('live and older image-only messages survive history pagination without inline bytes',t=>{
+ const f=fixture(t);f.chat.event('message_start',{message:{role:'user',content:[previewPng]}},f.ctx);const live=f.chat.snapshot().messages[0];assert.equal(live.text,'');assert.equal(live.images.length,1);assert.equal(f.chat.image(imageQuery(f,live.id)).data,previewPng.data);
+ f.setEntries(Array.from({length:230},(_,i)=>({type:'message',id:'entry-'+i,message:{role:'user',content:[previewPng]}})));f.chat.event('session_tree',{},f.ctx);const page=f.chat.historyPage({before:'entry-30',limit:10});assert.equal(page.messages[0].images[0].mime_type,'image/png');assert.equal(f.chat.image(imageQuery(f,'entry-20')).data,previewPng.data);
+});
+test('unsupported or oversized images retain a text fallback and tool/private images are never exposed',t=>{
+ const f=fixture(t);const oversized=Buffer.alloc(2*1024*1024+1);Buffer.from([137,80,78,71,13,10,26,10]).copy(oversized);
+ f.setEntries([{type:'message',id:'invalid',message:{role:'user',content:[{type:'image',mimeType:'image/svg+xml',data:'PHN2Zz4='},{...previewPng,data:oversized.toString('base64')}] }},{type:'message',id:'tool',message:{role:'toolResult',toolCallId:'secret-tool',content:[previewPng]}}]);f.chat.event('session_tree',{},f.ctx);const snap=f.chat.snapshot();assert.equal(snap.messages[0].text,'[Image]\n[Image]');assert.equal(snap.messages[0].images,undefined);assert.equal(snap.messages[1].text,'[Image]');assert.equal(snap.messages[1].images,undefined);
+ assert.throws(()=>f.chat.image(imageQuery(f,'invalid')),/unavailable/i);assert.throws(()=>f.chat.image(imageQuery(f,'tool')),/unavailable/i);
+});
+test('preview ordinal limits and live source replacement cannot authorize removed or changed bytes',t=>{
+ const f=fixture(t);f.setEntries([{type:'message',id:'many',message:{role:'user',content:[...Array.from({length:8},()=>({type:'image',mimeType:'image/svg+xml',data:'bad'})),previewPng]}}]);f.chat.event('session_tree',{},f.ctx);assert.equal(f.chat.snapshot().messages[0].images,undefined);
+ const image={...previewPng};f.chat.event('message_start',{message:{role:'user',content:[image]}},f.ctx);let live=f.chat.snapshot().messages.at(-1),query=imageQuery(f,live.id);const generation=query.history_generation;
+ image.data=Buffer.concat([Buffer.from(previewPng.data,'base64'),Buffer.from([0])]).toString('base64');f.chat.event('message_end',{message:{role:'user',content:[image]}},f.ctx);assert.ok(f.chat.historyGeneration>generation);assert.throws(()=>f.chat.image(query),/changed/i);
+ query=imageQuery(f,live.id);f.chat.event('message_end',{message:{role:'user',content:'image removed'}},f.ctx);assert.throws(()=>f.chat.image(query),/changed/i);assert.throws(()=>f.chat.image(imageQuery(f,live.id)),/unavailable/i);assert.equal(f.chat.snapshot().messages.at(-1).images,undefined);
+});

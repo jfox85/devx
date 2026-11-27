@@ -12,6 +12,7 @@
   import { formatMessageTime } from './chatTime.js'
   import { providerLogo } from './providerLogos.js'
   import { modelDisplayName } from './modelDisplayName.js'
+  import { imageKey } from './chatImages.js'
 
   export let sessionName
   export let windowIndex
@@ -45,6 +46,9 @@
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsGeneration = 0
   let settingsOpen = false, modelProvider = '', modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
+  let imageViewer=null, imageViewerElement
+  $: imageOwnerStamp=JSON.stringify([s.binding?.instance,s.binding?.session_id,snap?.history_generation])
+  $: if(imageViewer && imageViewer.owner!==imageOwnerStamp)closeImageViewer(false)
   let searchOpen = false, searchQuery = '', searchInput
   let subagentsOpen = false, subagentsElement, subagentsTrigger, subagentsButton
   $: subagentFeed = snap?.subagents
@@ -240,6 +244,39 @@
     if(!queueEdit)return
     chat.setDraft(s.draft ? s.draft+'\n\n'+queueEdit.text : queueEdit.text);queueEdit=null;tick().then(()=>inputEl?.focus())
   }
+  const sentImages=message=>Array.isArray(message?.images)?message.images.slice(0,8).filter(image=>Number.isInteger(image?.index)&&image.index>=0&&image.index<8):[]
+  function observeMessageImages(node,value){
+    let current=value,visible=typeof IntersectionObserver==='undefined'
+    const load=()=>{if(visible&&current.owner===imageOwnerStamp)for(const image of sentImages(current.message))chat.loadImage(current.message.id,image.index)}
+    const observer=typeof IntersectionObserver==='undefined'?null:new IntersectionObserver(entries=>{visible=entries.some(entry=>entry.isIntersecting);load()},{root:listEl,rootMargin:'200px'})
+    observer?.observe(node);load()
+    return{update(next){current=next;load()},destroy(){observer?.disconnect()}}
+  }
+  function openImageViewer(message,index,trigger=document.activeElement){
+    settingsOpen=false;subagentsOpen=false
+    imageViewer={messageId:message.id,index,images:sentImages(message),owner:imageOwnerStamp,trigger}
+    chat.pinImage(imageKey(message.id,index))
+    tick().then(()=>imageViewerElement?.querySelector('button')?.focus())
+  }
+  function closeImageViewer(restore=true){
+    const trigger=imageViewer?.trigger;imageViewer=null;chat.pinImage(null)
+    if(restore)tick().then(()=>trigger?.isConnected?trigger.focus():inputEl?.focus())
+  }
+  function stepImageViewer(delta,source=document.activeElement){
+    if(!imageViewer)return
+    const position=imageViewer.images.findIndex(image=>image.index===imageViewer.index),next=imageViewer.images[position+delta]
+    if(!next)return
+    imageViewer={...imageViewer,index:next.index};chat.pinImage(imageKey(imageViewer.messageId,next.index));chat.loadImage(imageViewer.messageId,next.index)
+    tick().then(()=>{if(source?.disabled&&imageViewerElement?.contains(source))imageViewerElement.querySelector('button')?.focus()})
+  }
+  function imageViewerKeydown(event){
+    if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeImageViewer();return}
+    if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();stepImageViewer(event.key==='ArrowLeft'?-1:1);return}
+    if(event.key!=='Tab')return
+    const buttons=Array.from(imageViewerElement?.querySelectorAll('button:not([disabled])') || []),first=buttons[0],last=buttons.at(-1)
+    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}
+    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
+  }
   function openSubagents(){
     subagentsTrigger=subagentsButton || document.activeElement;subagentsOpen=true;settingsOpen=false;commandsOpen=false;paletteHidden=true;actionsOpen=false
     tick().then(()=>subagentsElement?.querySelector('button')?.focus())
@@ -373,11 +410,13 @@
       </span>
     {:else}
       {#if stamp}<time datetime={stamp.iso} title={stamp.title} aria-label={stamp.title}>{stamp.label}</time>{/if}
+      {#if message.text}
       <button type="button" aria-label={message.truncated ? 'Copy visible text' : isUser ? 'Copy message' : 'Copy response'}
         on:click={() => copyCode(`message:${key}`, message.text)}
         class="inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-2 rounded-lg text-gray-400 hover:text-gray-100 hover:bg-white/[0.04] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400">
         {#if copiedKey === `message:${key}`}<span aria-hidden="true">✓</span> Copied{:else}<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>Copy{/if}
       </button>
+      {/if}
     {/if}
   </div>
   {#if message.truncated}<p class="text-[12px] text-gray-400 mb-2">Long message shortened. Full text is available in Terminal.</p>{/if}
@@ -508,7 +547,24 @@
             </details>
           {:else if item.message.role === 'user'}
             <article class="flex flex-col items-end" aria-label="Your message" data-message-id={item.message.id} tabindex="-1">
-              <div class="max-w-[85%] rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] whitespace-pre-wrap break-words" data-message-text>{item.message.text}</div>
+              <div class="max-w-[85%] min-w-0 rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] break-words space-y-2">
+                {#if sentImages(item.message).length}
+                  <div use:observeMessageImages={{message:item.message,owner:imageOwnerStamp}} role="group" aria-label="Attached images" class={'grid gap-2 max-w-full '+(sentImages(item.message).length>1?'grid-cols-2 w-72':'grid-cols-1 w-56')}>
+                    {#each sentImages(item.message) as image (image.index)}
+                      {@const key=imageKey(item.message.id,image.index)}
+                      {@const preview=s.imagePreviews[key]}
+                      {#if preview?.status==='ready'}
+                        <button type="button" aria-label={'Open attached image '+(image.index+1)} class="block w-full aspect-[4/3] overflow-hidden rounded-xl border border-white/10 bg-black/20 hover:bg-black/30 focus-visible:outline-2 focus-visible:outline-white" on:click={event=>openImageViewer(item.message,image.index,event.currentTarget)}>{#key preview.url}<img src={preview.url} alt={'Attached image '+(image.index+1)} class="block w-full h-full object-contain" decoding="async" on:error={event=>chat.imageFailed(key,event.currentTarget.src)} />{/key}</button>
+                      {:else if preview?.status==='error'}
+                        <div class="aspect-[4/3] rounded-xl border border-white/10 bg-black/20 flex flex-col items-center justify-center p-2 text-center text-[12px] text-gray-400"><span>Image unavailable</span><button type="button" aria-label={'Retry attached image '+(image.index+1)} class="min-h-[44px] min-w-[44px] underline text-gray-200" on:click={()=>chat.loadImage(item.message.id,image.index,true)}>Retry</button></div>
+                      {:else}
+                        <button type="button" aria-label={'Load attached image '+(image.index+1)} disabled={preview?.status==='loading'} class="aspect-[4/3] rounded-xl border border-white/10 bg-black/20 min-h-[80px] text-[12px] text-gray-400" on:click={()=>chat.loadImage(item.message.id,image.index)}>{preview?.status==='loading'?'Loading image…':'Load image'}</button>
+                      {/if}
+                    {/each}
+                  </div>
+                {/if}
+                {#if item.message.text}<div class="whitespace-pre-wrap" data-message-text>{item.message.text}</div>{/if}
+              </div>
               {@render messageFooter(item.message, item.id, true)}
             </article>
           {:else if item.message.text}
@@ -543,6 +599,7 @@
           <!-- Optimistic echo until the snapshot shows the message. -->
           <div class="flex justify-end">
             <div class="max-w-[85%] rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] opacity-70 text-gray-100 text-[16px] leading-[1.5] whitespace-pre-wrap break-words">
+              {#if s.echo.images?.length}<div class="flex flex-wrap gap-2 mb-2">{#each s.echo.images as image,index}<img src={'data:'+image.mimeType+';base64,'+image.data} alt={'Sending image '+(index+1)} class="w-28 h-24 max-w-full object-contain rounded-lg bg-black/20" />{/each}</div>{/if}
               {s.echo.text}
               <div class="mt-1 text-[12px] text-gray-400 text-right">
                 {s.pending?.status === 'unknown' ? 'delivery unknown' : s.pending ? 'sending…' : 'delivered'}
@@ -712,6 +769,20 @@
     </div>
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
   </form>
+  {#if imageViewer}
+    {@const key=imageKey(imageViewer.messageId,imageViewer.index)}
+    {@const preview=s.imagePreviews[key]}
+    {@const position=imageViewer.images.findIndex(image=>image.index===imageViewer.index)}
+    <div bind:this={imageViewerElement} role="dialog" aria-modal="true" aria-label="Attached image" tabindex="-1" on:keydown={imageViewerKeydown} class="absolute inset-0 z-[60] bg-[#080b12] flex flex-col min-h-0">
+      <header class="shrink-0 px-4 py-2 flex items-center justify-between gap-2 border-b border-white/10"><p class="text-[14px] text-gray-300">Image {position+1}{imageViewer.images.length>1?' of '+imageViewer.images.length:''}</p><button type="button" aria-label="Close image preview" class="min-w-[44px] min-h-[44px] rounded-lg text-[22px] hover:bg-white/5" on:click={()=>closeImageViewer()}>×</button></header>
+      <div class="flex-1 min-h-0 p-3 flex items-center justify-center overflow-auto">
+        {#if preview?.status==='ready'}{#key preview.url}<img src={preview.url} alt={'Attached image '+(imageViewer.index+1)+' enlarged'} class="max-w-full max-h-full object-contain" on:error={event=>chat.imageFailed(key,event.currentTarget.src)} />{/key}
+        {:else if preview?.status==='error'}<div class="text-center text-[14px] text-gray-400"><p>Image unavailable</p><button type="button" aria-label="Retry image preview" class="min-h-[44px] underline text-gray-200" on:click={()=>chat.loadImage(imageViewer.messageId,imageViewer.index,true)}>Retry</button></div>
+        {:else}<p role="status" class="text-[14px] text-gray-400">Loading image…</p>{/if}
+      </div>
+      {#if imageViewer.images.length>1}<footer class="shrink-0 flex items-center justify-between px-4 py-2 border-t border-white/10"><button type="button" aria-label="Previous image" class="min-h-[44px] px-3 rounded-lg disabled:opacity-30" disabled={position<=0} on:click={event=>stepImageViewer(-1,event.currentTarget)}>← Previous</button><button type="button" aria-label="Next image" class="min-h-[44px] px-3 rounded-lg disabled:opacity-30" disabled={position>=imageViewer.images.length-1} on:click={event=>stepImageViewer(1,event.currentTarget)}>Next →</button></footer>{/if}
+    </div>
+  {/if}
   {#if subagentsOpen}
     <div bind:this={subagentsElement} on:keydown={subagentsKeydown} tabindex="-1" class="absolute inset-0 z-50 bg-[#0a0e1a] flex flex-col min-h-0" role="dialog" aria-modal="true" aria-label="Subagent activity">
       <header class="shrink-0 px-4 py-3 border-b border-white/10 flex items-center justify-between gap-3"><div><h2 class="text-[18px] font-medium">Subagents</h2><p class="text-[13px] text-gray-400">{subagentSummary}{snap?.state==='idle' && subagentFeed?.active_count ? ' · Parent is idle' : ''}</p></div><button type="button" class="min-w-[44px] min-h-[44px] rounded-lg" aria-label="Close subagent activity" on:click={closeSubagents}>×</button></header>

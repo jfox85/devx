@@ -18,3 +18,7 @@ test('registry components must be private regular files, never symlinks',t=>{
  symlinkSync(join(dir,'1.json'),join(dir,'3.json'));assert.throws(()=>readPrivateRegistry(dir,'%3'));
  const alternate=join(dir,'linked');symlinkSync(dir,alternate);assert.throws(()=>readPrivateRegistry(alternate,'%1'));
 });
+test('image reads are limited to exact current identity and safe image metadata',()=>{
+ const request={...base,operation:'request',instance:'launch',session_id:'pi-one',method:'GET',path:'/image?instance=launch&session_id=pi-one&history_generation=0&message_id=live%3A1&index=0'};assert.doesNotThrow(()=>validateContainerRequest(request));
+ for(const path of [request.path+'&index=1',request.path+'&path=/etc/passwd',request.path.replace('index=0','index=8'),request.path.replace('instance=launch','instance=other'),request.path.replace('history_generation=0','history_generation=-1'),request.path.replace('message_id=live%3A1','message_id=../../secret')])assert.throws(()=>validateContainerRequest({...request,path}));
+});

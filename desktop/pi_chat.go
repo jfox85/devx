@@ -31,14 +31,18 @@ var nativePiChatRequestID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[
 
 // NativePiChatRequest selects a fixed operation, never an arbitrary URL.
 type NativePiChatRequest struct {
-	Operation string `json:"operation"`
-	Session   string `json:"session"`
-	Window    int    `json:"window"`
-	Instance  string `json:"instance,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	Payload   string `json:"payload,omitempty"`
-	Before    string `json:"before,omitempty"`
-	Limit     int    `json:"limit,omitempty"`
+	SessionID         string `json:"session_id,omitempty"`
+	HistoryGeneration int64  `json:"history_generation,omitempty"`
+	MessageID         string `json:"message_id,omitempty"`
+	ImageIndex        int    `json:"index,omitempty"`
+	Operation         string `json:"operation"`
+	Session           string `json:"session"`
+	Window            int    `json:"window"`
+	Instance          string `json:"instance,omitempty"`
+	RequestID         string `json:"request_id,omitempty"`
+	Payload           string `json:"payload,omitempty"`
+	Before            string `json:"before,omitempty"`
+	Limit             int    `json:"limit,omitempty"`
 }
 type NativePiChatResponse struct {
 	Status int    `json:"status"`
@@ -84,6 +88,16 @@ func nativePiChatURL(addr string, arg NativePiChatRequest) (string, string, erro
 				query.Set("before", arg.Before)
 			}
 		}
+	case "image":
+		if !nativePiChatID.MatchString(arg.Instance) || !nativePiChatID.MatchString(arg.SessionID) || !regexp.MustCompile(`^[A-Za-z0-9:._-]{1,256}$`).MatchString(arg.MessageID) || arg.ImageIndex < 0 || arg.ImageIndex > 7 || arg.HistoryGeneration < 0 || arg.HistoryGeneration > 9007199254740991 {
+			return "", "", fmt.Errorf("invalid Pi image target")
+		}
+		path = "/api/pi-chat/image"
+		query.Set("instance", arg.Instance)
+		query.Set("session_id", arg.SessionID)
+		query.Set("message_id", arg.MessageID)
+		query.Set("history_generation", strconv.FormatInt(arg.HistoryGeneration, 10))
+		query.Set("index", strconv.Itoa(arg.ImageIndex))
 	case "command":
 		path = "/api/pi-chat/commands"
 		method = "POST"

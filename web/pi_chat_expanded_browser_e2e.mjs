@@ -8,6 +8,8 @@ const [baseURL, outputDir] = process.argv.slice(2);
 mkdirSync(outputDir, { recursive: true });
 const queueOutputDir=join(outputDir,'..','..','queue');
 mkdirSync(queueOutputDir,{recursive:true});
+const imageOutputDir=join(outputDir,'..','..','sent-images');
+mkdirSync(imageOutputDir,{recursive:true});
 writeFileSync(join(outputDir,'progress.log'),'');
 const progress=message=>{appendFileSync(join(outputDir,'progress.log'),message+'\n');console.log(message)};
 const browser = await chromium.launch();
@@ -147,14 +149,115 @@ try {
  await expect(page.getByLabel('Attachments')).toContainText('pixel.png');
  await expect(page.getByLabel('Attachments')).toContainText('notes.md');
  await page.screenshot({path:join(outputDir,'attachments-mobile.png')});
+ let releasePendingImage,continuedPendingImage;
+ const pendingImageHold=new Promise(resolve=>{releasePendingImage=resolve});
+ const pendingImageContinued=new Promise(resolve=>{continuedPendingImage=resolve});
+ const holdImageSend=async route=>{const command=route.request().method()==='POST'?route.request().postDataJSON():null;if(command?.action==='send'&&command.text==='ATTACHMENT_E2E please inspect the attached context'){await pendingImageHold;await route.continue();continuedPendingImage();return}return route.continue()};
+ await page.route('**/api/pi-chat/commands?**',holdImageSend);
+ const beforePendingImageCount=(await snapshot()).messages.filter(message=>message.role==='user').length;
  await submit('ATTACHMENT_E2E please inspect the attached context');
+ const sendingImage=page.getByRole('img',{name:'Sending image 1',exact:true});
+ await expect(sendingImage).toBeVisible();await expect.poll(()=>sendingImage.evaluate(node=>node.complete&&node.naturalWidth===16)).toBe(true);
+ expect((await snapshot()).messages.filter(message=>message.role==='user').length).toBe(beforePendingImageCount);
+ await page.screenshot({path:join(imageOutputDir,'pending-image-mobile.png')});
+ releasePendingImage();await pendingImageContinued;await page.unroute('**/api/pi-chat/commands?**',holdImageSend);
+ progress('EXPANDED: pending local image visible before actual POST release without duplicate delivery');
  await expect(page.getByText('ATTACHMENT_INPUT:1:true',{exact:true})).toBeVisible();
  await idle();
  const attachmentPost=commandPosts.find(command=>command.text?.startsWith('ATTACHMENT_E2E'));
  expect(attachmentPost.images).toHaveLength(1);expect(attachmentPost.attachments).toHaveLength(1);
  expect(attachmentPost.attachments[0].text).toBe('fixture notes content\nA second line.\n');
- expect((await snapshot()).messages.some(message=>message.role==='user'&&message.text.includes('[Image]'))).toBe(true);
+ const imageSnapshot=await snapshot();
+ const firstImageMessage=imageSnapshot.messages.find(message=>message.role==='user'&&message.text.startsWith('ATTACHMENT_E2E please inspect'));
+ expect(firstImageMessage.images).toEqual([{index:0,mime_type:'image/png'}]);
+ expect(firstImageMessage.text).not.toContain('[Image]');
+ expect(JSON.stringify(imageSnapshot)).not.toContain(png.toString('base64'));
+ const imageArticle=id=>page.locator('[data-message-id="'+id+'"]');
+ const loadedImage=async(image)=>{await expect(image).toBeVisible();await expect.poll(()=>image.evaluate(node=>node.complete&&node.naturalWidth===16&&node.naturalHeight===16)).toBe(true)};
+ const imageURL=(state,messageId,index)=>baseURL+'/api/pi-chat/image?'+new URLSearchParams({name:'pi-chat-e2e',window:'0',instance:state.instance,session_id:state.session_id,history_generation:String(state.history_generation),message_id:messageId,index:String(index)});
+ await imageArticle(firstImageMessage.id).scrollIntoViewIfNeeded();
+ await loadedImage(imageArticle(firstImageMessage.id).locator('img'));
+ await expect(imageArticle(firstImageMessage.id)).not.toContainText('[Image]');
+ const actualImageResponse=await context.request.get(imageURL(imageSnapshot,firstImageMessage.id,0));
+ expect(actualImageResponse.status()).toBe(200);
+ const actualImage=await actualImageResponse.json();expect(actualImage.mime_type).toBe('image/png');
+ expect(Buffer.from(actualImage.data,'base64').subarray(0,8)).toEqual(png.subarray(0,8));
+ const staleImageResponse=await context.request.get(imageURL({...imageSnapshot,history_generation:imageSnapshot.history_generation+1},firstImageMessage.id,0));
+ expect(staleImageResponse.status()).toBe(409);
+ const firstImageButton=imageArticle(firstImageMessage.id).getByRole('button',{name:'Open attached image 1',exact:true});
+ await firstImageButton.click();
+ const imageViewer=page.getByRole('dialog',{name:'Attached image',exact:true});
+ await expect(imageViewer).toBeVisible();await loadedImage(imageViewer.locator('img'));
+ await page.screenshot({path:join(imageOutputDir,'image-viewer-mobile.png')});
+ await imageViewer.getByRole('button',{name:'Close image preview',exact:true}).click();
+ await expect(imageViewer).toHaveCount(0);await expect(firstImageButton).toBeFocused();
+ await firstImageButton.click();await expect(imageViewer).toBeVisible();
+ await page.keyboard.press('Escape');await expect(imageViewer).toHaveCount(0);await expect(firstImageButton).toBeFocused();
+ await page.screenshot({path:join(imageOutputDir,'sent-image-mobile.png')});
  await expect(page.getByLabel('Attachments')).toHaveCount(0);
+ // Persisted image reads survive a full browser/controller reconstruction.
+ await page.reload();await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
+ await imageArticle(firstImageMessage.id).scrollIntoViewIfNeeded();
+ await loadedImage(imageArticle(firstImageMessage.id).locator('img'));
+ const bluePNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGNQi7pEEmIY1TCqYfhqAAAFW1IQV/GTpAAAAABJRU5ErkJggg==','base64');
+ const beforeImageOnly=await snapshot();
+ await page.getByLabel('Choose images',{exact:true}).setInputFiles([{name:'green.png',mimeType:'image/png',buffer:png},{name:'blue.png',mimeType:'image/png',buffer:bluePNG}]);
+ await expect(page.getByLabel('Remove blue.png',{exact:true})).toBeVisible();
+ await composer.fill('');await page.getByRole('button',{name:'Send',exact:true}).click();
+ await expect.poll(async()=> (await snapshot()).messages.filter(message=>message.role==='user').length).toBe(beforeImageOnly.messages.filter(message=>message.role==='user').length+1);
+ await idle();
+ const imageOnlySnapshot=await snapshot();
+ const imageOnlyMessage=[...imageOnlySnapshot.messages].reverse().find(message=>message.role==='user');
+ expect(imageOnlyMessage.text.trim()).toBe('');
+ expect(imageOnlyMessage.images).toEqual([{index:0,mime_type:'image/png'},{index:1,mime_type:'image/png'}]);
+ const imageOnlyArticle=imageArticle(imageOnlyMessage.id);
+ await imageOnlyArticle.scrollIntoViewIfNeeded();await expect(imageOnlyArticle.locator('img')).toHaveCount(2);
+ await loadedImage(imageOnlyArticle.locator('img').nth(0));await loadedImage(imageOnlyArticle.locator('img').nth(1));
+ const imageOnlyData=await Promise.all([0,1].map(async index=>{const response=await context.request.get(imageURL(imageOnlySnapshot,imageOnlyMessage.id,index));expect(response.status()).toBe(200);return response.json()}));
+ expect(imageOnlyData[0].data).toBe(actualImage.data);
+ expect(imageOnlyData[0].data).not.toBe(imageOnlyData[1].data);
+ expect(Buffer.from(imageOnlyData[0].data,'base64').subarray(0,8)).toEqual(png.subarray(0,8));
+ expect(Buffer.from(imageOnlyData[1].data,'base64').subarray(0,8)).toEqual(bluePNG.subarray(0,8));
+ for(const width of [320,390,1280]){
+  await page.setViewportSize({width,height:844});await imageOnlyArticle.scrollIntoViewIfNeeded();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+  await page.screenshot({path:join(imageOutputDir,`image-only-${width}.png`)});
+ }
+ await page.setViewportSize({width:390,height:844});
+ await imageOnlyArticle.screenshot({path:join(imageOutputDir,'image-only-message-closeup.png')});
+ const firstOnlyButton=imageOnlyArticle.getByRole('button',{name:'Open attached image 1',exact:true});
+ await firstOnlyButton.click();await expect(imageViewer).toBeVisible();
+ await loadedImage(imageViewer.locator('img'));const firstPreviewURL=await imageViewer.locator('img').getAttribute('src');
+ await expect(imageViewer.getByRole('button',{name:'Previous image',exact:true})).toBeDisabled();
+ await imageViewer.getByRole('button',{name:'Next image',exact:true}).click();
+ await expect(imageViewer).toContainText('Image 2 of 2');await loadedImage(imageViewer.locator('img'));
+ expect(await imageViewer.locator('img').getAttribute('src')).not.toBe(firstPreviewURL);
+ await expect(imageViewer.getByRole('button',{name:'Next image',exact:true})).toBeDisabled();
+ const closeImage=imageViewer.getByRole('button',{name:'Close image preview',exact:true});
+ await expect(closeImage).toBeFocused();
+ for(const key of ['Tab','Tab','Shift+Tab']){await page.keyboard.press(key);expect(await imageViewer.evaluate(node=>node.contains(document.activeElement))).toBe(true)}
+ await imageViewer.getByRole('button',{name:'Previous image',exact:true}).click();
+ await expect(imageViewer).toContainText('Image 1 of 2');await expect(closeImage).toBeFocused();
+ for(const key of ['Tab','Shift+Tab']){await page.keyboard.press(key);expect(await imageViewer.evaluate(node=>node.contains(document.activeElement))).toBe(true)}
+ await page.keyboard.press('ArrowRight');await expect(imageViewer).toContainText('Image 2 of 2');
+ await page.keyboard.press('ArrowLeft');await expect(imageViewer).toContainText('Image 1 of 2');
+ await page.keyboard.press('Escape');await expect(imageViewer).toHaveCount(0);await expect(firstOnlyButton).toBeFocused();
+ // Reconstruct the controller while one legitimate image read is unavailable.
+ const unavailableImage=async route=>{const url=new URL(route.request().url());if(url.searchParams.get('message_id')===imageOnlyMessage.id&&url.searchParams.get('index')==='1')return route.fulfill({status:404,json:{error:'Image unavailable'}});return route.continue()};
+ await page.route('**/api/pi-chat/image?**',unavailableImage);
+ await page.reload();await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
+ await imageOnlyArticle.scrollIntoViewIfNeeded();
+ const retryImage=imageOnlyArticle.getByRole('button',{name:'Retry attached image 2',exact:true});
+ await expect(retryImage).toBeVisible();await expect(imageOnlyArticle).toContainText('Image unavailable');
+ await loadedImage(imageOnlyArticle.locator('img'));
+ await page.screenshot({path:join(imageOutputDir,'unavailable-image-mobile.png')});
+ const beforeImageRetryPosts=commandPosts.length;
+ await page.unroute('**/api/pi-chat/image?**',unavailableImage);await retryImage.click();
+ await expect(imageOnlyArticle.locator('img')).toHaveCount(2);await loadedImage(imageOnlyArticle.locator('img').nth(1));
+ expect(commandPosts.length).toBe(beforeImageRetryPosts);
+ progress('EXPANDED: image modal close/Escape/navigation restore focus, unavailable image retry reads without resending');
+
+ progress('EXPANDED: actual sent thumbnails load valid bytes, survive reload, and preserve two ordered image-only attachments');
  // Hide a real accepted attachment send's HTTP reply and receipt lookups.
  // Reload must retain the one durable file copy + receipt identity, and
  // reconciliation must clear uncertainty without ever POSTing it again.
@@ -180,6 +283,10 @@ try {
  await expect(page.getByLabel('Remove durable.png',{exact:true})).toHaveCount(0);
  await expect(composer).toHaveValue('new draft survives the interrupted upload');
  expect(commandPosts.filter(command=>command.text===uncertainText)).toHaveLength(1);
+ const uncertainImageMessage=(await snapshot()).messages.find(message=>message.role==='user'&&message.text.startsWith(uncertainText));
+ expect(uncertainImageMessage.images).toHaveLength(1);
+ await imageArticle(uncertainImageMessage.id).scrollIntoViewIfNeeded();
+ await loadedImage(imageArticle(uncertainImageMessage.id).locator('img'));
  progress('EXPANDED: ambiguous attachment reload retained receipt/files/draft and reconciled without duplicate POST');
  // DevX owns these follow-ups until Pi is idle, so edits/removals must
  // never deliver obsolete text into Pi's native queue.
@@ -278,6 +385,10 @@ try {
  await expect(page.getByRole('button',{name:/Pi · HISTORY_ITEM_000/})).toBeVisible();
  await page.getByRole('button',{name:/Pi · HISTORY_ITEM_000/}).click();
  await expect(page.getByText('HISTORY_ITEM_000 — preserved older conversation',{exact:true})).toBeVisible();
+ await imageArticle(firstImageMessage.id).scrollIntoViewIfNeeded();
+ await loadedImage(imageArticle(firstImageMessage.id).locator('img'));
+ await page.screenshot({path:join(imageOutputDir,'older-image-mobile.png')});
+ progress('EXPANDED: actual sent image remains readable after older-history pagination');
  progress('EXPANDED: older history and loaded-history search passed');
  for(const width of [320,390,768]){
   await page.setViewportSize({width,height:844});
@@ -301,6 +412,7 @@ try {
  await expect.poll(async()=>{const current=await snapshot();return current?.session_id&&current.session_id!==previous.session_id},{timeout:15000}).toBe(true);
  await expect.poll(async()=> (await snapshot())?.messages.length,{timeout:15000}).toBe(0);
  await expect(page.getByText('Started a new conversation',{exact:true})).toBeVisible({timeout:15000});
+ await expect(page.getByRole('article',{name:'Your message',exact:true}).locator('img')).toHaveCount(0);
  await composer.fill('after the new session');
  await expect(composer).toHaveValue('after the new session');
  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled({timeout:15000});
@@ -308,6 +420,20 @@ try {
  await expect.poll(async()=> (await snapshot()).messages.filter(message=>message.role==='user'&&message.text==='after the new session').length,{timeout:15000}).toBe(1);
  await idle();
  expect((await snapshot()).messages.filter(message=>message.role==='user')).toHaveLength(1);
+ if(process.env.DEVX_PI_CHAT_PROOF_IMAGE){
+  await page.getByLabel('Choose images',{exact:true}).setInputFiles(process.env.DEVX_PI_CHAT_PROOF_IMAGE);
+  await expect(page.getByLabel('Attachments')).toBeVisible();
+  await submit('Display this image in Chat');await idle();
+  await expect.poll(async()=> (await snapshot()).messages.some(message=>message.role==='user'&&message.text==='Display this image in Chat'&&message.images?.length===1)).toBe(true);
+  const proofMessage=(await snapshot()).messages.find(message=>message.role==='user'&&message.text==='Display this image in Chat');
+  const proofArticle=imageArticle(proofMessage.id);await proofArticle.scrollIntoViewIfNeeded();
+  const proofImage=proofArticle.getByRole('img',{name:'Attached image 1',exact:true});
+  await expect(proofImage).toBeVisible();await expect.poll(()=>proofImage.evaluate(node=>node.complete&&node.naturalWidth>0&&node.naturalHeight>0)).toBe(true);
+  await proofArticle.screenshot({path:join(imageOutputDir,'real-image-message-closeup.png')});
+  await page.screenshot({path:join(imageOutputDir,'real-image-mobile.png')});
+  progress('EXPANDED: provided local proof image displayed from actual Pi transcript using only local faux provider');
+ }
+
  progress('EXPANDED: new Pi session reconnected, cleared only native/new receipt, and accepted the next Send exactly once');
  expect(errors).toEqual([]);
  console.log('Expanded actual Pi mobile e2e passed: native commands, question responses, controls, attachments, queue, older history/search, responsive layout and /new identity rotation.');

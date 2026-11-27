@@ -103,6 +103,17 @@ async function actualPiVersion() {
   }catch{/* Older hosts or unavailable public exports omit the version. */}
 }
 
+const MESSAGE_IMAGE_LIMIT=2*1024*1024;
+function previewRaster(part) {
+  if(part?.type!=='image'||!['image/png','image/jpeg','image/gif','image/webp'].includes(part.mimeType)||typeof part.data!=='string'||!part.data.length||part.data.length>4*Math.ceil(MESSAGE_IMAGE_LIMIT/3)||part.data.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(part.data))return null;
+  const padding=part.data.endsWith('==')?2:part.data.endsWith('=')?1:0;
+  if(part.data.length/4*3-padding>MESSAGE_IMAGE_LIMIT||Buffer.from(part.data.slice(-4),'base64').toString('base64')!==part.data.slice(-4))return null;
+  const bytes=Buffer.from(part.data.slice(0,16),'base64');
+  const valid=part.mimeType==='image/png'?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])):part.mimeType==='image/jpeg'?bytes[0]===255&&bytes[1]===216&&bytes[2]===255:part.mimeType==='image/gif'?/^GIF8[79]a$/.test(bytes.subarray(0,6).toString()):bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';
+  return valid?part:null;
+}
+function previewFailure(status,message){return Object.assign(new Error(message),{status});}
+
 export class ChatSession {
   constructor(pi, ctx, { instance, receiptPath, supportedThinkingLevels, agentVersion, readOnly=false, managedState=null, queueOwner='local' }) {
     this.origin=new AsyncLocalStorage();this.supportedThinkingLevels=supportedThinkingLevels;
@@ -110,7 +121,7 @@ export class ChatSession {
     this.readOnly=readOnly;this.managedState=managedState;this.runtimeVersion=pi.__devxRuntimeVersion;this.runtimeUpdate=this.runtimeVersion?{state:'current',current_version:this.runtimeVersion}:null;
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
     this.receiptPath=receiptPath;this.queueOwner=queueOwner;this.queuePath=join(dirname(receiptPath),'owned-'+createHash('sha256').update(queueOwner+'\0'+this.sessionId).digest('hex').slice(0,32)+'.queue.json');this.settledReady=ctx.isIdle();this.followups=[];this.queuePaused=false;this.disposed=false;this.queueTimer=null; this.receipts={}; this.revision=1; this.live=[];
-    this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];
+    this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];this.imageSources=new Map();
     this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
     this.syncHistory();if(!this.readOnly){this.restoreQueue();this.installQuestions(ctx);}
     this.subagentObserver=new SubagentObserver(pi,{getContext:()=>this.ctx,randomId:randomUUID,onChange:()=>{this.revision++;}});
@@ -174,6 +185,7 @@ export class ChatSession {
     try{this.origin.run(item.id,()=>this.pi.sendUserMessage(content));}catch{item.status='unknown';item.error='Delivery is uncertain. Check Terminal before dismissing.';this.queuePaused=true;this.pending=null;try{this.persistQueue()}catch{}this.revision++;}
   }
   syncHistory() {
+    this.imagePriorSources=this.imageSources;this.imageSources=new Map();
     this.history = this.ctx.sessionManager.getBranch().flatMap(entry => {
       const timestamp=timestampOf(undefined,entry.timestamp);
       if (entry.type === 'message') return [this.message(entry.message, entry.id, entry.timestamp)];
@@ -181,15 +193,33 @@ export class ChatSession {
       if (entry.type === 'compaction' || entry.type === 'branch_summary') return [{id:entry.id,role:'assistant',...(timestamp ? {timestamp} : {}),text:`[${entry.type === 'compaction' ? 'Context compacted' : 'Branch summary'}]\n${entry.summary ?? ''}`}];
       return [];
     }).filter(Boolean);
-    this.live=[];
+    this.imagePriorSources=null;this.live=[];
     this.historyLeaf=this.ctx.sessionManager.getLeafId?.()??this.ctx.sessionManager.getBranch().at(-1)?.id??null;
   }
   message(m, id, entryTimestamp) {
     if (!m || !['user','assistant','toolResult','custom'].includes(m.role) || (m.role==='custom' && m.display===false)) return null;
     const tool=m.role==='toolResult';
     const timestamp=timestampOf(m.timestamp,entryTimestamp);
-    const text=textOf(m.content) || (m.errorMessage ? m.errorMessage : '');
-    return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(timestamp ? {timestamp} : {}),...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
+    let text=textOf(m.content) || (m.errorMessage ? m.errorMessage : '');
+    const images=[],sources=new Map();
+    if(m.role==='user'&&Array.isArray(m.content)){
+      let index=-1;
+      text=m.content.map(part=>{if(part?.type==='text')return typeof part.text==='string'?part.text:'';if(part?.type!=='image')return '';index++;const image=index<8?previewRaster(part):null;if(!image)return '[Image]';images.push({index,mime_type:image.mimeType});sources.set(index,{type:'image',mimeType:image.mimeType,data:image.data});return '';}).filter(Boolean).join('\n');
+    }
+    if(m.role==='user'&&id){const previous=this.imageSources.get(id)??this.imagePriorSources?.get(id);if(previous&&(previous.size!==sources.size||[...previous].some(([index,image])=>image.data!==sources.get(index)?.data||image.mimeType!==sources.get(index)?.mimeType)))this.historyGeneration++;if(sources.size)this.imageSources.set(id,sources);else this.imageSources.delete(id);}
+
+    return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(images.length?{images}:{}),...(timestamp ? {timestamp} : {}),...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
+  }
+  image(query) {
+    this.snapshot();
+    if(query.instance!==this.instance||query.session_id!==this.sessionId||this.ctx.sessionManager.getSessionId()!==this.sessionId||query.history_generation!==this.historyGeneration)throw previewFailure(409,'Pi conversation or history changed');
+    if(typeof query.message_id!=='string'||!/^[A-Za-z0-9:._-]{1,256}$/.test(query.message_id)||!Number.isInteger(query.index)||query.index<0||query.index>7)throw previewFailure(400,'Invalid image target');
+    const entry=this.ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.id===query.message_id&&entry.message?.role==='user');
+    let part;
+    if(entry)part=this.imageSources.get(query.message_id)?.get(query.index);
+    else if(this.live.some(message=>message.id===query.message_id&&message.role==='user'))part=this.imageSources.get(query.message_id)?.get(query.index);
+    const image=previewRaster(part);if(!image)throw previewFailure(404,'Image is unavailable');
+    return {instance:this.instance,session_id:this.sessionId,history_generation:this.historyGeneration,message_id:query.message_id,index:query.index,mime_type:image.mimeType,data:image.data};
   }
   snapshot() {
     // Some Pi versions persist extension-command output without forwarding
@@ -219,7 +249,7 @@ export class ChatSession {
     if(this.runtimeVersion&&!this.readOnly&&!process.env.DEVX_PI_AGENT_ID&&!process.env.DEVX_PI_CHAT_CONTAINER_ID){snapshot.capabilities.runtime_updates=true;snapshot.bridge_update=this.runtimeUpdate;}
     else if(!this.readOnly)snapshot.bridge_update={state:'manual',reason:process.env.DEVX_PI_CHAT_CONTAINER_ID?'Container sessions require a manual bridge restart':'Automatic updates need a new launcher connection'};
     snapshot.thinking_level=this.pi.getThinkingLevel?.()??this.ctx.thinkingLevel??'off';
-    snapshot.queue=this.queue.map(q=>({...q}));snapshot.capabilities.subagents=true;snapshot.subagents=this.subagentObserver?.snapshot()??{available:false,state:'unavailable',items:[],active_count:0,omitted:0};
+    snapshot.queue=this.queue.map(q=>({...q}));snapshot.capabilities.subagents=true;snapshot.capabilities.image_previews=true;snapshot.subagents=this.subagentObserver?.snapshot()??{available:false,state:'unavailable',items:[],active_count:0,omitted:0};
     snapshot.history_generation=this.historyGeneration;
     const persisted=new Set(this.history.map(m=>m.id));
     // Reserve the longest possible cursor spelling before fitting the suffix;
@@ -284,7 +314,7 @@ export class ChatSession {
     if(name==='message_update'||name==='message_end') {
       const m=this.message(e.message,'');
       const target=[...this.live].reverse().find(x=>x.role===m?.role && (m?.role!=='tool'||x.id===m.id));
-      if(m&&target) Object.assign(target,m,{id:target.id,...(target.timestamp ? {timestamp:target.timestamp} : {}),streaming:name==='message_update'});
+      if(m&&target){const updated=this.message(e.message,target.id);if(!updated.images)delete target.images;Object.assign(target,updated,{id:target.id,...(target.timestamp ? {timestamp:target.timestamp} : {}),streaming:name==='message_update'});}
     }
     if(name.startsWith('tool_execution_')) {
       this.activity='working';
@@ -594,6 +624,7 @@ export default async function(pi) {
       const url=new URL(req.url,'http://localhost');
       if(req.method==='GET'&&url.pathname==='/snapshot'){try{return reply(200,activeChat.snapshot())}catch{return reply(409,{error:'Pi session changed'})}}
       if(req.method==='GET'&&url.pathname==='/capabilities'){try{return reply(200,activeChat.capabilities())}catch{return reply(409,{error:'Pi session changed'})}}
+      if(req.method==='GET'&&url.pathname==='/image'){const keys=['instance','session_id','history_generation','message_id','index'];if(keys.some(key=>url.searchParams.getAll(key).length!==1)||[...url.searchParams.keys()].some(key=>!keys.includes(key))||!/^\d+$/.test(url.searchParams.get('history_generation'))||! /^[0-7]$/.test(url.searchParams.get('index')))return reply(400,{error:'Invalid image target'});try{return reply(200,activeChat.image({instance:url.searchParams.get('instance'),session_id:url.searchParams.get('session_id'),history_generation:Number(url.searchParams.get('history_generation')),message_id:url.searchParams.get('message_id'),index:Number(url.searchParams.get('index'))}));}catch(error){return reply(error.status??409,{error:error.message})}}
       if(req.method==='GET'&&url.pathname==='/history'){try{return reply(200,activeChat.historyPage({before:url.searchParams.get('before')??undefined,limit:url.searchParams.has('limit')?Number(url.searchParams.get('limit')):50}))}catch(error){return reply(409,{error:String(error.message)})}}
       if(req.method==='GET'&&url.pathname==='/commands') {
         const receipt=activeChat.receipt(url.searchParams.get('request_id'));

@@ -19,6 +19,10 @@ export function validateContainerRequest(r){
   JSON.parse(r.body);
  }else if(u.pathname==='/snapshot'||u.pathname==='/capabilities')keys=[];
  else if(u.pathname==='/history'){keys=['before','limit'];const limit=u.searchParams.get('limit');if(limit!==null&&(!/^\d+$/.test(limit)||Number(limit)<1||Number(limit)>100))throw Error('Invalid history limit');const before=u.searchParams.get('before');if(before!==null&&!ID.test(before))throw Error('Invalid history cursor')}
+ else if(u.pathname==='/image'){
+  keys=['instance','session_id','history_generation','message_id','index'];
+  if(u.searchParams.get('instance')!==r.instance||u.searchParams.get('session_id')!==r.session_id||!/^[A-Za-z0-9:._-]{1,256}$/.test(u.searchParams.get('message_id')??'')||!/^\d+$/.test(u.searchParams.get('history_generation')??'')||!Number.isSafeInteger(Number(u.searchParams.get('history_generation')))||! /^[0-7]$/.test(u.searchParams.get('index')??''))throw Error('Invalid image target');
+ }
  else if(u.pathname==='/commands'){keys=['request_id'];if(!UUID.test(u.searchParams.get('request_id')??''))throw Error('Invalid receipt')}
  else throw Error('Invalid route');
  for(const key of u.searchParams.keys())if(!keys.includes(key)||u.searchParams.getAll(key).length!==1)throw Error('Invalid query');

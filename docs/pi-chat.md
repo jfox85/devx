@@ -204,3 +204,23 @@ the matching model ID (for example, `claude-sonnet-5-5` displays **Claude Sonnet
 5.5**). The picker, current-model header and search use this same label. Existing
 versioned names and custom aliases are preserved; versionless IDs are never
 assigned an invented version. Commands continue to use the exact original ID.
+
+## Sent image previews
+
+Images in user messages appear as thumbnails. Tap one to open the image viewer;
+use Previous/Next or arrow keys for multiple images and Escape or Close to return
+to the thumbnail. Text, timestamps and text-copy controls retain their behavior.
+Image-only sends are supported. Unavailable previews offer a read-only Retry.
+
+Previews also work after reload/reconnect and in earlier loaded history. The
+bridge projects image metadata separately from image bytes; authenticated reads
+are pinned to the exact Pi instance, conversation, branch generation, message and
+image index. Browsers lazy-load previews into a bounded memory-only cache and
+release them on identity changes. No image bytes are added to SSE snapshots.
+Human, managed read-only, native desktop and container image reads use the same
+identity checks. Managed viewers still cannot upload or control Pi.
+
+Supported previews are PNG, JPEG, GIF and WebP up to 2 MiB each, from the first
+eight original image parts of a user message. Unsupported or oversized historical
+images retain the text fallback. Stable-loader Pi sessions receive this bridge
+update at a safe idle boundary; refresh DevX for the frontend.

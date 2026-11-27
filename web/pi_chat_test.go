@@ -21,10 +21,12 @@ import (
 )
 
 type piChatFixture struct {
-	sess     *session.Session
-	registry piChatRegistry
-	calls    atomic.Int32
-	snapshot atomic.Value
+	sess        *session.Session
+	registry    piChatRegistry
+	calls       atomic.Int32
+	snapshot    atomic.Value
+	image       atomic.Value
+	lastCommand atomic.Value
 }
 
 func setupPiChat(t *testing.T) *piChatFixture {
@@ -50,6 +52,7 @@ func setupPiChat(t *testing.T) *piChatFixture {
 		t.Fatal(err)
 	}
 	f.registry = piChatRegistry{Protocol: 1, Instance: "launch-a", SessionID: "pi-session-a", PaneID: "%42", PID: os.Getpid(), Socket: socket, Token: "private-token-abcdefghijklmnopqrstuvwxyz", Worktree: sess.Path, SessionInstance: sess.InstanceID, SessionCreatedAt: sess.CreatedAt.Format(time.RFC3339Nano)}
+	f.image.Store(`{"instance":"launch-a","session_id":"pi-session-a","history_generation":0,"message_id":"m1","index":0,"mime_type":"image/png","data":"` + testChatPNG + `"}`)
 	f.snapshot.Store(`{"instance":"launch-a","session_id":"pi-session-a","revision":1,"state":"idle","model":"faux","messages":[{"id":"m1","role":"assistant","text":"hello"}]}`)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+f.registry.Token {
@@ -57,6 +60,8 @@ func setupPiChat(t *testing.T) *piChatFixture {
 			return
 		}
 		switch r.URL.Path {
+		case "/image":
+			io.WriteString(w, f.image.Load().(string))
 		case "/capabilities":
 			io.WriteString(w, `{"instance":"launch-a","session_id":"pi-session-a","commands":[{"name":"help","source":"builtin","native":true}],"models":[],"thinking_levels":["off","high"]}`)
 		case "/history":
@@ -68,6 +73,7 @@ func setupPiChat(t *testing.T) *piChatFixture {
 				f.calls.Add(1)
 				var body map[string]any
 				json.NewDecoder(r.Body).Decode(&body)
+				f.lastCommand.Store(body)
 				json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": "accepted"})
 			} else {
 				json.NewEncoder(w).Encode(map[string]any{"request_id": r.URL.Query().Get("request_id"), "state": "accepted"})

@@ -52,3 +52,6 @@ test('abort before native dispatch does not send a command after the view closes
   await Promise.resolve();assert.equal(calls,0)
  }finally{delete globalThis.window}
 })
+test('native image reads preserve all identity fences without exposing an arbitrary route',async()=>{
+ const calls=[];globalThis.window={__DEVX_DESKTOP:{},go:{main:{Host:{PiChatRequest:async arg=>{calls.push(arg);return{status:200,body:'{}'}}}}}};try{await piChatFetch('/api/pi-chat/image?name=preview&window=2&instance=one&session_id=pi-one&history_generation=3&message_id=live%3A1&index=0');assert.deepEqual(calls[0],{operation:'image',session:'preview',window:2,instance:'one',session_id:'pi-one',history_generation:3,message_id:'live:1',index:0})}finally{delete globalThis.window}
+});
