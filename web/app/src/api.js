@@ -174,8 +174,8 @@ export async function login(token) {
   localStorage.setItem('devx_authed', '1')
 }
 
-export async function listWindows(sessionName) {
-  const res = await apiFetch('/windows?name=' + encodeURIComponent(sessionName))
+export async function listWindows(sessionName, { signal } = {}) {
+  const res = await apiFetch('/windows?name=' + encodeURIComponent(sessionName), { signal })
   const data = await res.json()
   return data.windows || []
 }
@@ -461,4 +461,12 @@ export function subscribeToEvents(handlers) {
     })
   }
   return () => es.close()
+}
+
+
+export async function getPiChat(sessionName, windowIndex, { signal } = {}) {
+  const params = new URLSearchParams({ name: sessionName, window: String(windowIndex) })
+  const res = await apiFetch('/pi-chat?' + params, { signal })
+  await requireOK(res, 'Could not discover Pi Chat')
+  return res.json()
 }

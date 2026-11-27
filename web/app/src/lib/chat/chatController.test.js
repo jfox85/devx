@@ -1,0 +1,404 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { createPiChatController, MAX_TEXT_BYTES, RECEIPT_GRACE_MS } from './chatController.js'
+import { fakeStorage, makeFakeEventSource, makeFakeFetch, json, deferred, BINDING, snapshot } from './testFakes.js'
+
+const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
+
+function setup({ initial, handler, local = fakeStorage(), session = fakeStorage(), sessionName = 'alpha', windowIndex = 0, onBindingChange } = {}) {
+  const ES = makeFakeEventSource()
+  let n = 0
+  const fetchFn = makeFakeFetch(handler || (() => json({ available: false })))
+  const controller = createPiChatController({
+    sessionName,
+    windowIndex,
+    initial,
+    onBindingChange,
+    deps: {
+      fetch: fetchFn,
+      EventSource: ES,
+      localStorage: local,
+      sessionStorage: session,
+      uuid: () => `req-${++n}`,
+      logger: { warn() {} },
+    },
+  })
+  let state
+  controller.subscribe(s => { state = s })
+  return { controller, ES, fetchFn, local, session, get state() { return state } }
+}
+
+const available = (snap = snapshot(), binding = BINDING) => ({ available: true, binding, snapshot: snap })
+const msgs = (...texts) => texts.map((t, i) => ({ id: `m${i}`, role: i % 2 ? 'assistant' : 'user', text: t }))
+
+describe('createPiChatController — discovery and streaming', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('renders the initial discovery snapshot immediately but enables Send only after the stream opens', async () => {
+    const t = setup({ initial: available(snapshot({ messages: msgs('hi') })) })
+    t.controller.start()
+    t.controller.setDraft('hello')
+    expect(t.state.messages).toHaveLength(1)
+    expect(t.state.connected).toBe(false)
+    expect(t.state.canSend).toBe(false)
+    expect(t.ES.instances).toHaveLength(1)
+    const url = new URL(t.ES.instances[0].url, 'http://x')
+    expect(url.pathname).toBe('/api/pi-chat/events')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ name: 'alpha', window: '0', instance: 'inst-1' })
+    expect(t.ES.instances[0].opts).toEqual({ withCredentials: true })
+
+    t.ES.instances[0].emit('snapshot', snapshot({ revision: 2, messages: msgs('hi', 'yo') }))
+    expect(t.state.connected).toBe(true)
+    expect(t.state.phase).toBe('live')
+    expect(t.state.messages).toHaveLength(2)
+    expect(t.state.canSend).toBe(true)
+  })
+
+  it('discovers on start when no initial value was provided', async () => {
+    const t = setup({ handler: () => json(available()) })
+    t.controller.start()
+    await flush()
+    expect(t.fetchFn.calls[0].path).toBe('/api/pi-chat')
+    expect(t.fetchFn.calls[0].query).toEqual({ name: 'alpha', window: '0' })
+    expect(t.ES.open()).toHaveLength(1)
+  })
+
+  it('complete snapshots replace all messages: reconnect never duplicates', async () => {
+    const t = setup({ initial: available(), handler: () => json(available(snapshot({ revision: 3, messages: msgs('a', 'b') }))) })
+    t.controller.start()
+    t.ES.instances[0].emit('snapshot', snapshot({ revision: 3, messages: msgs('a', 'b') }))
+    t.ES.instances[0].fail()
+    expect(t.ES.instances[0].closed).toBe(true)
+    expect(t.state.connected).toBe(false)
+    expect(t.state.canSend).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(t.ES.open()).toHaveLength(1)
+    t.ES.open()[0].emit('snapshot', snapshot({ revision: 4, messages: msgs('a', 'b', 'c') }))
+    expect(t.state.messages.map(m => m.text)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('reconnect rediscovers a fresh binding, reports it, and ignores the stale stream', async () => {
+    const fresh = { instance: 'inst-2', session_id: 'pi-s2', pane_id: '%3', window_id: '@1' }
+    const onBindingChange = vi.fn()
+    const t = setup({
+      initial: available(),
+      onBindingChange,
+      handler: () => json(available(snapshot({ instance: 'inst-2', session_id: 'pi-s2', revision: 1, messages: msgs('new') }), fresh)),
+    })
+    t.controller.start()
+    const stale = t.ES.instances[0]
+    stale.emit('snapshot', snapshot({ revision: 9, messages: msgs('old') }))
+    stale.fail()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(onBindingChange).toHaveBeenLastCalledWith(fresh)
+    const live = t.ES.open()
+    expect(live).toHaveLength(1)
+    expect(new URL(live[0].url, 'http://x').searchParams.get('instance')).toBe('inst-2')
+    // Revision went backwards but it is a new instance: accept it.
+    live[0].emit('snapshot', snapshot({ instance: 'inst-2', session_id: 'pi-s2', revision: 1, messages: msgs('new') }))
+    expect(t.state.messages.map(m => m.text)).toEqual(['new'])
+    stale.emit('snapshot', snapshot({ revision: 10, messages: msgs('zombie') }))
+    expect(t.state.messages.map(m => m.text)).toEqual(['new'])
+  })
+
+  it('ignores snapshots for another instance and stale revisions on the same instance', () => {
+    const t = setup({ initial: available() })
+    t.controller.start()
+    const es = t.ES.instances[0]
+    es.emit('snapshot', snapshot({ revision: 5, messages: msgs('five') }))
+    es.emit('snapshot', snapshot({ revision: 4, messages: msgs('four') }))
+    es.emit('snapshot', snapshot({ instance: 'other', revision: 6, messages: msgs('other') }))
+    es.emit('snapshot', '{not json')
+    expect(t.state.messages.map(m => m.text)).toEqual(['five'])
+  })
+
+  it('goes live even when the first stream snapshot is older than discovery', () => {
+    const t = setup({ initial: available(snapshot({ revision: 7, messages: msgs('newer') })) })
+    t.controller.start()
+    t.ES.instances[0].emit('snapshot', snapshot({ revision: 6, messages: msgs('older') }))
+    expect(t.state.connected).toBe(true)
+    expect(t.state.messages.map(m => m.text)).toEqual(['newer'])
+  })
+
+  it('offline event disconnects, shows the error and rediscovers', async () => {
+    const t = setup({ initial: available(), handler: () => json({ available: false }) })
+    t.controller.start()
+    t.ES.instances[0].emit('snapshot', snapshot({ messages: msgs('kept') }))
+    t.ES.instances[0].emit('offline', { error: 'pi exited' })
+    expect(t.ES.instances[0].closed).toBe(true)
+    expect(t.state.phase).toBe('offline')
+    expect(t.state.error).toBe('pi exited')
+    expect(t.state.messages).toHaveLength(1) // offline output still visible
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(t.fetchFn.calls.some(c => c.path === '/api/pi-chat')).toBe(true)
+    expect(t.state.phase).toBe('unavailable')
+  })
+
+  it('never holds more than one open EventSource across repeated failures', async () => {
+    const t = setup({ initial: available(), handler: () => json(available()) })
+    t.controller.start()
+    for (let i = 0; i < 4; i++) {
+      t.ES.open()[0].fail()
+      t.controller.wake() // visibility/online wake must not stack streams
+      await vi.advanceTimersByTimeAsync(20000)
+      await flush()
+      expect(t.ES.open().length).toBeLessThanOrEqual(1)
+    }
+    expect(t.ES.open()).toHaveLength(1)
+  })
+
+  it('destroy closes the stream, aborts discovery and stops state updates', async () => {
+    let pending
+    const t = setup({ initial: available(), handler: req => { pending = deferred(req.signal); return pending.promise } })
+    t.controller.start()
+    t.ES.instances[0].fail()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(pending).toBeTruthy()
+    const signal = t.fetchFn.calls.at(-1).signal
+    const before = t.state
+    t.controller.destroy()
+    expect(signal.aborted).toBe(true)
+    expect(t.ES.open()).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(t.ES.instances).toHaveLength(1)
+    expect(t.state).toBe(before)
+  })
+})
+
+describe('createPiChatController — commands', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  function live(opts = {}) {
+    const t = setup({ initial: available(), ...opts })
+    t.controller.start()
+    t.ES.instances[0].emit('snapshot', snapshot({ revision: 2, ...(opts.snap || {}) }))
+    return t
+  }
+
+  it('refuses commands while disconnected', async () => {
+    const t = setup({ initial: available() })
+    t.controller.start()
+    t.controller.setDraft('hi')
+    expect(await t.controller.send()).toBe(false)
+    expect(t.fetchFn.calls).toHaveLength(0)
+  })
+
+  it('persists the pending command before POSTing, then clears it on accept', async () => {
+    let savedDuringPost
+    const t = live({
+      handler: req => {
+        if (req.method === 'POST') {
+          savedDuringPost = JSON.parse(t.session.getItem('devx_pichat_pending_v1:alpha:0'))
+          return json({ request_id: req.body.request_id, state: 'accepted' })
+        }
+        return json({ available: false })
+      },
+    })
+    t.controller.setDraft('hello pi')
+    await t.controller.send()
+    const post = t.fetchFn.calls.find(c => c.method === 'POST')
+    expect(post.path).toBe('/api/pi-chat/commands')
+    expect(post.query).toEqual({ name: 'alpha', window: '0' })
+    expect(post.body).toEqual({ instance: 'inst-1', session_id: 'pi-s1', request_id: 'req-1', action: 'send', text: 'hello pi' })
+    expect(savedDuringPost.command.request_id).toBe('req-1')
+    expect(t.session.getItem('devx_pichat_pending_v1:alpha:0')).toBe(null)
+    expect(t.state.pending).toBe(null)
+    expect(t.state.draft).toBe('')
+    expect(t.state.echo).toBe(null)
+  })
+
+  it('does not clobber a newer draft typed while the send was in flight', async () => {
+    let post
+    const t = live({ handler: req => { post = deferred(); return post.promise } })
+    t.controller.setDraft('first')
+    const sending = t.controller.send()
+    expect(t.state.draft).toBe('')
+    expect(t.state.canSend).toBe(false)
+    t.controller.setDraft('second thought')
+    post.resolve(json({ request_id: 'req-1', state: 'rejected', error: 'busy' }))
+    await sending
+    expect(t.state.draft).toBe('second thought')
+    expect(t.state.error).toMatch(/busy/)
+    expect(t.state.failedText).toBe('first')
+    t.controller.restoreFailed()
+    expect(t.state.draft).toBe('second thought\nfirst')
+  })
+
+  it('restores the draft on rejection when the editor is empty', async () => {
+    const t = live({ handler: () => json({ request_id: 'req-1', state: 'rejected', error: 'Pi is busy' }) })
+    t.controller.setDraft('retry me')
+    await t.controller.send()
+    expect(t.state.draft).toBe('retry me')
+    expect(t.state.error).toBe('Pi is busy')
+    expect(t.state.pending).toBe(null)
+  })
+
+  it('treats network failure as uncertain: persisted, never re-POSTed, resolved via GET receipt', async () => {
+    let receipt = { status: 200, body: { request_id: 'req-1', state: 'unknown' } }
+    const t = live({
+      handler: req => {
+        if (req.method === 'POST') throw new TypeError('network down')
+        if (req.path === '/api/pi-chat/commands') return json(receipt.body, receipt.status)
+        return json({ available: false })
+      },
+    })
+    t.controller.setDraft('maybe sent')
+    await t.controller.send()
+    expect(t.state.pending?.status).toBe('unknown')
+    expect(JSON.parse(t.session.getItem('devx_pichat_pending_v1:alpha:0')).command.text).toBe('maybe sent')
+    t.controller.setDraft('another')
+    expect(t.state.canSend).toBe(false)
+    expect(await t.controller.send()).toBe(false)
+    expect(t.fetchFn.calls.filter(c => c.method === 'POST')).toHaveLength(1)
+
+    await t.controller.checkPending()
+    const get = t.fetchFn.calls.at(-1)
+    expect(get.method).toBe('GET')
+    expect(get.query).toEqual({ name: 'alpha', window: '0', instance: 'inst-1', request_id: 'req-1' })
+    expect(t.state.pending?.status).toBe('unknown')
+
+    receipt = { status: 200, body: { request_id: 'req-1', state: 'accepted' } }
+    await t.controller.checkPending()
+    expect(t.state.pending).toBe(null)
+    expect(t.session.getItem('devx_pichat_pending_v1:alpha:0')).toBe(null)
+    expect(t.fetchFn.calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('a 404 receipt remains uncertain because the original POST may still arrive', async () => {
+    const t = live({
+      handler: req => {
+        if (req.method === 'POST') return json({ error: 'gateway' }, 502)
+        return json({ error: 'not found' }, 404)
+      },
+    })
+    t.controller.setDraft('lost')
+    await t.controller.send()
+    expect(t.state.pending?.status).toBe('unknown')
+    // An early 404 may just mean the POST has not reached the server yet.
+    await t.controller.checkPending()
+    expect(t.state.pending?.status).toBe('unknown')
+    expect(t.state.draft).toBe('')
+    // Continued absence still cannot fence the original POST.
+    await vi.advanceTimersByTimeAsync(RECEIPT_GRACE_MS + 100)
+    await flush()
+    expect(t.state.pending?.status).toBe('unknown')
+    expect(t.state.draft).toBe('')
+    expect(t.fetchFn.calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('a pending command whose instance is gone stays uncertain and can only be dismissed', async () => {
+    const session = fakeStorage()
+    session.setItem('devx_pichat_pending_v1:alpha:0', JSON.stringify({
+      command: { instance: 'dead-inst', session_id: 'pi-s1', request_id: 'old-req', action: 'send', text: 'ghost' },
+      draft: 'ghost', createdAt: 1,
+    }))
+    const t = live({ session, handler: () => json({ error: 'not found' }, 404) })
+    await flush()
+    expect(t.state.pending?.status).toBe('unknown')
+    expect(t.state.pending?.instanceChanged).toBe(true)
+    expect(t.fetchFn.calls.filter(c => c.method === 'POST')).toHaveLength(0)
+    t.controller.dismissPending()
+    expect(t.state.pending).toBe(null)
+    expect(t.state.draft).toBe('ghost')
+    expect(session.getItem('devx_pichat_pending_v1:alpha:0')).toBe(null)
+  })
+
+  it('reconciles a persisted pending command automatically once live (GET, never POST)', async () => {
+    const session = fakeStorage()
+    session.setItem('devx_pichat_pending_v1:alpha:0', JSON.stringify({
+      command: { instance: 'inst-1', session_id: 'pi-s1', request_id: 'old-req', action: 'send', text: 'from before reload' },
+      draft: 'from before reload', createdAt: 1,
+    }))
+    const t = setup({ initial: available(), session, handler: () => json({ request_id: 'old-req', state: 'accepted' }) })
+    t.controller.start()
+    expect(t.state.pending?.status).toBe('unknown')
+    expect(t.fetchFn.calls).toHaveLength(0) // not before the stream is live
+    t.ES.instances[0].emit('snapshot', snapshot())
+    await flush()
+    expect(t.fetchFn.calls[0].method).toBe('GET')
+    expect(t.fetchFn.calls[0].query.request_id).toBe('old-req')
+    expect(t.state.pending).toBe(null)
+  })
+
+  it('a late POST result after destroy leaves reconciliation to the mounted owner', async () => {
+    let post
+    const t = live({ handler: () => { post = deferred(); return post.promise } })
+    t.controller.setDraft('bye')
+    const sending = t.controller.send()
+    const before = t.state
+    t.controller.destroy()
+    expect(t.fetchFn.calls.at(-1).signal?.aborted ?? false).toBe(true)
+    post.resolve(json({ request_id: 'req-1', state: 'accepted' }))
+    await sending
+    expect(t.session.getItem('devx_pichat_pending_v1:alpha:0')).not.toBe(null)
+    expect(t.state).toBe(before)
+  })
+
+  it('stop pins the observed run_id and is unavailable without one', async () => {
+    const t = live({ snap: { state: 'running', run_id: 'run-7' }, handler: () => json({ request_id: 'req-1', state: 'accepted' }) })
+    expect(t.state.canStop).toBe(true)
+    expect(t.state.canSend).toBe(false)
+    await t.controller.stop()
+    const post = t.fetchFn.calls.find(c => c.method === 'POST')
+    expect(post.body).toEqual({ instance: 'inst-1', session_id: 'pi-s1', request_id: 'req-1', action: 'stop', run_id: 'run-7' })
+
+    t.ES.instances[0].emit('snapshot', snapshot({ revision: 9, state: 'running' }))
+    expect(t.state.canStop).toBe(false)
+    expect(await t.controller.stop()).toBe(false)
+  })
+
+  it('surfaces a rejected stop', async () => {
+    const t = live({ snap: { state: 'running', run_id: 'run-7' }, handler: () => json({ request_id: 'req-1', state: 'rejected', error: 'run already finished' }) })
+    await t.controller.stop()
+    expect(t.state.error).toBe('run already finished')
+    expect(t.state.stopping).toBe(false)
+  })
+
+  it('disables Send while Pi is waiting on a UI prompt and over the size limit', () => {
+    const t = live({ snap: { state: 'waiting', waiting: { kind: 'confirm', title: 'Allow bash?' } } })
+    t.controller.setDraft('hi')
+    expect(t.state.canSend).toBe(false)
+    t.ES.instances[0].emit('snapshot', snapshot({ revision: 10 }))
+    expect(t.state.canSend).toBe(true)
+    t.controller.setDraft('x'.repeat(MAX_TEXT_BYTES + 1))
+    expect(t.state.canSend).toBe(false)
+    expect(t.state.tooLong).toBe(true)
+    t.controller.setDraft('   ')
+    expect(t.state.canSend).toBe(false)
+  })
+})
+
+describe('createPiChatController — drafts', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps drafts per Pi session and switches when the binding changes', async () => {
+    const local = fakeStorage()
+    const t = setup({ initial: available(), local, handler: () => json(available(snapshot({ instance: 'inst-2', session_id: 'pi-s2' }), { ...BINDING, instance: 'inst-2', session_id: 'pi-s2' })) })
+    t.controller.start()
+    t.controller.setDraft('for s1')
+    t.ES.instances[0].fail()
+    await vi.advanceTimersByTimeAsync(1000)
+    await flush()
+    expect(t.state.draft).toBe('')
+    t.controller.setDraft('for s2')
+    t.controller.destroy()
+
+    const again = setup({ initial: available(), local })
+    again.controller.start()
+    expect(again.state.draft).toBe('for s1')
+  })
+
+  it('switches drafts when the stream reports a new Pi session in the same instance', () => {
+    const t = setup({ initial: available() })
+    t.controller.start()
+    t.controller.setDraft('old session text')
+    t.ES.instances[0].emit('snapshot', snapshot({ revision: 2, session_id: 'pi-new' }))
+    expect(t.state.draft).toBe('')
+    expect(t.state.binding.session_id).toBe('pi-new')
+  })
+})

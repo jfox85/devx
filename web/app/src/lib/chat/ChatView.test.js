@@ -1,0 +1,198 @@
+// DOM tests for ChatView.svelte. vitest.config.js deliberately omits the
+// Svelte vite plugin, so this test compiles the component itself with
+// svelte/compiler and mounts it with the client runtime (the bare `svelte`
+// specifier resolves to the server build under vitest's node conditions).
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
+import { compile } from 'svelte/compiler'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { join, dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { fakeStorage, makeFakeEventSource, makeFakeFetch, json, BINDING, snapshot } from './testFakes.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const appRoot = resolve(here, '../../..')
+const svelteClient = join(appRoot, 'node_modules/svelte/src/index-client.js')
+
+let ChatView, mount, unmount, flushSync
+
+beforeAll(async () => {
+  const source = readFileSync(join(here, 'ChatView.svelte'), 'utf8')
+  const { js } = compile(source, { generate: 'client', filename: 'ChatView.svelte', dev: false })
+  const code = js.code
+    .replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(svelteClient)}`)
+    .replace(/from ['"](\.\.?\/[^'"]+)['"]/g, (_, rel) => `from ${JSON.stringify(join(here, rel))}`)
+  const outDir = join(appRoot, 'node_modules/.vitest-svelte')
+  mkdirSync(outDir, { recursive: true })
+  const outFile = join(outDir, 'ChatView.compiled.js')
+  writeFileSync(outFile, code)
+  ChatView = (await import(/* @vite-ignore */ outFile)).default
+  ;({ mount, unmount, flushSync } = await import(/* @vite-ignore */ svelteClient))
+})
+
+const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); flushSync() }
+let mounted = []
+
+afterEach(() => {
+  for (const m of mounted) unmount(m.component)
+  mounted = []
+  document.body.innerHTML = ''
+})
+
+function render(props = {}, handler = () => json({ request_id: 'req-1', state: 'accepted' })) {
+  const ES = makeFakeEventSource()
+  const fetchFn = makeFakeFetch(handler)
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const onTerminal = vi.fn()
+  const component = mount(ChatView, {
+    target,
+    props: {
+      sessionName: 'alpha',
+      windowIndex: 0,
+      initial: { available: true, binding: BINDING, snapshot: snapshot() },
+      onTerminal,
+      deps: { fetch: fetchFn, EventSource: ES, localStorage: fakeStorage(), sessionStorage: fakeStorage(), uuid: () => 'req-1', logger: { warn() {} } },
+      ...props,
+    },
+  })
+  flushSync()
+  const m = { component, target, ES, fetchFn, onTerminal }
+  mounted.push(m)
+  return m
+}
+
+const q = (t, sel) => t.querySelector(sel)
+const byLabel = (t, label) => t.querySelector(`[aria-label="${label}"]`)
+const buttonByText = (t, text) => [...t.querySelectorAll('button')].find(b => b.textContent.trim() === text)
+
+function type(el, value) {
+  el.value = value
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  flushSync()
+}
+
+describe('ChatView', () => {
+  it('exposes accessible Message Pi / Send / Terminal controls and gates Send on the live stream', () => {
+    const { target, ES } = render()
+    const box = byLabel(target, 'Message Pi')
+    expect(box?.tagName).toBe('TEXTAREA')
+    const send = buttonByText(target, 'Send') || byLabel(target, 'Send')
+    expect(send).toBeTruthy()
+    expect(byLabel(target, 'Terminal') || buttonByText(target, 'Terminal')).toBeTruthy()
+    type(box, 'hello')
+    expect(send.disabled).toBe(true)
+    expect(target.textContent).toMatch(/connecting/i)
+
+    ES.instances[0].emit('snapshot', snapshot({ revision: 2 }))
+    flushSync()
+    expect(send.disabled).toBe(false)
+    expect(target.textContent).toMatch(/live/i)
+  })
+
+  it('renders message text and markdown safely (no HTML injection)', () => {
+    const { target, ES } = render()
+    ES.instances[0].emit('snapshot', snapshot({
+      revision: 2,
+      messages: [
+        { id: 'u1', role: 'user', text: '<img src=x onerror="window.__pwned=1">' },
+        { id: 'a1', role: 'assistant', text: 'Here **bold** and `code`\n\n```html\n<script>alert(1)</script>\n```\n[bad](javascript:alert(1)) [ok](https://example.com)' },
+      ],
+    }))
+    flushSync()
+    expect(q(target, 'img')).toBe(null)
+    expect(q(target, 'script')).toBe(null)
+    expect(target.textContent).toContain('<img src=x onerror="window.__pwned=1">')
+    expect(q(target, 'strong')?.textContent).toBe('bold')
+    expect(q(target, 'strong').parentElement.textContent.replace(/\s+$/, '')).toMatch(/^Here bold and code$/)
+    expect(q(target, 'pre code')?.textContent).toBe('<script>alert(1)</script>')
+    const links = [...target.querySelectorAll('a')]
+    expect(links).toHaveLength(1)
+    expect(links[0].getAttribute('href')).toBe('https://example.com/')
+    expect(links[0].getAttribute('rel')).toContain('noopener')
+  })
+
+  it('collapses tool activity by default and flags running tools', () => {
+    const { target, ES } = render()
+    ES.instances[0].emit('snapshot', snapshot({
+      revision: 2,
+      state: 'running',
+      run_id: 'run-1',
+      messages: [
+        { id: 't1', role: 'tool', name: 'read', text: 'file body' },
+        { id: 't2', role: 'tool', name: 'bash', text: 'npm test', streaming: true },
+      ],
+    }))
+    flushSync()
+    const details = q(target, 'details')
+    expect(details).toBeTruthy()
+    expect(details.open).toBe(false)
+    expect(q(details, 'summary').textContent).toMatch(/2 tools/)
+    expect(q(details, 'summary').textContent).toMatch(/running/i)
+  })
+
+  it('shows Stop while a run is active and posts a run-bound stop', async () => {
+    const { target, ES, fetchFn } = render()
+    ES.instances[0].emit('snapshot', snapshot({ revision: 2, state: 'running', run_id: 'run-9' }))
+    flushSync()
+    const stop = buttonByText(target, 'Stop') || byLabel(target, 'Stop')
+    expect(stop).toBeTruthy()
+    expect(stop.disabled).toBe(false)
+    stop.click()
+    await flush()
+    expect(fetchFn.calls[0].body).toMatchObject({ action: 'stop', run_id: 'run-9' })
+  })
+
+  it('shows waiting and offline states and keeps the Terminal escape hatch', () => {
+    const { target, ES, onTerminal } = render()
+    ES.instances[0].emit('snapshot', snapshot({ revision: 2, state: 'waiting', waiting: { kind: 'select', title: 'Pick a model' } }))
+    flushSync()
+    expect(target.textContent).toContain('Pick a model')
+    ES.instances[0].emit('offline', { error: 'Pi exited' })
+    flushSync()
+    expect(target.textContent).toMatch(/offline/i)
+    expect(target.textContent).toContain('Pi exited')
+    const term = byLabel(target, 'Terminal') || buttonByText(target, 'Terminal')
+    term.click()
+    expect(onTerminal).toHaveBeenCalled()
+  })
+
+  it('sends with the button, clears the box, and closes the stream on unmount', async () => {
+    const m = render()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 2 }))
+    flushSync()
+    const box = byLabel(m.target, 'Message Pi')
+    type(box, 'ship it')
+    ;(buttonByText(m.target, 'Send') || byLabel(m.target, 'Send')).click()
+    await flush()
+    expect(m.fetchFn.calls[0].body).toMatchObject({ action: 'send', text: 'ship it' })
+    expect(box.value).toBe('')
+    unmount(m.component)
+    mounted = mounted.filter(x => x !== m)
+    expect(m.ES.open()).toHaveLength(0)
+  })
+
+  it('auto-scroll does not re-trigger itself (no reactive scroll loop)', async () => {
+    const { target, ES } = render()
+    const log = target.querySelector('[role="log"]')
+    let writes = 0
+    let value = 0
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => value, set: v => { writes++; value = v } })
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 1000 })
+    ES.instances[0].emit('snapshot', snapshot({ revision: 2, messages: [{ id: 'a', role: 'assistant', text: 'hi' }] }))
+    for (let i = 0; i < 20; i++) await flush()
+    expect(writes).toBeGreaterThan(0)
+    expect(writes).toBeLessThan(5)
+  })
+
+  it('shows an uncertain-send banner instead of offering a resend', async () => {
+    const m = render({}, req => { if (req.method === 'POST') throw new TypeError('offline'); return json({ request_id: 'req-1', state: 'unknown' }) })
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 2 }))
+    flushSync()
+    type(byLabel(m.target, 'Message Pi'), 'did it land?')
+    ;(buttonByText(m.target, 'Send') || byLabel(m.target, 'Send')).click()
+    await flush()
+    expect(m.target.textContent).toMatch(/not sure|may have/i)
+    expect(buttonByText(m.target, 'Check again')).toBeTruthy()
+    expect([...m.target.querySelectorAll('button')].some(b => /resend/i.test(b.textContent))).toBe(false)
+  })
+})

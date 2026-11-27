@@ -32,6 +32,7 @@ import (
 )
 
 func registerAPIRoutes(mux *http.ServeMux) {
+	registerPiChatRoutes(mux)
 	mux.HandleFunc("GET /api/health", handleHealth)
 	mux.HandleFunc("POST /api/login", handleLogin)
 	mux.HandleFunc("GET /api/sessions", handleListSessions)

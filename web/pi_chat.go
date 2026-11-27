@@ -1,0 +1,356 @@
+package web
+
+// Pi chat is a second view of an opt-in interactive Pi, never another Pi
+// process. Capability is proved by the selected pane and its private socket;
+// a window title or foreground process name alone never enables this API.
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jfox85/devx/session"
+)
+
+const piChatMaxSnapshot = 4 << 20
+const piChatMaxText = 64 << 10
+
+var piChatStableID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var piChatRequestID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var piChatPaneID = regexp.MustCompile(`^%[0-9]+$`)
+var piChatWindowID = regexp.MustCompile(`^@[0-9]+$`)
+var piChatSocket = regexp.MustCompile(`^/tmp/devx-pi-chat-[A-Za-z0-9_-]+\.sock$`)
+
+type piChatRegistry struct {
+	Protocol         int    `json:"protocol"`
+	Instance         string `json:"instance"`
+	SessionID        string `json:"session_id"`
+	PaneID           string `json:"pane_id"`
+	PID              int    `json:"pid"`
+	Socket           string `json:"socket"`
+	Token            string `json:"token"`
+	Worktree         string `json:"worktree"`
+	SessionInstance  string `json:"session_instance"`
+	SessionCreatedAt string `json:"session_created_at"`
+}
+type piChatBinding struct {
+	Instance  string `json:"instance"`
+	SessionID string `json:"session_id"`
+	PaneID    string `json:"pane_id"`
+	WindowID  string `json:"window_id"`
+}
+type piChatMessage struct {
+	ID        string `json:"id"`
+	Role      string `json:"role"`
+	Text      string `json:"text"`
+	Name      string `json:"name,omitempty"`
+	Error     bool   `json:"error,omitempty"`
+	Streaming bool   `json:"streaming,omitempty"`
+}
+type piChatWaiting struct {
+	Kind  string `json:"kind"`
+	Title string `json:"title,omitempty"`
+}
+type piChatSnapshot struct {
+	Instance  string          `json:"instance"`
+	SessionID string          `json:"session_id"`
+	Revision  int64           `json:"revision"`
+	State     string          `json:"state"`
+	Model     string          `json:"model"`
+	RunID     string          `json:"run_id,omitempty"`
+	Messages  []piChatMessage `json:"messages"`
+	Waiting   *piChatWaiting  `json:"waiting,omitempty"`
+	Truncated bool            `json:"truncated,omitempty"`
+}
+type piChatCommand struct {
+	Instance  string `json:"instance"`
+	SessionID string `json:"session_id"`
+	RequestID string `json:"request_id"`
+	Action    string `json:"action"`
+	Text      string `json:"text,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+}
+type piChatReceipt struct {
+	RequestID string `json:"request_id"`
+	State     string `json:"state"`
+	Error     string `json:"error,omitempty"`
+}
+type piChatConnection struct {
+	registry piChatRegistry
+	binding  piChatBinding
+}
+
+var errPiChatUnavailable = errors.New("Pi chat is unavailable for this pane")
+
+func registerPiChatRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/pi-chat", handlePiChatDiscovery)
+	mux.HandleFunc("GET /api/pi-chat/events", handlePiChatEvents)
+	mux.HandleFunc("POST /api/pi-chat/commands", handlePiChatCommand)
+	mux.HandleFunc("GET /api/pi-chat/commands", handlePiChatReceipt)
+}
+
+// piChatTarget validates user input separately from capability discovery.
+func piChatTarget(w http.ResponseWriter, r *http.Request) (string, string, bool) {
+	name, window := r.URL.Query().Get("name"), r.URL.Query().Get("window")
+	index, err := strconv.Atoi(window)
+	if !session.IsValidSessionName(name) || err != nil || index < 0 || strconv.Itoa(index) != window {
+		writeJSON(w, 400, map[string]string{"error": "valid name and numeric window required"})
+		return "", "", false
+	}
+	store, err := session.LoadSessions()
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "could not read session store"})
+		return "", "", false
+	}
+	if store.Sessions[name] == nil {
+		writeJSON(w, 404, map[string]string{"error": "session not found"})
+		return "", "", false
+	}
+	return name, window, true
+}
+
+// Every discovery, command and streaming refresh verifies the current session
+// record, selected active pane and socket generation. A pane selected later in
+// the same window is a different command destination and must fail closed.
+func connectPiChat(ctx context.Context, name, window string) (*piChatConnection, error) {
+	store, err := session.LoadSessions()
+	if err != nil {
+		return nil, errPiChatUnavailable
+	}
+	sess := store.Sessions[name]
+	if sess == nil || sess.Path == "" || sess.CreatedAt.IsZero() || (sess.Target.Type != "" && sess.Target.Type != "host") {
+		return nil, errPiChatUnavailable
+	}
+	out, err := execTmuxOutput("display-message", "-p", "-t", exactTmuxWindowTarget(name, window), "#{pane_id}\t#{window_id}\t#{pane_dead}")
+	if err != nil {
+		return nil, errPiChatUnavailable
+	}
+	fields := strings.Split(strings.TrimSpace(string(out)), "\t")
+	if len(fields) != 3 || !piChatPaneID.MatchString(fields[0]) || !piChatWindowID.MatchString(fields[1]) || fields[2] != "0" {
+		return nil, errPiChatUnavailable
+	}
+	data, err := readPiChatRegistry(sess.Path, strings.TrimPrefix(fields[0], "%")+".json")
+	if err != nil {
+		return nil, errPiChatUnavailable
+	}
+	var registry piChatRegistry
+	if json.Unmarshal(data, &registry) != nil || registry.Protocol != 1 || registry.PID <= 0 || registry.PaneID != fields[0] || !piChatStableID.MatchString(registry.Instance) || !piChatStableID.MatchString(registry.SessionID) || len(registry.Token) < 24 || len(registry.Token) > 256 || !piChatSocket.MatchString(registry.Socket) || filepath.Clean(registry.Worktree) != filepath.Clean(sess.Path) || registry.SessionInstance != sess.InstanceID {
+		return nil, errPiChatUnavailable
+	}
+	created, err := time.Parse(time.RFC3339Nano, registry.SessionCreatedAt)
+	if err != nil || !created.Equal(sess.CreatedAt) || !validPiChatSocket(registry.Socket) {
+		return nil, errPiChatUnavailable
+	}
+	conn := &piChatConnection{registry: registry, binding: piChatBinding{Instance: registry.Instance, SessionID: registry.SessionID, PaneID: fields[0], WindowID: fields[1]}}
+	return conn, nil
+}
+
+func (c *piChatConnection) request(ctx context.Context, method, path string, body []byte, result any) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", c.registry.Socket)
+	}}
+	defer transport.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, method, "http://pi-chat"+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, errPiChatUnavailable
+	}
+	req.Header.Set("Authorization", "Bearer "+c.registry.Token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	response, err := (&http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	if err != nil {
+		return 0, errPiChatUnavailable
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, piChatMaxSnapshot+1))
+	if err != nil || len(data) > piChatMaxSnapshot {
+		return response.StatusCode, errPiChatUnavailable
+	}
+	if response.StatusCode == 404 {
+		return 404, nil
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return response.StatusCode, errPiChatUnavailable
+	}
+	if json.Unmarshal(data, result) != nil {
+		return response.StatusCode, errPiChatUnavailable
+	}
+	return response.StatusCode, nil
+}
+func (c *piChatConnection) snapshot(ctx context.Context) (piChatSnapshot, error) {
+	var snapshot piChatSnapshot
+	_, err := c.request(ctx, "GET", "/snapshot", nil, &snapshot)
+	if err != nil || snapshot.Instance != c.registry.Instance || snapshot.SessionID != c.registry.SessionID || snapshot.Revision < 0 || !(snapshot.State == "idle" || snapshot.State == "running" || snapshot.State == "waiting") {
+		return piChatSnapshot{}, errPiChatUnavailable
+	}
+	if snapshot.Messages == nil {
+		snapshot.Messages = []piChatMessage{}
+	}
+	return snapshot, nil
+}
+func handlePiChatDiscovery(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	name, window, ok := piChatTarget(w, r)
+	if !ok {
+		return
+	}
+	conn, err := connectPiChat(r.Context(), name, window)
+	if err != nil {
+		writeJSON(w, 200, map[string]bool{"available": false})
+		return
+	}
+	snapshot, err := conn.snapshot(r.Context())
+	if err != nil {
+		writeJSON(w, 200, map[string]bool{"available": false})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"available": true, "binding": conn.binding, "snapshot": snapshot})
+}
+func handlePiChatCommand(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !sameOriginRequest(r) {
+		writeJSON(w, 403, map[string]string{"error": "same-origin request required"})
+		return
+	}
+	name, window, ok := piChatTarget(w, r)
+	if !ok {
+		return
+	}
+	var command piChatCommand
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 400<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&command) != nil || decoder.Decode(&struct{}{}) != io.EOF || !piChatRequestID.MatchString(command.RequestID) || !piChatStableID.MatchString(command.Instance) || !piChatStableID.MatchString(command.SessionID) || len(command.Text) > piChatMaxText || (command.Action != "send" && command.Action != "stop") || (command.Action == "send" && strings.TrimSpace(command.Text) == "") || (command.Action == "stop" && !piChatStableID.MatchString(command.RunID)) {
+		writeJSON(w, 400, map[string]string{"error": "invalid Pi command"})
+		return
+	}
+	conn, err := connectPiChat(r.Context(), name, window)
+	if err != nil || conn.registry.Instance != command.Instance || conn.registry.SessionID != command.SessionID {
+		writeJSON(w, 409, map[string]string{"error": "Pi connection changed; reconnect before sending"})
+		return
+	}
+	// Prove the same live Pi still serves this registry before forwarding a write.
+	if _, err = conn.snapshot(r.Context()); err != nil {
+		writeJSON(w, 409, map[string]string{"error": "Pi connection is offline"})
+		return
+	}
+	data, _ := json.Marshal(command)
+	var receipt piChatReceipt
+	status, err := conn.request(r.Context(), "POST", "/commands", data, &receipt)
+	if err != nil || receipt.RequestID != command.RequestID || !validPiChatReceipt(receipt) {
+		if status == 404 {
+			writeJSON(w, 409, map[string]string{"error": "Pi command capability unavailable"})
+			return
+		}
+		// The request may have reached Pi. The caller must reconcile the original
+		// request ID rather than automatically sending a new prompt.
+		writeJSON(w, 502, piChatReceipt{RequestID: command.RequestID, State: "unknown", Error: "Delivery is uncertain; reconnect to check this request"})
+		return
+	}
+	writeJSON(w, 200, receipt)
+}
+func validPiChatReceipt(receipt piChatReceipt) bool {
+	return receipt.State == "accepted" || receipt.State == "rejected" || receipt.State == "unknown"
+}
+func handlePiChatReceipt(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	name, window, ok := piChatTarget(w, r)
+	if !ok {
+		return
+	}
+	instance, id := r.URL.Query().Get("instance"), r.URL.Query().Get("request_id")
+	if !piChatStableID.MatchString(instance) || !piChatRequestID.MatchString(id) {
+		writeJSON(w, 400, map[string]string{"error": "valid instance and request_id required"})
+		return
+	}
+	conn, err := connectPiChat(r.Context(), name, window)
+	if err != nil || conn.registry.Instance != instance {
+		writeJSON(w, 409, map[string]string{"error": "Pi connection changed; delivery remains uncertain"})
+		return
+	}
+	if _, err = conn.snapshot(r.Context()); err != nil {
+		writeJSON(w, 409, map[string]string{"error": "Pi is offline; delivery remains uncertain"})
+		return
+	}
+	var receipt piChatReceipt
+	status, err := conn.request(r.Context(), "GET", "/commands?request_id="+url.QueryEscape(id), nil, &receipt)
+	if status == 404 {
+		writeJSON(w, 404, map[string]string{"error": "request not recorded"})
+		return
+	}
+	if err != nil || receipt.RequestID != id || !validPiChatReceipt(receipt) {
+		writeJSON(w, 502, map[string]string{"error": "could not reconcile Pi request"})
+		return
+	}
+	writeJSON(w, 200, receipt)
+}
+func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
+	name, window, ok := piChatTarget(w, r)
+	if !ok {
+		return
+	}
+	instance := r.URL.Query().Get("instance")
+	if !piChatStableID.MatchString(instance) {
+		writeJSON(w, 400, map[string]string{"error": "valid instance required"})
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, 500, map[string]string{"error": "streaming unavailable"})
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	lastRevision := int64(-1)
+	lastWrite := time.Now()
+	for {
+		conn, err := connectPiChat(r.Context(), name, window)
+		if err == nil && conn.registry.Instance == instance {
+			var snapshot piChatSnapshot
+			snapshot, err = conn.snapshot(r.Context())
+			if err == nil && snapshot.Revision != lastRevision {
+				data, _ := json.Marshal(snapshot)
+				if _, err = fmt.Fprintf(w, "event: snapshot\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, data); err != nil {
+					return
+				}
+				flusher.Flush()
+				lastWrite = time.Now()
+				lastRevision = snapshot.Revision
+			}
+		} else {
+			err = errPiChatUnavailable
+		}
+		if err != nil {
+			io.WriteString(w, "event: offline\ndata: {\"error\":\"Pi connection changed or is offline\"}\n\n")
+			flusher.Flush()
+			return
+		}
+		if time.Since(lastWrite) >= 15*time.Second {
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+			lastWrite = time.Now()
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
