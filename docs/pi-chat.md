@@ -198,3 +198,9 @@ The picker shows the actual running Pi version when its public version export is
 available. Older or unresolvable hosts explicitly show “Version unavailable”.
 Provider marks are bundled SVG logos with a generic icon for custom providers;
 no external image requests are needed. Effort and Apply share a compact footer row.
+
+Generic Claude family names are enriched with the version explicitly present in
+the matching model ID (for example, `claude-sonnet-5-5` displays **Claude Sonnet
+5.5**). The picker, current-model header and search use this same label. Existing
+versioned names and custom aliases are preserved; versionless IDs are never
+assigned an invented version. Commands continue to use the exact original ID.

@@ -380,7 +380,7 @@ const modelPickerCatalog = {
   thinking_levels: ['off', 'low', 'medium', 'high', 'xhigh', 'maximum-supported-effort-with-a-long-label'],
   models: [
     { provider: 'anthropic', id: 'claude-opus-5-5', name: 'Claude Opus 5.5', supports_images: true },
-    { provider: 'anthropic', id: 'claude-sonnet', name: 'Claude Sonnet', supports_images: true },
+    { provider: 'anthropic', id: 'claude-sonnet-5-5', name: 'Claude Sonnet', supports_images: true },
     { provider: 'openai', id: 'gpt-5.5', name: 'GPT 5.5', supports_images: true },
     { provider: 'openai', id: 'gpt-5.5-mini', name: 'GPT 5.5 Mini', supports_images: false },
     { provider: 'anthropic', id: 'shared-a', name: 'Shared model', supports_images: true },
@@ -390,8 +390,8 @@ const modelPickerCatalog = {
   ],
 }
 
-async function setupModelPicker(page, {catalog=modelPickerCatalog}={}) {
-  const conversation = { ...snapshot, model: 'anthropic/claude-opus-5-5', thinking_level: 'medium', capabilities: { commands: true, models: true, thinking: true, queue_edit: true, runtime_updates: true } }
+async function setupModelPicker(page, {catalog=modelPickerCatalog,currentModel='anthropic/claude-opus-5-5'}={}) {
+  const conversation = { ...snapshot, model: currentModel, thinking_level: 'medium', capabilities: { commands: true, models: true, thinking: true, queue_edit: true, runtime_updates: true } }
   await stableConversationEvents(page, conversation)
   const requests = await setup(page, { conversation, catalog })
   await page.getByRole('button', { name: 'Session settings', exact: true }).click()
@@ -408,6 +408,8 @@ test('model picker provider rail, global search and local radio choices do not a
   await expect(providers.getByRole('button', { name: 'Provider Anthropic', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(dialog.getByRole('radio')).toHaveCount(3)
   await expect(dialog.getByRole('radio', { name: 'Claude Opus 5.5 · Anthropic', exact: true })).toBeChecked()
+  await expect(dialog.getByRole('radio', { name: 'Claude Sonnet 5.5 · Anthropic', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('radio', { name: 'Claude Sonnet · Anthropic', exact: true })).toHaveCount(0)
   await expect(dialog.getByText('Current', { exact: true })).toBeVisible()
   await providers.getByRole('button', { name: 'Provider OpenAI', exact: true }).click()
   await expect(dialog.getByRole('radio')).toHaveCount(3)
@@ -417,6 +419,9 @@ test('model picker provider rail, global search and local radio choices do not a
   await expect(dialog.locator('footer')).toContainText('Effort')
   await expect(dialog.getByLabel('Thinking level', { exact: true })).toHaveValue('high')
   expect(requests.commandPosts).toHaveLength(0)
+  await search.fill('Sonnet 5.5')
+  await expect(dialog.getByRole('radio', { name: 'Claude Sonnet 5.5 · Anthropic', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('radio')).toHaveCount(1)
   await search.fill('Shared model')
   await expect(dialog.getByRole('radio')).toHaveCount(2)
   await expect(dialog.getByRole('radio',{name:'Shared model · Anthropic',exact:true})).toBeVisible()
@@ -587,13 +592,19 @@ test('provider logos load from local SVG bytes and picker reports catalog Pi ver
  const output=resolve('..','..','.artifacts','pi-chat','model-picker-polish')
  mkdirSync(output,{recursive:true})
  await dialog.screenshot({path:resolve(output,'picker-closeup-390.png')})
+ const versionOutput=resolve('..','..','.artifacts','pi-chat','model-versions')
+ mkdirSync(versionOutput,{recursive:true})
+ await expect(dialog.getByRole('radio',{name:'Claude Sonnet 5.5 · Anthropic',exact:true})).toBeVisible()
+ await dialog.screenshot({path:resolve(versionOutput,'picker-closeup-390.png')})
 })
 
 test('missing Pi catalog version uses explicit unavailable wording',async({page})=>{
  const {agent_version,...catalog}=modelPickerCatalog
- const requests=await setupModelPicker(page,{catalog})
+ const requests=await setupModelPicker(page,{catalog,currentModel:'anthropic/claude-sonnet-5-5'})
  const version=page.getByRole('dialog',{name:'Session settings',exact:true}).getByLabel('Pi version',{exact:true})
  await expect(version).toContainText('Version unavailable')
  await expect(version).not.toContainText('1.6.1')
+ await page.getByRole('button',{name:'Close session settings',exact:true}).click()
+ await expect(page.getByRole('button',{name:'Session settings',exact:true})).toContainText('Claude Sonnet 5.5')
  expect(requests.commandPosts).toHaveLength(0)
 })

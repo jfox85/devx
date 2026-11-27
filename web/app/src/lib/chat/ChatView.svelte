@@ -11,6 +11,7 @@
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
   import { providerLogo } from './providerLogos.js'
+  import { modelDisplayName } from './modelDisplayName.js'
 
   export let sessionName
   export let windowIndex
@@ -74,8 +75,9 @@
 
   $: modelProviders = [...new Set((s.catalog?.models || []).map(model=>model.provider))]
   $: activeProvider = modelProviders.includes(modelProvider) ? modelProvider : modelProviders[0] || ''
-  $: headerModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)?.name || snap?.model?.split('/').slice(1).join('/') || snap?.model
-  $: visibleModels = (s.catalog?.models || []).filter(model => `${model.name} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.trim().toLowerCase()) && (modelQuery.trim() || model.provider===activeProvider))
+  $: currentModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)
+  $: headerModel = currentModel ? modelDisplayName(currentModel) : snap?.model?.split('/').slice(1).join('/') || snap?.model
+  $: visibleModels = (s.catalog?.models || []).filter(model => `${modelDisplayName(model)} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.trim().toLowerCase()) && (modelQuery.trim() || model.provider===activeProvider))
   $: if (inlineQuestion?.id && inlineQuestion.id !== focusedPrompt) {
     focusedPrompt = inlineQuestion.id; answerText = ''; answerChoice = null
     tick().then(() => { const element=questionElement; element?.focus() })
@@ -765,8 +767,8 @@
               <fieldset class="min-w-0 border-0 p-0 m-0"><legend class="sr-only">Model</legend>
                 {#each visibleModels as model (model.provider+'/'+model.id)}
                   <label class={'flex items-center gap-2.5 px-2 py-2 min-h-[44px] rounded-lg cursor-pointer hover:bg-white/5 '+(chosenModel===model.provider+'/'+model.id ? 'text-white' : 'text-gray-300')}>
-                    <input type="radio" name={commandListId+'-model'} aria-label={(model.name || model.id)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosenModel} class="shrink-0 w-4 h-4 accent-white" />
-                    <span class="min-w-0 flex-1"><span class="block text-[14px] leading-5 break-words">{model.name || model.id}</span>{#if modelQuery.trim()}<span class="block text-[11px] text-gray-500 break-words">{providerLabel(model.provider)}</span>{/if}</span>
+                    <input type="radio" name={commandListId+'-model'} aria-label={modelDisplayName(model)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosenModel} class="shrink-0 w-4 h-4 accent-white" />
+                    <span class="min-w-0 flex-1"><span class="block text-[14px] leading-5 break-words">{modelDisplayName(model)}</span>{#if modelQuery.trim()}<span class="block text-[11px] text-gray-500 break-words">{providerLabel(model.provider)}</span>{/if}</span>
                     {#if model.provider+'/'+model.id===snap?.model}<span class="shrink-0 text-[10px] text-gray-500">Current</span>{/if}
                   </label>
                 {/each}
