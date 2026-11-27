@@ -48,3 +48,20 @@ func TestPiChatExpandedReadEndpointsFenceInstance(t *testing.T) {
 		}
 	}
 }
+
+func TestPiChatCommandDocumentationSurvivesTypedProxy(t *testing.T) {
+	const payload = `{"instance":"launch-a","session_id":"pi-session-a","commands":[{"name":"model","description":"Choose a Pi model","source":"builtin","native":true,"usage":"/model [provider/model]","argument_hint":"[provider/model]"}]}`
+	var catalog piChatCapabilities
+	if err := json.Unmarshal([]byte(payload), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(catalog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"usage":"/model [provider/model]"`, `"argument_hint":"[provider/model]"`} {
+		if !strings.Contains(string(data), field) {
+			t.Fatalf("command documentation discarded: %s", data)
+		}
+	}
+}

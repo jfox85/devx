@@ -33,7 +33,7 @@ try {
  page.on('response',async r=>{if(r.url().includes('/api/pi-chat'))console.log('PI RESPONSE:',r.status(),r.url(),r.headers()['content-type'])});
  await page.goto(baseURL);
  await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
- const composer=page.getByRole('textbox',{name:'Message Pi',exact:true});
+ const composer=page.getByRole('combobox',{name:'Message Pi',exact:true});
  await expect(composer).toBeVisible({timeout:15000});
  await expect(page.getByText('tui-first',{exact:true})).toBeVisible();
  await expect(page.getByText('SLOW web-second',{exact:true})).toBeVisible();

@@ -31,7 +31,7 @@ try {
  const idle = () => expect.poll(async()=> (await snapshot())?.state,{timeout:20000}).toBe('idle');
  await page.goto(baseURL);
  await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
- const composer=page.getByRole('textbox',{name:'Message Pi',exact:true});
+ const composer=page.getByRole('combobox',{name:'Message Pi',exact:true});
  await expect(composer).toBeVisible({timeout:15000});
  progress('EXPANDED: connected to live Pi');
  await idle();
@@ -40,9 +40,24 @@ try {
   await page.getByRole('button',{name:'Send',exact:true}).click();
  };
  // Real command discovery and native execution must not create model prompts.
+ await composer.fill('/e2e-c');
+ await expect(page.getByRole('option')).toHaveCount(1);
+ await expect(page.getByRole('option')).toContainText('/e2e-confirm');
+ const beforeCompletionPosts=commandPosts.length;
+ await composer.press('Tab');
+ await expect(composer).toHaveValue('/e2e-confirm ');
+ await expect(composer).toBeFocused();
+ await expect(page.getByLabel('Command documentation',{exact:true})).toContainText('Ask an inline confirmation');
+ expect(commandPosts.length).toBe(beforeCompletionPosts);
  await composer.fill('/e2e');
  await expect(page.getByLabel('Pi commands')).toContainText('/e2e-confirm');
+ await composer.press('ArrowDown');
+ await composer.press('Enter');
+ await expect(composer).toHaveValue('/e2e-select ');
+ expect(commandPosts.length).toBe(beforeCompletionPosts);
+ await composer.fill('/e2e');
  await page.screenshot({path:join(outputDir,'commands-mobile.png')});
+ progress('EXPANDED: real Pi catalog filtering, Tab/arrow/Enter completion and docs passed without submitting');
  const beforeHelp=(await snapshot()).messages.length;
  await submit('/help');
  await expect(page.getByRole('button',{name:'Dismiss result',exact:true})).toBeVisible();

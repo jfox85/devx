@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test'
+import { mkdirSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 const binding = { instance: 'launch-1', session_id: 'pi-1', pane_id: '%1', window_id: '@1' }
 const snapshot = { ...binding, revision: 1, state: 'idle', model: 'devx-faux/faux-1', messages: [
@@ -6,9 +8,10 @@ const snapshot = { ...binding, revision: 1, state: 'idle', model: 'devx-faux/fau
   { id: 'a1', role: 'assistant', text: 'The same conversation in Chat.' },
 ] }
 
-async function setup(page, { available = true, conversation = snapshot } = {}) {
+async function setup(page, { available = true, conversation = snapshot, catalog = null } = {}) {
   let active = 0
   const terminalRequests = []
+  const commandPosts = []
   await page.addInitScript(() => localStorage.setItem('devx_authed', '1'))
   await page.route('**/api/**', route => {
     const url = new URL(route.request().url())
@@ -19,6 +22,8 @@ async function setup(page, { available = true, conversation = snapshot } = {}) {
     if (url.pathname === '/api/windows') json = { windows: [{ index: 0, name: 'pi', active: active === 0 }, { index: 1, name: 'shell', active: active === 1 }] }
     if (url.pathname === '/api/switch-window') active = Number(url.searchParams.get('window'))
     if (url.pathname === '/api/pi-chat') json = available && url.searchParams.get('window') === '0' ? { available: true, binding, snapshot: conversation } : { available: false }
+    if (url.pathname === '/api/pi-chat/capabilities' && catalog) json = { ...binding, commands: catalog }
+    if (url.pathname === '/api/pi-chat/commands' && route.request().method() === 'POST') { commandPosts.push(route.request().postDataJSON()); json = { state: 'accepted' } }
     if (url.pathname === '/api/pi-chat/events') return route.fulfill({ contentType: 'text/event-stream', body: 'event: snapshot\ndata: ' + JSON.stringify(conversation) + '\n\n' })
     if (url.pathname === '/api/events') return route.abort()
     if (url.pathname.includes('artifacts')) json = { artifacts: [] }
@@ -31,6 +36,7 @@ async function setup(page, { available = true, conversation = snapshot } = {}) {
   })
   await page.goto('/')
   await page.getByRole('button', { name: /^Chat test/ }).click()
+  terminalRequests.commandPosts = commandPosts
   terminalRequests.activateWindow = index => { active = index }
   return terminalRequests
 }
@@ -214,4 +220,102 @@ test('clipboard denial gives actionable feedback and leaves the message readable
     await page.setViewportSize({ width, height: 844 })
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
   }
+})
+
+
+const autocompleteCatalog = [
+  { name: 'name', native: true, usage: '/name [session name]', argument_hint: '[session name]', description: 'Rename this Pi conversation. Full descriptions remain visible while editing arguments.' },
+  { name: 'new', native: true, usage: '/new', description: 'Start a fresh Pi conversation.' },
+  { name: 'model', native: true, usage: '/model [provider/model]', description: 'Choose a model for this Pi session.' },
+  { name: 'notes', native: false, usage: '/notes <long-note-name-without-spaces> [details]', description: 'Open extension notes in Terminal. '+ 'Long command documentation wraps cleanly on a small phone. '.repeat(4) },
+]
+
+async function setupAutocomplete(page) {
+  const conversation = { ...snapshot, capabilities: { commands: true } }
+  await stableConversationEvents(page, conversation)
+  return setup(page, { conversation, catalog: autocompleteCatalog })
+}
+
+test('slash keyboard completion filters, browses, completes, escapes and never submits', async ({ page }) => {
+  const requests = await setupAutocomplete(page)
+  const composer = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+  const options = page.getByRole('listbox', { name: 'Slash command suggestions' }).getByRole('option')
+  await composer.fill('/n')
+  await expect(options).toHaveCount(3)
+  await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true')
+  await composer.press('ArrowDown')
+  await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true')
+  await expect(composer).toHaveAttribute('aria-activedescendant', await options.nth(1).getAttribute('id'))
+  await composer.press('Enter')
+  await expect(composer).toHaveValue('/new ')
+  await expect(composer).toBeFocused()
+  await expect(options).toHaveCount(0)
+  expect(requests.commandPosts).toHaveLength(0)
+  await composer.fill('/na')
+  await composer.press('Tab')
+  await expect(composer).toHaveValue('/name ')
+  await expect(composer).toBeFocused()
+  await composer.fill('/n')
+  await composer.press('ArrowUp')
+  await expect(options.last()).toHaveAttribute('aria-selected', 'true')
+  await composer.press('Escape')
+  await expect(options).toHaveCount(0)
+  await expect(composer).toHaveValue('/n')
+  expect(requests.commandPosts).toHaveLength(0)
+})
+
+test('IME Enter leaves slash text untouched; selection keeps focus and documents arguments', async ({ page }) => {
+  const requests = await setupAutocomplete(page)
+  const composer = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+  await composer.fill('/na')
+  await composer.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true, cancelable: true })
+  await expect(composer).toHaveValue('/na')
+  await composer.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 229, bubbles: true, cancelable: true })
+  await expect(composer).toHaveValue('/na')
+  await expect(page.getByRole('option')).toHaveCount(1)
+  expect(requests.commandPosts).toHaveLength(0)
+  await page.getByRole('option').click()
+  await expect(composer).toHaveValue('/name ')
+  await expect(composer).toBeFocused()
+  await composer.fill('/name Pixel preview')
+  const docs = page.getByLabel('Command documentation', { exact: true })
+  await expect(docs).toContainText('/name [session name]')
+  await expect(docs).toContainText(autocompleteCatalog[0].description)
+  await expect(page.getByRole('listbox')).toHaveCount(0)
+  expect(requests.commandPosts).toHaveLength(0)
+  await composer.fill('\n/name')
+  await expect(page.getByRole('listbox')).toHaveCount(0)
+  await composer.fill('/name\nsecond line')
+  await expect(page.getByRole('listbox')).toHaveCount(0)
+  expect(requests.commandPosts).toHaveLength(0)
+})
+
+test.describe('touch command selection', () => {
+ test.use({ hasTouch: true })
+ for (const width of [390, 1280]) {
+  test(`command touch selection and full documentation remain contained at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const requests = await setupAutocomplete(page)
+    const composer = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+    await composer.fill('/n')
+    const capture = resolve('..', '..', '.artifacts', 'pi-chat', 'autocomplete')
+    mkdirSync(capture, { recursive: true })
+    await page.screenshot({ path: resolve(capture, `suggestions-${width}.png`) })
+    const option = page.getByRole('option').filter({ hasText: '/notes' })
+    await expect(option).toContainText(autocompleteCatalog[3].description)
+    // A real browser touch tap must return focus to the software-keyboard composer.
+    await option.tap()
+    await expect(composer).toBeFocused()
+    await expect(composer).toHaveValue('/notes ')
+    await composer.fill('/notes release notes')
+    const docs = page.getByLabel('Command documentation', { exact: true })
+    await expect(docs).toContainText(autocompleteCatalog[3].usage)
+    await expect(docs).toContainText(autocompleteCatalog[3].description)
+    await expect(docs).toContainText('This command opens in Terminal.')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
+    await page.screenshot({ path: resolve(capture, `documentation-${width}.png`) })
+    expect(requests.commandPosts).toHaveLength(0)
+  })
+}
+
 })

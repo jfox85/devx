@@ -291,3 +291,24 @@ describe('ChatView', () => {
     expect([...m.target.querySelectorAll('button')].some(b => /resend/i.test(b.textContent))).toBe(false)
   })
 })
+
+describe('inline slash autocomplete',()=>{
+ const capabilities={commands:true}
+ const catalog={...BINDING,commands:[{name:'help',description:'Discover available commands.',usage:'/help',native:true},{name:'name',description:'Give this conversation a memorable name without changing its history.',usage:'/name [name]',argument_hint:'[name]',native:true},{name:'new',description:'Start a fresh conversation.',usage:'/new',native:true}]}
+ async function ready(){
+  const m=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}));m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities}));await flush();return m
+ }
+ function key(box,key,extra={}){box.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...extra}));flushSync()}
+ it('completes with arrows and Enter without submitting, then shows full usage while typing arguments',async()=>{
+  const m=await ready(),box=byLabel(m.target,'Message Pi');type(box,'/n');key(box,'ArrowDown');key(box,'Enter');await flush()
+  expect(box.value).toBe('/new ');expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+  type(box,'/name Pixel work');expect(byLabel(m.target,'Command documentation').textContent).toContain('/name [name]');expect(byLabel(m.target,'Command documentation').textContent).toContain('without changing its history');expect(m.target.querySelector('[role="listbox"]')).toBeNull()
+ })
+ it('Tab completes, Escape dismisses, and IME Enter never completes or sends',async()=>{
+  const m=await ready(),box=byLabel(m.target,'Message Pi');type(box,'/na');key(box,'Enter',{isComposing:true});expect(box.value).toBe('/na');key(box,'Enter',{keyCode:229});expect(box.value).toBe('/na');key(box,'Tab');await flush();expect(box.value).toBe('/name ')
+  type(box,'\n/new');expect(m.target.querySelector('[role="listbox"]')).toBeNull();type(box,'/n');key(box,'Escape');expect(m.target.querySelector('[role="listbox"]')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+ it('exposes a selected accessible option and touch completion without dispatch',async()=>{
+  const m=await ready(),box=byLabel(m.target,'Message Pi');type(box,'/na');const option=m.target.querySelector('[role="option"][aria-selected="true"]');expect(option).toBeTruthy();expect(box.getAttribute('aria-activedescendant')).toBe(option.id);option.click();await flush();expect(box.value).toBe('/name ');expect(byLabel(m.target,'Command documentation')).toBeTruthy();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+})

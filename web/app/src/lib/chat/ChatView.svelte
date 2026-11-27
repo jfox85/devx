@@ -8,7 +8,7 @@
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
-  import { commandMatches, slashName } from './chatCommands.js'
+  import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
 
   export let sessionName
@@ -39,14 +39,17 @@
   let copyAttempt = 0
   let disposed = false
   let preparing = 0, attachmentInput, photoInput, cameraInput
-  let actionsOpen = false, commandsOpen = false, paletteHidden = false
+  let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
+  const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsOpen = false, modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
   let searchOpen = false, searchQuery = '', searchInput
   let focusedPrompt = '', answerText = '', answerChoice = null, questionElement
   $: flags = snap?.capabilities || {}
   $: inlineQuestion = flags.questions && snap?.waiting?.id ? snap.waiting : null
   $: suggestions = commandMatches(commandsOpen && slashName(s.draft)===null ? '' : s.draft, s.catalog?.commands || [])
-  $: paletteVisible = !!flags.commands && s.connected && (commandsOpen || (slashName(s.draft) !== null && !paletteHidden))
+  $: paletteVisible = !!flags.commands && s.connected && (commandsOpen || (isCommandPrefix(s.draft) && !paletteHidden))
+  $: selectedHelp = paletteVisible ? suggestions[selectedCommand] : commandDocumentation(s.draft, s.catalog?.commands || [])
+  $: activeCommandId = paletteVisible && suggestions[selectedCommand] ? commandListId+'-'+selectedCommand : undefined
   $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
   $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
   $: visibleModels = (s.catalog?.models || []).filter(model => `${model.name} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.toLowerCase()))
@@ -118,6 +121,7 @@
   function handleInput(e) {
     chat.setDraft(e.currentTarget.value)
     paletteHidden = false
+    selectedCommand = 0
     autoGrow()
   }
 
@@ -130,7 +134,17 @@
   }
 
   function handleKeydown(e) {
-    if(e.key==='Escape'){commandsOpen=false;paletteHidden=true;return}
+    if(e.isComposing || e.keyCode===229)return
+    if(e.key==='Escape'){if(paletteVisible){e.preventDefault();e.stopPropagation()}commandsOpen=false;paletteHidden=true;return}
+    if(paletteVisible && suggestions.length && !e.metaKey && !e.ctrlKey && !e.altKey){
+      if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+        e.preventDefault();selectedCommand=(selectedCommand+(e.key==='ArrowDown'?1:-1)+suggestions.length)%suggestions.length
+        tick().then(()=>document.getElementById(commandListId+'-'+selectedCommand)?.scrollIntoView?.({block:'nearest'}));return
+      }
+      if((e.key==='Tab'&&!e.shiftKey)||(e.key==='Enter'&&!e.shiftKey)){
+        e.preventDefault();chooseCommand(suggestions[selectedCommand]);return
+      }
+    }
     if (e.key !== 'Enter' || e.isComposing) return
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
     // Touch keyboards: Enter is a newline; send with the button. Desktop:
@@ -518,7 +532,33 @@
   {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure Pi finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
   {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Follow-ups and redirects ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'} · {queued.delivery==='steer'?'Redirect':'Follow-up'}</span><br />{queued.text}</p>{/each}</details>{/if}
   {#if s.attachments.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each s.attachments as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
-  {#if paletteVisible}<div aria-label="Pi commands" class="shrink-0 px-3 py-2 border-t border-white/10 max-h-64 overflow-auto"><div class="flex items-center justify-between"><span class="text-[13px] text-gray-400">Commands</span><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close commands" on:click={()=>{commandsOpen=false;paletteHidden=true}}>×</button></div>{#if s.catalogLoading}<p class="text-[14px]">Loading commands…</p>{:else if s.catalogError}<p class="text-[14px] text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] underline" on:click={()=>chat.loadCatalog()}>Try again</button>{:else}{#each suggestions as command (command.name)}<button type="button" class="block text-left w-full min-h-[44px] py-2 border-t border-white/5" on:click={()=>chooseCommand(command)}><span class="text-[15px]">/{command.name}</span>{#if !command.native}<span class="text-[11px] text-gray-500 ml-2">Opens in Terminal</span>{/if}<span class="block text-[12px] text-gray-400 truncate">{command.description}</span></button>{/each}{#if !suggestions.length}<p class="text-[14px] text-gray-400">No matching command. Use Terminal to run commands not listed here.</p>{/if}{#if s.catalog?.commands_truncated}<p class="text-[12px] text-gray-500">More commands are available in Terminal.</p>{/if}{/if}</div>{/if}
+  {#if paletteVisible}
+    <div aria-label="Pi commands" class="shrink-0 px-3 py-2 border-t border-white/10 max-h-64 overflow-auto">
+      <div class="flex items-center justify-between"><span class="text-[13px] text-gray-400">Commands · ↑↓ to browse · Tab to complete</span><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close commands" on:click={()=>{commandsOpen=false;paletteHidden=true}}>×</button></div>
+      {#if s.catalogLoading}<p class="text-[14px]">Loading commands…</p>
+      {:else if s.catalogError}<p class="text-[14px] text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] underline" on:click={()=>chat.loadCatalog()}>Try again</button>
+      {:else}
+        <div id={commandListId} role="listbox" aria-label="Slash command suggestions">
+          {#each suggestions as command, index (command.name)}
+            <button id={commandListId+'-'+index} role="option" aria-selected={selectedCommand===index} tabindex="-1" type="button" class={"block text-left w-full min-h-[44px] px-2 py-2 rounded-lg border border-transparent "+(selectedCommand===index ? "bg-white/10 !border-white/20" : "")} on:pointerdown|preventDefault on:click={()=>chooseCommand(command)}>
+              <span class="text-[15px]">/{command.name}</span>{#if command.argument_hint}<span class="text-[13px] text-gray-400 ml-2">{command.argument_hint}</span>{/if}
+              {#if !command.native}<span class="text-[11px] text-gray-500 ml-2">Opens in Terminal</span>{/if}
+              <span class="block text-[12px] text-gray-400 whitespace-pre-wrap break-words">{command.description}</span>
+            </button>
+          {/each}
+        </div>
+        {#if !suggestions.length}<p class="text-[14px] text-gray-400">No matching command. Use Terminal to run commands not listed here.</p>{/if}
+        {#if s.catalog?.commands_truncated}<p class="text-[12px] text-gray-500">More commands are available in Terminal.</p>{/if}
+      {/if}
+    </div>
+  {/if}
+  {#if selectedHelp && !paletteVisible}
+    <div id={commandListId+'-docs'} aria-label="Command documentation" class="shrink-0 px-4 py-3 border-t border-white/10 text-[13px] max-h-40 overflow-auto">
+      <code class="text-gray-200 break-words">{selectedHelp.usage || '/'+selectedHelp.name}</code>
+      <p class="text-gray-400 mt-1 whitespace-pre-wrap break-words">{selectedHelp.description || 'Run this command in Pi.'}</p>
+      {#if !selectedHelp.native}<p class="text-amber-200 mt-1">This command opens in Terminal.</p>{/if}
+    </div>
+  {/if}
   {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
@@ -543,7 +583,12 @@
         placeholder={snap?.read_only ? 'Read-only agent conversation' : s.connected ? 'Message Pi…' : 'Pi chat is not connected'}
         readonly={!!snap?.read_only}
         aria-label="Message Pi"
-        aria-describedby="pichat-hint"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={paletteVisible}
+        aria-controls={paletteVisible ? commandListId : undefined}
+        aria-activedescendant={activeCommandId}
+        aria-describedby={selectedHelp && !paletteVisible ? commandListId+'-docs pichat-hint' : 'pichat-hint'}
         class="flex-1 min-w-0 resize-none max-h-[200px] overflow-auto bg-transparent border-0 outline-none px-0 py-2 text-[16px] leading-[1.5] text-gray-100 placeholder-gray-500"
       ></textarea>
       {#if showStop && !queueInsteadOfStop}

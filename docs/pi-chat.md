@@ -33,7 +33,12 @@ sessions without interrupting existing ones.
 - Send and run-bound Stop. While working, queue a follow-up or redirect the
   current turn through Pi's native input API.
 - Type `/` or open Commands to discover extension commands, skills and prompt
-  templates. Native builtins: `/help`, `/session`, `/name`, `/compact`, `/new`,
+  templates. Suggestions rank command-name prefixes first. Use ↑/↓ to select,
+  Tab or Enter to complete, or tap a suggestion; completing never sends. Escape
+  dismisses suggestions. Full descriptions and usage remain visible while
+  entering arguments. Pi's public catalog does not expose extension argument
+  completion callbacks; these remain available in Terminal. Native builtins:
+  `/help`, `/session`, `/name`, `/compact`, `/new`,
   `/model`, `/thinking`. Other builtins are labeled for Terminal; unknown slash
   commands are never silently sent as ordinary model prompts.
 - Answer standard Pi confirm, select and text-input questions inline. Browser

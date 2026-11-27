@@ -412,3 +412,14 @@ test('attachment fingerprints prevent duplicate image delivery and text files re
  assert.equal(f.chat.command({...cmd,attachments:[{name:'ok.txt',mimeType:'text/plain',text:'two'}]}).state,'rejected');
  const g=richFixture(t);assert.equal(g.chat.command(action('send',{attachments:[{name:'bad.txt',mimeType:'text/plain',text:'\ud800'}]})).state,'rejected');
 });
+
+test('command catalog documents native usage and preserves actual extension descriptions without inventing completions',t=>{
+ const f=richFixture(t);
+ f.chat.pi.getCommands=()=>[{name:'review',description:'Review a patch; --base <ref> is provided by this extension.',source:'extension',getArgumentCompletions:()=>{throw Error('metadata must not execute extension completion callbacks')}}];
+ const catalog=f.chat.capabilities(),model=catalog.commands.find(c=>c.name==='model'),review=catalog.commands.find(c=>c.name==='review');
+ assert.equal(model.usage,'/model [provider/model]');assert.equal(model.argument_hint,'[provider/model]');assert.match(model.description,/model/i);assert.notEqual(model.description,'Pi /model');
+ assert.equal(catalog.commands.find(c=>c.name==='new').description,'Start a new conversation');
+ assert.match(catalog.commands.find(c=>c.name==='settings').description,/settings/i);
+ assert.equal(review.description,'Review a patch; --base <ref> is provided by this extension.');
+ assert.equal(review.usage,undefined);assert.equal(review.argument_hint,undefined);assert.equal(review.completions,undefined);
+});

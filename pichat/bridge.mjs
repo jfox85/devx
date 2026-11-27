@@ -47,6 +47,9 @@ function parseCommand(text) {
   const match=/^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text.trim());
   return match&&COMMAND_NAME.test(match[1])?{name:match[1],args:(match[2]??'').trim()}:null;
 }
+function commandDocumentation([name,description,argumentHint]) {
+  return {name,description,source:'builtin',usage:`/${name}${argumentHint?' '+argumentHint:''}`,...(argumentHint?{argument_hint:argumentHint}:{})};
+}
 function boundMessage(m) {
   const text=boundedText(m.text,m.role==='tool'?MAX_TOOL_TEXT:MAX_MESSAGE_TEXT);
   return text===null?{...m}:{...m,text,truncated:true};
@@ -208,9 +211,40 @@ export class ChatSession {
     this.revision++;
   }
   commands() {
-    const builtinNames=['help','model','thinking','compact','name','session','new'];
-    const builtins=builtinNames.map(name=>({name,description:`Pi /${name}`,source:'builtin',native:true}));
-    for(const name of ['settings','scoped-models','export','import','share','bug','copy','changelog','hotkeys','fork','clone','tree','trust','login','logout','reload','debug','resume','quit']) builtins.push({name,description:'Open in Terminal',source:'builtin',native:false});
+    // These describe the adapter's supported behavior. Pi's public
+    // getCommands() exposes extension/prompt/skill descriptions, but not
+    // RegisteredCommand.getArgumentCompletions; never guess those callbacks.
+    const native=[
+      ['help','Show commands available in Chat and Terminal'],
+      ['model','Choose a Pi model, or select one by provider/model','[provider/model]'],
+      ['thinking','Choose the reasoning level supported by the current model','[level]'],
+      ['compact','Compact conversation context, optionally with instructions','[instructions]'],
+      ['name','Set the conversation name, or open the name prompt','[name]'],
+      ['session','Show the current Pi session ID and conversation name'],
+      ['new','Start a new conversation'],
+    ];
+    const terminal=[
+      ['settings','Open Pi settings'],
+      ['scoped-models','Choose which models are available for model cycling'],
+      ['export','Export the conversation as HTML or JSONL'],
+      ['import','Import a JSONL conversation'],
+      ['share','Share the conversation through a Radius artifact or GitHub gist'],
+      ['bug','Report a bug to the Pi developers','[description]'],
+      ['copy','Copy the last agent message to the clipboard'],
+      ['changelog','Show Pi release notes'],
+      ['hotkeys','Show all keyboard shortcuts'],
+      ['fork','Fork the conversation from a previous user message'],
+      ['clone','Duplicate the current conversation at its current position'],
+      ['tree','Browse the conversation tree and switch branches'],
+      ['trust','Save the project trust decision for future sessions'],
+      ['login','Configure provider authentication','[provider]'],
+      ['logout','Remove provider authentication'],
+      ['reload','Reload extensions, skills, prompts, themes, keybindings, and context files'],
+      ['debug','Inspect Pi diagnostic information'],
+      ['resume','Resume another conversation'],
+      ['quit','Quit Pi'],
+    ];
+    const builtins=[...native.map(row=>({...commandDocumentation(row),native:true})),...terminal.map(row=>({...commandDocumentation(row),native:false}))];
     const names=new Set(builtins.map(c=>c.name));
     for(const command of this.pi.getCommands?.()??[]) {
       if(!command||!COMMAND_NAME.test(command.name??'')||command.name===DISPATCH_COMMAND||names.has(command.name)) continue;

@@ -40,10 +40,12 @@ type piChatHistoryPage struct {
 	HasMore           bool            `json:"has_more"`
 }
 type piChatCommandInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Source      string `json:"source"`
-	Native      bool   `json:"native"`
+	Usage        string `json:"usage,omitempty"`
+	ArgumentHint string `json:"argument_hint,omitempty"`
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	Source       string `json:"source"`
+	Native       bool   `json:"native"`
 }
 type piChatModelInfo struct {
 	Provider       string `json:"provider"`
