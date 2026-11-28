@@ -44,6 +44,12 @@ function usageFixture(overrides = {}) {
   }
 }
 
+// The header pill sits after the facts strip, either directly (muted marker)
+// or inside its horizontally scrollable wrapper (meters).
+function headerPill(page, prefix) {
+  return page.locator(`[aria-label="Session facts"] ~ button[aria-label^="${prefix}"], [aria-label="Session facts"] ~ * button[aria-label^="${prefix}"]`)
+}
+
 async function mockBaseAPI(page, { usageEnabled = true, usage = usageFixture(), dashboardURL = 'http://127.0.0.1:7436' } = {}) {
   let currentUsage = usage
   let refreshCalls = 0
@@ -211,7 +217,7 @@ test.describe('provider usage summary in the session header — desktop (1440px)
 
     // The pill is the sibling of the facts strip, i.e. the open space between
     // the session facts and the Status toggle.
-    const pill = page.locator('[aria-label="Session facts"] ~ button[aria-label^="Provider usage:"]')
+    const pill = headerPill(page, 'Provider usage:')
     await expect(pill).toBeVisible()
     await expect(pill).toHaveAccessibleName('Provider usage: Claude 56% remaining, 5h window; Codex 0% remaining, weekly window')
     await expect(pill).toContainText('claude')
@@ -227,12 +233,85 @@ test.describe('provider usage summary in the session header — desktop (1440px)
     await expect(pill.locator('[data-tone="danger"]')).toHaveCount(1)
   })
 
+  test('many accounts render as compact gauges without overflowing the header', async ({ page }) => {
+    const base = usageFixture().providers[0]
+    const names = ['Joe', 'Katie', 'Jon', 'Steve', 'Frank', 'Console', 'jfox85', 'Crouton', 'Main', 'Extra']
+    const usage = usageFixture({
+      providers: names.map((name, i) => ({
+        ...base,
+        id: `claude-${i}`,
+        account_label: name,
+        primary: { ...base.primary, remaining: i / 10 },
+      })),
+    })
+    await mockBaseAPI(page, { usage })
+    await page.goto('/')
+    await openSession(page)
+
+    const pill = headerPill(page, 'Provider usage:')
+    await expect(pill).toBeVisible()
+    await expect(pill.locator('[data-gauge]')).toHaveCount(names.length)
+    await expect(pill).toContainText('Katie')
+    await expect(pill).toHaveAccessibleName(/Claude · Katie 10% remaining, 5h window/)
+
+    // The Status toggle must stay fully inside the viewport.
+    const status = page.getByRole('button', { name: /Status/ })
+    await expect(status).toBeVisible()
+    const box = await status.boundingBox()
+    expect(box.x + box.width).toBeLessThanOrEqual(1440)
+    const docWidth = await page.evaluate(() => document.documentElement.scrollWidth)
+    expect(docWidth).toBeLessThanOrEqual(1440)
+
+    await pill.click()
+    await expect(page.getByRole('region', { name: 'Claude · Katie usage' })).toBeVisible()
+  })
+
+  test('at the narrowest desktop width the facts strip keeps room and overflow is signalled', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 720 })
+    const base = usageFixture().providers[0]
+    const usage = usageFixture({
+      providers: Array.from({ length: 11 }, (_, i) => ({
+        ...base,
+        id: `claude-${i}`,
+        account_label: `Account ${i}`,
+        primary: { ...base.primary, remaining: i === 0 ? 0 : 0.5 },
+      })),
+    })
+    await mockBaseAPI(page, { usage })
+    await page.goto('/')
+    await openSession(page)
+
+    const facts = await page.locator('[aria-label="Session facts"]').boundingBox()
+    expect(facts.width).toBeGreaterThan(120)
+
+    const status = await page.getByRole('button', { name: /Status/ }).boundingBox()
+    expect(status.x + status.width).toBeLessThanOrEqual(1024)
+
+    // 11 gauges cannot fit here, so the strip scrolls and fades its edge.
+    const scroller = page.locator('.usage-scroll')
+    await expect(scroller).toHaveAttribute('data-overflowing', 'true')
+    await expect(scroller).toHaveClass(/fade-right/)
+
+    // A 0% account draws no arc (a round linecap would otherwise leave a dot).
+    await expect(page.locator('[data-gauge]').first().locator('circle').nth(1)).toHaveAttribute('opacity', '0')
+
+    // Keyboard focus gets a visible inset ring despite the clipping scroller.
+    // (A key press first puts Chromium in keyboard modality so :focus-visible
+    // applies, as it would when tabbing.)
+    const pill = headerPill(page, 'Provider usage:')
+    await page.keyboard.press('Shift')
+    await pill.focus()
+    expect(await pill.evaluate(el => el.matches(':focus-visible'))).toBe(true)
+    const shadow = await pill.evaluate(el => getComputedStyle(el).boxShadow)
+    expect(shadow).not.toBe('none')
+  })
+
   test('clicking the header pill opens the detail modal', async ({ page }) => {
     await mockBaseAPI(page)
     await page.goto('/')
     await openSession(page)
 
-    await page.locator('[aria-label="Session facts"] ~ button[aria-label^="Provider usage:"]').click()
+    await headerPill(page, 'Provider usage:').click()
     await expect(page.getByRole('dialog', { name: 'Provider usage details' })).toBeVisible()
   })
 
@@ -243,7 +322,7 @@ test.describe('provider usage summary in the session header — desktop (1440px)
     await page.goto('/')
     await openSession(page)
 
-    const pill = page.locator('[aria-label="Session facts"] ~ button[aria-label^="Provider usage"]')
+    const pill = headerPill(page, 'Provider usage')
     await expect(pill).toContainText('n/a')
   })
 
@@ -282,7 +361,7 @@ test.describe('provider usage summary in the session header — desktop (1440px)
     await page.goto('/')
     await openSession(page)
 
-    await expect(page.locator('[aria-label="Session facts"] ~ button[aria-label^="Provider usage"]')).toHaveCount(0)
+    await expect(headerPill(page, 'Provider usage')).toHaveCount(0)
   })
 })
 

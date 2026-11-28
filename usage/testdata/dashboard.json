@@ -11,6 +11,7 @@
     {
       "id": "claude-main",
       "provider": "claude",
+      "label": "Jon",
       "paused": false,
       "snapshot": {
         "provider": "claude",

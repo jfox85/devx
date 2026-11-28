@@ -4,7 +4,7 @@
   import { refreshUsage } from '../../api.js'
   import { trapTab } from '../focusTrap.js'
   import { isDesktop, openExternal as openExternalDesktop } from '../desktopBridge.js'
-  import { percent, relativeReset, absoluteReset, sampleAge, sampleAgePhrase, tone, toneTextClass, toneBarClass, reachableDashboardURL } from './usageFormat.js'
+  import { percent, relativeReset, absoluteReset, sampleAge, sampleAgePhrase, tone, toneTextClass, toneBarClass, reachableDashboardURL, accountName } from './usageFormat.js'
 
   export let usage = null      // Usage shape from GET /api/usage / SSE
   export let usageDashboardURL = '' // validated configured URL from /api/settings
@@ -149,9 +149,9 @@
       {#each providers as provider (provider.id)}
         {@const isStale = provider.state === 'stale'}
         {@const isError = provider.state === 'error'}
-        <section aria-label={`${provider.label || provider.provider} usage`} class="space-y-2">
-          <div class="flex items-baseline justify-between">
-            <span class="text-gray-300 text-[11px] font-mono font-bold uppercase tracking-wide">{provider.label || provider.provider}</span>
+        <section aria-label={`${accountName(provider)} usage`} class="space-y-2">
+          <div class="flex items-baseline justify-between gap-2">
+            <span class="text-gray-300 text-[11px] font-mono font-bold uppercase tracking-wide truncate">{accountName(provider)}</span>
             {#if !isError}
               <span class="text-gray-600 text-[10px] font-mono">{provider.source || 'redline'} · sampled {sampleAgePhrase(provider.observed_at)}</span>
             {/if}
