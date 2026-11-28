@@ -307,10 +307,15 @@ bundled service favicons and concise labels; Agent Library artifact links retain
 their full hash route while displaying a short artifact reference. Explicit
 Markdown link labels stay as authored. Code spans and fenced code remain literal.
 
-The native composer keeps the original editable text and shows up to eight
-unique clickable previews when URLs are present. The preview area is bounded and
-scrolls when needed. Send, Copy, queues and prompt history retain the original
-text, including URL paths, queries and fragments.
+The composer displays compact URL tokens inline with editable text. Pasted URLs
+compact immediately; typed URLs compact after a delimiter or blur, while IME
+composition and code regions remain literal. Tap a token for Open link, Edit URL,
+Copy URL and Remove link. Enter on a selected token edits its raw destination;
+Enter commits the edit and Escape cancels it. Modifier-click opens the link.
+Copy/cut, Send, queues and prompt history serialize the original text, including
+complete paths, queries, fragments and line breaks. There is no separate preview
+row. Editor undo/redo handles token paste, edits and deletion. Explicit prompt
+recall and conversation changes start a fresh editor undo history.
 
 Other sites use a compact host/path label and attempt an anonymous browser
 request for the origin's `/favicon.ico`, without a referrer or the target URL's

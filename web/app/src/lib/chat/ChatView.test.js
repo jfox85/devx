@@ -171,7 +171,7 @@ describe('ChatView', () => {
   it('exposes accessible Message Pi / Send / Terminal controls and gates Send on the live stream', () => {
     const { target, ES } = render()
     const box = byLabel(target, 'Message Pi')
-    expect(box?.tagName).toBe('TEXTAREA')
+    expect(box?.getAttribute('contenteditable')).toBe('true')
     const send = buttonByText(target, 'Send') || byLabel(target, 'Send')
     expect(send).toBeTruthy()
     expect(byLabel(target, 'Terminal') || buttonByText(target, 'Terminal')).toBeTruthy()
@@ -462,8 +462,16 @@ describe('compact clickable chat links',()=>{
   const user=byLabel(m.target,'Your message').querySelector('a');expect(user).toBeTruthy();expect(user.href).toBe(url);expect(user.textContent).toContain('Agent Library');expect(user.querySelector('img').getAttribute('src')).toBe('/service-icons/agent-library.png');expect(user.rel).toContain('noreferrer')
   expect([...m.target.querySelectorAll('a')].some(a=>a.textContent.trim()==='the design')).toBe(true)
  })
- it('previews URLs without changing draft text or sending it',async()=>{
-  const m=render();await flush();const input=byLabel(m.target,'Message Pi');type(input,'Review '+url);await new Promise(resolve=>setTimeout(resolve,150));await flush()
-  const preview=byLabel(m.target,'Links in draft');expect(preview).toBeTruthy();expect(preview.querySelector('a').href).toBe(url);expect(input.value).toBe('Review '+url);expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
+ it('shows compact URL tokens inside the editable composer without a preview row',async()=>{
+  const m=render();await flush();const input=byLabel(m.target,'Message Pi');type(input,'Review '+url);await flush()
+  expect(byLabel(m.target,'Links in draft')).toBeNull();expect(input.getAttribute('contenteditable')).toBe('true');expect(input.querySelector('[data-inline-url]')).toBeTruthy();expect(input.value).toBe('Review '+url);expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
  })
+})
+
+it('keeps the desktop native image-paste fallback when WebKit omits DOM files',async()=>{
+ const native=vi.fn();window.__DEVX_DESKTOP=true;window.addEventListener('devx:pasteImage',native)
+ try{
+  const m=render();await flush();const event=new Event('paste',{bubbles:true,cancelable:true});Object.defineProperty(event,'clipboardData',{value:{files:[],getData:()=>'',types:[]}})
+  byLabel(m.target,'Message Pi').dispatchEvent(event);await flush();expect(native).toHaveBeenCalledOnce();expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
+ }finally{delete window.__DEVX_DESKTOP;window.removeEventListener('devx:pasteImage',native)}
 })

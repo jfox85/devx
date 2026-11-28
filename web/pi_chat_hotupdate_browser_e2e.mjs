@@ -1,3 +1,4 @@
+import { expectComposerValue } from './app/tests/composer-value.js';
 // Actual browser -> Go -> installed stable loader -> interactive Pi.
 // All publication and native-editor controls are confined to the private fixture.
 import { chromium, expect } from './app/node_modules/@playwright/test/index.mjs';
@@ -73,7 +74,7 @@ try{
  await editor('clear');
  const afterEditor=await swapped(beforeEditor,editorVersion);
  expect(afterEditor.messages).toEqual(beforeEditor.messages);
- await expect(composer).toHaveValue(webDraft);
+ await expectComposerValue(composer,webDraft);
  await expect.poll(()=>page.evaluate(()=>document.querySelector('[aria-label="Message Pi"]')?.value)).toBe(webDraft);
  expect(posts.length).toBe(postsBeforeEditor);
  progress('HOTUPDATE: native-editor deferral, same PID/Pi ID/history, retained web draft and zero command POST passed');

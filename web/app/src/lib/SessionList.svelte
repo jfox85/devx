@@ -187,7 +187,8 @@
   function handleKeydown(e) {
     // True if focused on something other than our own search box
     const inOtherInput = (document.activeElement?.tagName === 'INPUT'
-      || document.activeElement?.tagName === 'TEXTAREA')
+      || document.activeElement?.tagName === 'TEXTAREA'
+      || !!document.activeElement?.closest?.('[contenteditable]'))
       && document.activeElement !== searchInputEl
     const inOtherControl = !!e.target?.closest?.('button, a, select, [contenteditable="true"]')
 

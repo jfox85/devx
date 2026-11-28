@@ -6,10 +6,12 @@
   // interpolation (never {@html}), so HTML in messages displays literally.
   import { onMount, onDestroy, tick } from 'svelte'
   import { createPiChatController } from './chatController.js'
-  import { parseMarkdown, groupMessages, parseUserText, extractDraftLinks, safeHref } from './chatMarkdown.js'
+  import { parseMarkdown, groupMessages, parseUserText, safeHref } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
+  import { isDesktop } from '../desktopBridge.js'
+  import { createInlineComposer } from './inlineComposer.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
   import { providerLogo } from './providerLogos.js'
@@ -46,14 +48,19 @@
   let copyAttempt = 0
   let disposed = false
   let preparing = 0, attachmentInput, photoInput, cameraInput
-  let draftLinks=[],draftLinksTimer,lastDraftLinkText,loadedLinkIcons=new Set(),failedLinkIcons=new Set()
-  $: scheduleDraftLinks(s.draft)
-  function scheduleDraftLinks(text){
-    if(text===lastDraftLinkText)return
-    lastDraftLinkText=text;clearTimeout(draftLinksTimer)
-    if(!text?.includes('://')){draftLinks=[];return}
-    draftLinksTimer=setTimeout(()=>{draftLinks=extractDraftLinks(text)},120)
+  let composerHistoryRevision=0
+  let composerApi,composerBox,composerLink=null,composerLinkElement,loadedLinkIcons=new Set(),failedLinkIcons=new Set()
+  $: composerOptions={value:s.draft,historyRevision:composerHistoryRevision,historyKey:JSON.stringify([sessionName,windowIndex,s.binding?.session_id]),readOnly:!!snap?.read_only,placeholder:snap?.read_only?'Read-only agent conversation':s.connected?'Message Pi…':'Pi chat is not connected',attributes:{'aria-label':'Message Pi','aria-autocomplete':'list','aria-expanded':String(paletteVisible),'aria-controls':paletteVisible?commandListId:undefined,'aria-activedescendant':activeCommandId,'aria-describedby':selectedHelp&&!paletteVisible?commandListId+'-docs pichat-hint':'pichat-hint',enterkeyhint:'enter',class:'inline-composer'},onChange:handleEditorInput,onKeydown:handleKeydown,onPaste:handlePaste,onSelectLink:selectComposerLink}
+  function inlineEditor(node,options){
+    const api=createInlineComposer(node,options);composerApi=api
+    return {update:next=>api.update(next),destroy(){if(composerApi===api)composerApi=null;api.destroy()}}
   }
+  function selectComposerLink(link){composerLink=link}
+  function closeComposerLink(){composerApi?.clearSelectedLink();composerApi?.focus();composerLink=null}
+  function editComposerLink(){composerApi?.editSelectedLink();composerApi?.focus();composerLink=null}
+  function removeComposerLink(){composerApi?.removeSelectedLink();composerApi?.focus();composerLink=null}
+  function composerLinkKeydown(event){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeComposerLink();return}trapTab(event,composerLinkElement)}
+  function handleEditorInput(value){chat.setDraft(value);paletteHidden=false;selectedCommand=0;autoGrow()}
   function markLinkIcon(url,failed=false){
     if(!url)return
     const next=new Set(failed ? failedLinkIcons : loadedLinkIcons);next.add(url)
@@ -185,7 +192,7 @@
   function closePromptHistory(){promptHistoryOpen=false;tick().then(()=>inputEl?.focus())}
   async function clearHistoryFromDialog(){
     const restoreCaret=s.promptHistoryIndex>=0 ? historyCaret : null
-    chat.clearPromptHistory();promptHistoryClearArmed=false
+    chat.clearPromptHistory();promptHistoryClearArmed=false;composerHistoryRevision++
     await tick()
     if(restoreCaret){inputEl?.setSelectionRange(restoreCaret.start,restoreCaret.end);historyCaret=null}
     promptHistoryElement?.querySelector('[aria-label="Close prompt history"]')?.focus()
@@ -200,6 +207,7 @@
     else if(direction==='restore')changed=chat.restorePromptDraft()
     else changed=chat.recallPrompt(direction)
     if(!changed)return false
+    composerHistoryRevision++
     paletteHidden=true;commandsOpen=false
     if(index!==undefined)promptHistoryOpen=false
     await tick();autoGrow();element?.focus()
@@ -207,13 +215,6 @@
     if(s.promptHistoryIndex<0 && historyCaret){element?.setSelectionRange(historyCaret.start,historyCaret.end);historyCaret=null}
     else element?.setSelectionRange(s.draft.length,s.draft.length)
     return true
-  }
-
-  function handleInput(e) {
-    chat.setDraft(e.currentTarget.value)
-    paletteHidden = false
-    selectedCommand = 0
-    autoGrow()
   }
 
   async function submit() {
@@ -224,23 +225,7 @@
     autoGrow()
   }
 
-  function atPromptHistoryEdge(element,older){
-    const position=element.selectionStart
-    if(older ? position===0 : position===element.value.length)return true
-    // Keep the full text in the mirror: truncating at the caret changes word
-    // wrapping. The first fragment of the suffix marks the actual caret line.
-    const mirror=document.createElement('div'),suffix=document.createElement('span'),style=getComputedStyle(element)
-    for(const property of ['font','lineHeight','letterSpacing','wordSpacing','textIndent','textTransform','textAlign','direction','paddingTop','paddingRight','paddingBottom','paddingLeft','tabSize'])mirror.style[property]=style[property]
-    Object.assign(mirror.style,{position:'fixed',visibility:'hidden',pointerEvents:'none',height:'auto',minHeight:'0',maxHeight:'none',width:element.clientWidth+'px',boxSizing:'border-box',whiteSpace:'pre-wrap',overflowWrap:'break-word',wordBreak:'normal',top:'0',left:'-10000px'})
-    mirror.setAttribute('aria-hidden','true');mirror.appendChild(document.createTextNode(element.value.slice(0,position)));suffix.textContent=element.value.slice(position)||'\u2060';mirror.appendChild(suffix)
-    element.parentElement.appendChild(mirror)
-    try{
-      const top=suffix.getClientRects()[0]?.top,rect=mirror.getBoundingClientRect(),line=parseFloat(style.lineHeight)||24,paddingTop=parseFloat(style.paddingTop)||0,paddingBottom=parseFloat(style.paddingBottom)||0
-      if(top===undefined)return false
-      const offset=top-rect.top
-      return older ? offset<paddingTop+line/2 : offset>=rect.height-paddingBottom-line-1
-    }finally{mirror.remove()}
-  }
+  function atPromptHistoryEdge(element,older){return !!element.isAtVisualEdge?.(older?'older':'newer')}
 
   function handleKeydown(e) {
     if(e.isComposing || e.keyCode===229)return
@@ -311,7 +296,13 @@
   }
   export function insertText(text) {chat.setDraft($chat.draft+text);tick().then(()=>inputEl?.focus())}
   function chooseFiles(event){const files=Array.from(event.currentTarget.files || []);event.currentTarget.value='';actionsOpen=false;addFiles(files)}
-  function handlePaste(event){const files=Array.from(event.clipboardData?.files || []);if(files.length){event.preventDefault();addFiles(files)}}
+  function handlePaste(event){
+    const files=Array.from(event.clipboardData?.files || [])
+    if(files.length){event.preventDefault();addFiles(files);return}
+    // WKWebView can omit image files from DOM clipboard data. The rich editor
+    // owns paste prevention, so preserve the native fallback explicitly.
+    if(isDesktop() && !event.clipboardData?.getData('text/plain'))window.dispatchEvent(new CustomEvent('devx:pasteImage'))
+  }
   function chooseCommand(command){
     chat.setDraft('/'+command.name+' ');commandsOpen=false;paletteHidden=true
     tick().then(()=>inputEl?.focus())
@@ -377,7 +368,7 @@
     if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}
     else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}
   }
-  function openSettings(){settingsGeneration++;settingsTrigger=document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';modelProvider=snap?.model?.split('/')[0] || '';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>(settingsElement?.querySelector('input[type=search]') || settingsElement?.querySelector('select,button'))?.focus())}
+  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';modelProvider=snap?.model?.split('/')[0] || '';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>(settingsElement?.querySelector('input[type=search]') || settingsElement?.querySelector('select,button'))?.focus())}
   function closeSettings(){settingsGeneration++;settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
   function settingsKeydown(event){
     if(event.key==='Escape'){event.preventDefault();closeSettings();return}
@@ -439,7 +430,6 @@
   onDestroy(() => {
     disposed = true
     clearTimeout(copyTimer)
-    clearTimeout(draftLinksTimer)
     chat.destroy()
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibility)
     if (typeof window !== 'undefined') {
@@ -902,35 +892,20 @@
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
   {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400">While Pi works</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300" disabled={!s.canStop} on:click={()=>chat.stop()}>Stop</button></div>{/if}
 
-  {#if draftLinks.length}<div role="group" aria-label="Links in draft" aria-description="Clickable previews; your message text is unchanged" class="draft-links shrink-0 max-h-[72px] overflow-y-auto flex flex-wrap gap-1.5 px-3 pt-2">{#each draftLinks as link (link.href)}<span class="draft-link-chip">{@render compactLink(link)}</span>{/each}</div>{/if}
-
   <!-- Composer -->
   <form
     class="shrink-0 bg-[#0a0e1a] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     on:submit|preventDefault={submit}
   >
-    <div class="flex items-end gap-2 max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20 p-1.5 pl-4">
+    <div bind:this={composerBox} class="relative flex items-end gap-2 max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20 p-1.5 pl-4">
       <button type="button" aria-label="Add attachment or command" aria-expanded={actionsOpen} class="shrink-0 min-w-[44px] min-h-[44px] rounded-full text-[22px]" on:click={()=>actionsOpen=!actionsOpen}>+</button>
-      <textarea
-        bind:this={inputEl}
-        value={s.draft}
-        on:input={handleInput}
-        on:paste={handlePaste}
-        on:keydown={handleKeydown}
-        rows="1"
-        enterkeyhint="enter"
-        placeholder={snap?.read_only ? 'Read-only agent conversation' : s.connected ? 'Message Pi…' : 'Pi chat is not connected'}
-        readonly={!!snap?.read_only}
-        aria-label="Message Pi"
-        aria-description="Up and Down recall prompt history at the first and last line. Escape restores your draft."
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={paletteVisible}
-        aria-controls={paletteVisible ? commandListId : undefined}
-        aria-activedescendant={activeCommandId}
-        aria-describedby={selectedHelp && !paletteVisible ? commandListId+'-docs pichat-hint' : 'pichat-hint'}
-        class="flex-1 min-w-0 resize-none max-h-[200px] overflow-auto bg-transparent border-0 outline-none px-0 py-2 text-[16px] leading-[1.5] text-gray-100 placeholder-gray-500"
-      ></textarea>
+      <div bind:this={inputEl} use:inlineEditor={composerOptions} tabindex="0" role="combobox" aria-label="Message Pi" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
+      {#if composerLink}
+        <section bind:this={composerLinkElement} role="dialog" aria-modal="false" aria-label="Link options" tabindex="-1" on:keydown={composerLinkKeydown} class="absolute left-0 right-0 bottom-full z-40 mb-2 p-2 rounded-xl border border-white/10 bg-[#1c2638] shadow-xl">
+          <p class="px-2 py-1 text-[12px] text-gray-400 break-all max-h-20 overflow-auto">{composerLink.raw}</p>
+          <div class="grid grid-cols-2 gap-1"><a href={composerLink.href} target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center rounded-lg text-[13px] hover:bg-white/5">Open link</a><button type="button" class="min-h-[44px] rounded-lg text-[13px] hover:bg-white/5" disabled={!!snap?.read_only} on:click={editComposerLink}>Edit URL</button><button type="button" class="min-h-[44px] rounded-lg text-[13px] hover:bg-white/5" on:click={()=>copyCode('composer-link',composerLink.raw)}>{copiedKey==='composer-link'?'Copied':'Copy URL'}</button><button type="button" class="min-h-[44px] rounded-lg text-[13px] text-red-300 hover:bg-white/5" disabled={!!snap?.read_only} on:click={removeComposerLink}>Remove link</button></div>
+        </section>
+      {/if}
       {#if showStop && !queueInsteadOfStop}
         <button
           type="button"
@@ -1078,9 +1053,16 @@
   .chat-link-icon img, .chat-link-icon svg { position:absolute; inset:0; width:14px; height:14px; object-fit:contain; }
   .chat-link-icon img { opacity:0; }
   .chat-link-icon img.icon-ready { opacity:1; }
-  .draft-link-chip { display:inline-flex; min-width:0; max-width:100%; border:1px solid rgb(255 255 255 / .1); border-radius:8px; background:rgb(255 255 255 / .025); }
-  .draft-link-chip .chat-link { min-height:28px; align-items:center; padding:3px 8px; font-size:13px; line-height:20px; text-decoration:none; }
-  .draft-link-chip .chat-link-label { max-width:28ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  :global(.inline-composer) { position:relative; min-height:40px; max-height:200px; overflow-y:auto; padding:8px 0; color:#f3f4f6; background:transparent; border:0; outline:none; font-size:16px; line-height:24px; white-space:pre-wrap; overflow-wrap:break-word; }
+  :global(.inline-composer p) { margin:0; min-height:24px; }
+  :global(.inline-composer:has(> p:only-child > br:only-child)::before) { content:attr(data-placeholder); position:absolute; inset-inline:0; top:8px; pointer-events:none; color:#6b7280; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  :global(.inline-composer-link) { display:inline-flex; align-items:center; vertical-align:-4px; height:22px; max-width:min(240px,100%); padding:0 6px 0 4px; margin:0 1px; gap:4px; border:1px solid rgb(255 255 255 / .1); border-radius:6px; background:#1e2638; color:#a5dcf0; font-size:13px; line-height:20px; cursor:pointer; user-select:all; white-space:nowrap; }
+  :global(.inline-composer-link > span:last-child) { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  :global(.inline-composer-link:hover) { background:#253047; }
+  :global(.inline-composer-link.ProseMirror-selectednode) { outline:2px solid rgb(34 211 238 / .7); outline-offset:1px; }
+  :global(.inline-composer-link-icon), :global(.inline-composer-link svg) { width:14px; height:14px; flex-shrink:0; object-fit:contain; }
+  :global(.inline-composer .ProseMirror-gapcursor) { display:none; }
+  :global(.inline-composer.ProseMirror-focused .ProseMirror-gapcursor) { display:block; }
   .chat-pane { container: pi-chat / inline-size; }
   .chat-toolbar { position:relative; display:flex; flex-wrap:nowrap; align-items:center; gap:0 4px; flex-shrink:0; padding:4px 6px 3px 12px; border-bottom:1px solid rgb(255 255 255 / .06); background:#0a0e1a; }
   .chat-toolbar svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }

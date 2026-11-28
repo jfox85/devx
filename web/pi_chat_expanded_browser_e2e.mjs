@@ -1,3 +1,4 @@
+import { expectComposerValue } from './app/tests/composer-value.js';
 // Independent real browser -> Go -> interactive Pi expanded-feature coverage.
 import { chromium, expect } from './app/node_modules/@playwright/test/index.mjs';
 import { mkdirSync, writeFileSync, appendFileSync, readFileSync, realpathSync } from 'node:fs';
@@ -49,7 +50,7 @@ try {
  await expect(page.getByRole('option')).toContainText('/e2e-confirm');
  const beforeCompletionPosts=commandPosts.length;
  await composer.press('Tab');
- await expect(composer).toHaveValue('/e2e-confirm ');
+ await expectComposerValue(composer,'/e2e-confirm ');
  await expect(composer).toBeFocused();
  await expect(page.getByLabel('Command documentation',{exact:true})).toContainText('Ask an inline confirmation');
  expect(commandPosts.length).toBe(beforeCompletionPosts);
@@ -57,7 +58,7 @@ try {
  await expect(page.getByLabel('Pi commands')).toContainText('/e2e-confirm');
  await composer.press('ArrowDown');
  await composer.press('Enter');
- await expect(composer).toHaveValue('/e2e-select ');
+ await expectComposerValue(composer,'/e2e-select ');
  expect(commandPosts.length).toBe(beforeCompletionPosts);
  await composer.fill('/e2e');
  await page.screenshot({path:join(outputDir,'commands-mobile.png')});
@@ -275,13 +276,13 @@ try {
  await composer.fill('new draft survives the interrupted upload');
  await page.reload();
  await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
- await expect(composer).toHaveValue('new draft survives the interrupted upload');
+ await expectComposerValue(composer,'new draft survives the interrupted upload');
  await expect(page.getByLabel('Remove durable.png',{exact:true})).toHaveCount(1);
  expect((await snapshot()).messages.filter(message=>message.role==='user'&&message.text.startsWith(uncertainText))).toHaveLength(1);
  await page.unroute('**/api/pi-chat/commands?**',hideReceipt);
  await page.getByRole('button',{name:'Check again',exact:true}).click();
  await expect(page.getByLabel('Remove durable.png',{exact:true})).toHaveCount(0);
- await expect(composer).toHaveValue('new draft survives the interrupted upload');
+ await expectComposerValue(composer,'new draft survives the interrupted upload');
  expect(commandPosts.filter(command=>command.text===uncertainText)).toHaveLength(1);
  const uncertainImageMessage=(await snapshot()).messages.find(message=>message.role==='user'&&message.text.startsWith(uncertainText));
  expect(uncertainImageMessage.images).toHaveLength(1);
@@ -300,7 +301,7 @@ try {
   await composer.fill(text);
   await page.getByLabel('Message delivery',{exact:true}).selectOption('followUp');
   await page.getByRole('button',{name:'Queue',exact:true}).click();
-  await expect(composer).toHaveValue('');
+  await expectComposerValue(composer,'');
  }
  await expect.poll(async()=> (await snapshot()).queued_followups?.length).toBe(3);
  const staged=await snapshot();
@@ -414,7 +415,7 @@ try {
  await expect(page.getByText('Started a new conversation',{exact:true})).toBeVisible({timeout:15000});
  await expect(page.getByRole('article',{name:'Your message',exact:true}).locator('img')).toHaveCount(0);
  await composer.fill('after the new session');
- await expect(composer).toHaveValue('after the new session');
+ await expectComposerValue(composer,'after the new session');
  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled({timeout:15000});
  await page.getByRole('button',{name:'Send',exact:true}).click();
  await expect.poll(async()=> (await snapshot()).messages.filter(message=>message.role==='user'&&message.text==='after the new session').length,{timeout:15000}).toBe(1);

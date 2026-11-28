@@ -1,3 +1,4 @@
+import { expectComposerValue } from './app/tests/composer-value.js';
 // Real installed pi-subagents producer -> real Pi custom message -> Go -> browser.
 import { chromium,expect } from './app/node_modules/@playwright/test/index.mjs';
 import {readFileSync,writeFileSync,renameSync,mkdirSync,appendFileSync} from 'node:fs';
@@ -27,11 +28,11 @@ try{
  expect(beforeRecall.messages.some(message=>message.role==='user'&&message.text==='tui-first')).toBe(true);
  await composer.fill(recallDraft);await page.getByRole('button',{name:'Add attachment or command',exact:true}).click();await page.getByRole('button',{name:'Prompt history',exact:true}).click();
  const promptHistory=page.getByRole('dialog',{name:'Prompt history',exact:true});await expect(promptHistory).toBeVisible();await expect(promptHistory.getByRole('button',{name:'Use prompt 1',exact:true})).toContainText('tui-first');
- await page.screenshot({path:join(outputDir,'prompt-history-real.png')});await promptHistory.getByRole('button',{name:'Use prompt 1',exact:true}).click();await expect(composer).toHaveValue('tui-first');await composer.press('Escape');await expect(composer).toHaveValue(recallDraft);
+ await page.screenshot({path:join(outputDir,'prompt-history-real.png')});await promptHistory.getByRole('button',{name:'Use prompt 1',exact:true}).click();await expectComposerValue(composer,'tui-first');await composer.press('Escape');await expectComposerValue(composer,recallDraft);
  expect(posts.length).toBe(recallPosts);expect((await snapshot()).messages.map(message=>message.id)).toEqual(beforeRecall.messages.map(message=>message.id));await page.screenshot({path:join(outputDir,'prompt-history-restored-real.png')});await composer.fill('');
  progress('PROMPT HISTORY: real Pi terminal user prompt listed/recalled without POST or attachment replay; Escape restores unsent draft');
  const actualLink='https://agentlibrary.croutonhq.com/#/p/prj_xt-szoeM56qMFJph/a/art_AKbzFSEGZErf9lzJ',rawLinkDraft='Unsent artifact link '+actualLink,linkDraftPosts=posts.length;
- await composer.fill(rawLinkDraft);const draftLinks=page.getByLabel('Links in draft',{exact:true});await expect(draftLinks.getByRole('link').first()).toHaveAttribute('href',actualLink);await expect(composer).toHaveValue(rawLinkDraft);expect(posts.length).toBe(linkDraftPosts);await composer.fill('');
+ await composer.fill(rawLinkDraft);await composer.blur();await expect(page.getByLabel('Links in draft',{exact:true})).toHaveCount(0);await expect(composer.locator('[data-inline-url]')).toHaveCount(1);await expect(composer.locator('[data-inline-url]')).toHaveAttribute('title',actualLink);await expectComposerValue(composer,rawLinkDraft);expect(posts.length).toBe(linkDraftPosts);await composer.fill('');
  progress('LINKS: real bridge composer previews exact full-hash destination without modifying or posting draft');
  const submit=async text=>{await composer.fill(text);await page.getByRole('button',{name:'Send',exact:true}).click()};
  const before=await snapshot(),beforeIds=new Set(before.messages.map(message=>message.id));

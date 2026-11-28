@@ -1,3 +1,4 @@
+import { expectComposerValue } from './app/tests/composer-value.js';
 // Invoked by TestPiChatRealPiE2E with DEVX_PI_CHAT_BROWSER_E2E=1 after npm build.
 // The conversation API, extension, provider and interactive Pi are real. Only
 // session-list/config scaffolding and ttyd display use deterministic fixtures.
@@ -85,7 +86,7 @@ try {
  await page.waitForTimeout(400);
  await context.setOffline(false);
  await expect(page.getByRole('button',{name:'Send',exact:true})).toBeEnabled({timeout:15000});
- await expect(composer).toHaveValue('draft survives reconnect');
+ await expectComposerValue(composer,'draft survives reconnect');
  await expect(page.getByText('SLOW browser-real-stream',{exact:true})).toHaveCount(1);
  // Exercise activity metadata through actual Pi thinking/tool/text events.
  // Private thinking stays out of both the transcript and this live status row.
