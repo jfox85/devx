@@ -77,6 +77,10 @@ type Provider struct {
 	ID       string `json:"id"`
 	Provider string `json:"provider"`
 	Label    string `json:"label"`
+	// AccountLabel is the operator-chosen Redline account name (for example
+	// "Katie"), empty when the account has none. It tells apart several
+	// accounts of the same provider kind, which share Label.
+	AccountLabel string `json:"account_label,omitempty"`
 
 	State ProviderState `json:"state"`
 	// Error is populated only when State is ProviderError (no usable snapshot).
@@ -126,6 +130,7 @@ type redlineDashboard struct {
 type redlineProvider struct {
 	ID            string           `json:"id"`
 	Provider      string           `json:"provider"`
+	Label         string           `json:"label"`
 	Snapshot      *redlineSnapshot `json:"snapshot"`
 	SnapshotStale bool             `json:"snapshot_stale"`
 	Error         string           `json:"error"`
@@ -179,11 +184,12 @@ func MapDashboard(raw []byte, now time.Time) (Usage, error) {
 	u := Usage{State: StateOK, UpdatedAt: now, Providers: make([]Provider, 0, len(dash.Providers))}
 	for _, item := range dash.Providers {
 		p := Provider{
-			ID:       item.ID,
-			Provider: item.Provider,
-			Label:    providerLabel(item.Provider),
-			State:    ProviderOK,
-			Windows:  []Window{},
+			ID:           item.ID,
+			Provider:     item.Provider,
+			Label:        providerLabel(item.Provider),
+			AccountLabel: capRunes(strings.TrimSpace(item.Label), maxAccountLabelRunes),
+			State:        ProviderOK,
+			Windows:      []Window{},
 		}
 		switch {
 		case item.Snapshot == nil:
@@ -339,14 +345,23 @@ func windowLabel(a redlineAllowance) string {
 // string cannot bloat the payload; it is diagnostic text, not data.
 const maxProviderErrorRunes = 200
 
-// capError truncates s to maxProviderErrorRunes runes (not bytes, so a
-// multi-byte-heavy error is not corrupted mid-rune).
+// maxAccountLabelRunes bounds Provider.AccountLabel, an operator-chosen name
+// that only ever renders as a short header/modal label.
+const maxAccountLabelRunes = 64
+
+// capError truncates s to maxProviderErrorRunes runes.
 func capError(s string) string {
+	return capRunes(s, maxProviderErrorRunes)
+}
+
+// capRunes truncates s to n runes (not bytes, so multi-byte text is not
+// corrupted mid-rune).
+func capRunes(s string, n int) string {
 	runes := []rune(s)
-	if len(runes) <= maxProviderErrorRunes {
+	if len(runes) <= n {
 		return s
 	}
-	return string(runes[:maxProviderErrorRunes])
+	return string(runes[:n])
 }
 
 // firstNonEmpty returns the first non-empty string, or "" when there is none.

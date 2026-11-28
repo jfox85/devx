@@ -60,6 +60,12 @@ func TestMapDashboardReportsProvidersSortedByID(t *testing.T) {
 	if got, want := u.Providers[0].Label, "Claude"; got != want {
 		t.Errorf("Providers[0].Label = %q, want %q", got, want)
 	}
+	if got, want := u.Providers[0].AccountLabel, "Jon"; got != want {
+		t.Errorf("Providers[0].AccountLabel = %q, want %q", got, want)
+	}
+	if got := u.Providers[1].AccountLabel; got != "" {
+		t.Errorf("Providers[1].AccountLabel = %q, want empty", got)
+	}
 	if got, want := u.Providers[1].ID, "codex-main"; got != want {
 		t.Errorf("Providers[1].ID = %q, want %q", got, want)
 	}
@@ -237,6 +243,31 @@ func TestMapDashboardCapsProviderErrorAt200Runes(t *testing.T) {
 	}
 	if !strings.HasPrefix(p.Error, strings.Repeat("é", 10)) {
 		t.Errorf("Error = %q, want it to start with the original text", p.Error)
+	}
+}
+
+func TestMapDashboardCarriesRedlineAccountLabel(t *testing.T) {
+	raw := []byte(`{"providers":[
+		{"id":"claude-1","provider":"claude","label":"  Katie "},
+		{"id":"claude-2","provider":"claude"}]}`)
+
+	u := mustMap(t, raw, time.Now())
+
+	if got := findProvider(t, u, "claude-1"); got.AccountLabel != "Katie" || got.Label != "Claude" {
+		t.Errorf("claude-1 labels = (%q, %q), want (Claude, Katie)", got.Label, got.AccountLabel)
+	}
+	if got := findProvider(t, u, "claude-2").AccountLabel; got != "" {
+		t.Errorf("claude-2 AccountLabel = %q, want empty", got)
+	}
+}
+
+func TestMapDashboardCapsAccountLabel(t *testing.T) {
+	long := strings.Repeat("é", maxAccountLabelRunes+10)
+	raw := []byte(`{"providers":[{"id":"a","provider":"claude","label":"` + long + `"}]}`)
+
+	got := findProvider(t, mustMap(t, raw, time.Now()), "a").AccountLabel
+	if n := len([]rune(got)); n != maxAccountLabelRunes {
+		t.Errorf("AccountLabel has %d runes, want %d", n, maxAccountLabelRunes)
 	}
 }
 
