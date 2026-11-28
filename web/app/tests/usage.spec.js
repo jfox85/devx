@@ -281,8 +281,11 @@ test.describe('provider usage summary in the session header — desktop (1440px)
     await page.goto('/')
     await openSession(page)
 
-    const facts = await page.locator('[aria-label="Session facts"]').boundingBox()
-    expect(facts.width).toBeGreaterThan(120)
+    // The facts strip keeps its reserved quarter of the header row.
+    const factsStrip = page.locator('[aria-label="Session facts"]')
+    const facts = await factsStrip.boundingBox()
+    const row = await factsStrip.locator('..').boundingBox()
+    expect(facts.width).toBeGreaterThanOrEqual(row.width * 0.25 - 1)
 
     const status = await page.getByRole('button', { name: /Status/ }).boundingBox()
     expect(status.x + status.width).toBeLessThanOrEqual(1024)
