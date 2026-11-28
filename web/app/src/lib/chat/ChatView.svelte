@@ -20,6 +20,7 @@
   /** Discovery result from GET /api/pi-chat ({available, binding?, snapshot?}) or null. */
   export let initial = null
   export let onTerminal = () => {}
+  export let showTerminal = true
   export let onBindingChange = null
   /** Test seam: injected fetch/EventSource/storage/uuid. */
   export let deps = {}
@@ -50,7 +51,9 @@
   let imageViewer=null, imageViewerElement
   $: imageOwnerStamp=JSON.stringify([s.binding?.instance,s.binding?.session_id,snap?.history_generation])
   $: if(imageViewer && imageViewer.owner!==imageOwnerStamp)closeImageViewer(false)
-  let searchOpen = false, searchQuery = '', searchInput
+  let searchOpen = false, searchQuery = '', searchInput, searchButton
+  function openSearch(){searchOpen=true;tick().then(()=>searchInput?.focus())}
+  function closeSearch(){searchOpen=false;tick().then(()=>searchButton?.focus())}
   let subagentsOpen = false, subagentsElement, subagentsTrigger, subagentsButton
   $: subagentFeed = snap?.subagents
   $: subagentItems = subagentFeed?.items || []
@@ -82,6 +85,10 @@
   $: activeProvider = modelProviders.includes(modelProvider) ? modelProvider : modelProviders[0] || ''
   $: currentModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)
   $: headerModel = currentModel ? modelDisplayName(currentModel) : snap?.model?.split('/').slice(1).join('/') || snap?.model
+  $: compactModel = (headerModel || 'Pi').replace(/\s+via\s+.+$/i,'')
+  $: modelVersion = /^(.*?)\s+(\d+(?:\.\d+)*(?:-[\w.-]+)?)$/.exec(compactModel)
+  $: connectionLabel = waiting ? 'Needs you' : status.label
+  $: connectionAttention = waiting || s.phase!=='live'
   $: visibleModels = (s.catalog?.models || []).filter(model => `${modelDisplayName(model)} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.trim().toLowerCase()) && (modelQuery.trim() || model.provider===activeProvider))
   $: if (inlineQuestion?.id && inlineQuestion.id !== focusedPrompt) {
     focusedPrompt = inlineQuestion.id; answerText = ''; answerChoice = null
@@ -142,10 +149,14 @@
     scrollIfPinned()
   }
 
+  // The connecting placeholder can wrap before the first live snapshot.
+  // Re-measure when it clears so an empty composer does not retain that height.
+  $: if (inputEl && s.connected) tick().then(autoGrow)
   function autoGrow() {
-    if (!inputEl) return
-    inputEl.style.height = 'auto'
-    inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + 'px'
+    const element = inputEl
+    if (!element) return
+    element.style.height = 'auto'
+    element.style.height = Math.min(element.scrollHeight, 200) + 'px'
   }
 
   function handleInput(e) {
@@ -362,6 +373,8 @@
   })
 </script>
 
+<svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
+
 {#snippet inline(tokens)}
   {#each tokens as t}
     {#if t.type === 'text'}{t.text}{:else if t.type === 'br'}<br />{:else if t.type === 'code'}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words">{t.text}</code>{:else if t.type === 'strong'}<strong class="font-semibold text-gray-100">{t.text}</strong>{:else if t.type === 'em'}<em>{t.text}</em>{:else if t.type === 'link'}<a href={t.href} target="_blank" rel="noopener noreferrer nofollow" class="text-cyan-300 underline decoration-cyan-800 underline-offset-2 break-all hover:text-cyan-100">{t.text}</a>{/if}
@@ -435,44 +448,60 @@
   {#if copyErrorKey === `message:${key}`}<p class="text-[13px] text-amber-200 mb-2" role="alert">Couldn’t copy. Select the message text to copy manually.</p>{/if}
 {/snippet}
 
-<section class="relative flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="Pi chat for {sessionName}">
+<section class="chat-pane relative flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="Pi chat for {sessionName}">
   <span class="sr-only" role="status" aria-live="polite">{copyNotice}</span>
-  <!-- Header: connection state, model, escape hatch to the terminal. -->
-  <header class="flex items-center gap-2.5 px-4 py-2.5 border-b border-white/[0.06] bg-[#0a0e1a] shrink-0">
-    <span class="w-1.5 h-1.5 rounded-full shrink-0 {status.dot}" aria-hidden="true"></span>
-    <div class="min-w-0 flex-1" role="status" aria-live="polite">
-      <div class="text-[14px] font-medium text-gray-100 truncate">
-        {status.label}{#if waiting}<span class="font-normal text-amber-300"> · needs you</span>{/if}
-      </div>
-      {#if snap?.model}
-        {#if flags.models || flags.thinking}<button type="button" aria-label="Session settings" class="max-w-full truncate text-[12px] min-h-[44px] text-gray-400 text-left" on:click={openSettings}>{headerModel}<span class="text-gray-500">{snap.thinking_level && snap.thinking_level!=='off' ? ' · '+snap.thinking_level : ''} ▾</span></button>
-        {:else}<div class="font-mono text-[12px] text-gray-500 truncate">{snap.model}</div>{/if}
-      {/if}
+  <!-- A single toolbar responds to the pane width, including split views. -->
+  <header aria-label="Chat toolbar" class="chat-toolbar" class:searching={searchOpen} data-attention={connectionAttention || undefined}>
+    <div class="chat-connection" class:attention={connectionAttention} role="status" aria-live="polite" title={connectionLabel}>
+      <span class="w-1.5 h-1.5 rounded-full shrink-0 {waiting ? 'bg-amber-400' : status.dot}" aria-hidden="true"></span>
+      <span class="connection-label">{connectionLabel}</span>
     </div>
-    <button type="button" aria-label="Search messages" class="shrink-0 min-w-[44px] min-h-[44px] rounded-full text-[18px]" on:click={() => { searchOpen=!searchOpen; tick().then(()=>searchInput?.focus()) }}>⌕</button>
-    <button
-      type="button"
-      on:click={() => onTerminal?.()}
-      class="shrink-0 px-3.5 min-h-[36px] text-[13px] rounded-full border border-white/10 text-gray-300 hover:bg-white/[0.05] active:bg-white/10"
-    >Terminal</button>
+    {#if searchOpen}
+      <button type="button" aria-label="Close message search" class="toolbar-icon" on:click={closeSearch}>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M5 12h14" /></svg>
+      </button>
+      <div class="toolbar-search-field"><input bind:this={searchInput} bind:value={searchQuery} aria-label="Search loaded messages" placeholder="Search loaded messages" /><span class="text-[12px] text-gray-500 shrink-0">{searchResults.length}</span></div>
+    {:else}
+      {#if snap?.model}
+        {#if flags.models || flags.thinking}
+          <button type="button" aria-label="Session settings" aria-haspopup="dialog" aria-expanded={settingsOpen} title={headerModel+(snap.thinking_level ? ' · '+snap.thinking_level : '')} class="toolbar-model" on:click={openSettings}>
+            <span class="model-family">{modelVersion ? modelVersion[1] : compactModel}</span>{#if modelVersion}<span class="model-version">{' '+modelVersion[2]}</span>{/if}
+            {#if snap.thinking_level && snap.thinking_level!=='off'}<span class="model-effort">{snap.thinking_level}</span>{/if}
+            <svg class="model-chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4" /></svg>
+          </button>
+        {:else}<div class="toolbar-model" title={headerModel}><span class="model-family">{modelVersion ? modelVersion[1] : compactModel}</span>{#if modelVersion}<span class="model-version">{' '+modelVersion[2]}</span>{/if}</div>{/if}
+      {:else}<span class="toolbar-model text-gray-400">Pi</span>{/if}
+      <span class="toolbar-spacer"></span>
+      {#if subagentFeed}
+        <button bind:this={subagentsButton} type="button" aria-label="Subagents" aria-description={subagentSummary} title={'Subagents · '+subagentSummary} aria-expanded={subagentsOpen} aria-haspopup="dialog" class="toolbar-agents" class:has-failures={subagentFailures>0} on:click={event=>openSubagents(event.currentTarget)}>
+          <span class="sr-only">{subagentSummary}</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="4" /><path d="M12 3v4M8 12h.01M16 12h.01M9 16h6" /></svg>
+          <span class="agents-wide" aria-hidden="true">{subagentSummary}</span>
+          <span class="agents-narrow" aria-hidden="true">
+            {#if subagentDelayed}<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M12 7v5l3 2" /></svg>
+            {:else}
+              {#if subagentFeed.active_count}<span class="agent-count text-emerald-300"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>{subagentFeed.active_count}</span>{/if}
+              {#if subagentFailures}<span class="agent-count text-red-300"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="m9 9 6 6m0-6-6 6" /></svg>{subagentFailures}</span>{/if}
+              {#if !subagentFeed.active_count && !subagentFailures && subagentPaused}<span class="agent-count text-amber-300"><svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14" /></svg>{subagentPaused}</span>{/if}
+            {/if}
+          </span>
+        </button>
+      {/if}
+      <button bind:this={searchButton} type="button" aria-label="Search messages" aria-expanded={searchOpen} class="toolbar-icon" title="Search messages" on:click={openSearch}>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
+      </button>
+      {#if showTerminal}<button type="button" on:click={() => onTerminal?.()} class="toolbar-icon" title="Terminal"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3m6 0h4" /></svg><span class="sr-only">Terminal</span></button>{/if}
+    {/if}
+    {#if searchOpen}
+      <section class="toolbar-search-results" aria-label="Search loaded history">
+        <p class="text-[12px] text-gray-500 p-2">Searches loaded messages, showing up to 100 matches. Load earlier messages to search more.</p>
+        {#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 px-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':'Pi'} · {message.text.slice(0,160)}</button>{/each}
+        {#if searchQuery.trim() && !searchResults.length}<p class="text-[14px] text-gray-400 p-2">No matches in loaded messages.</p>{/if}
+      </section>
+    {/if}
   </header>
 
-  {#if subagentFeed}
-    <button bind:this={subagentsButton} type="button" aria-label="Subagents" aria-expanded={subagentsOpen} aria-haspopup="dialog" class="shrink-0 w-full min-h-[44px] flex items-center justify-between gap-3 px-4 py-2 border-b border-white/10 text-[13px] text-left hover:bg-white/[0.03]" on:click={event=>openSubagents(event.currentTarget)}>
-      <span class="flex items-center gap-2 min-w-0"><span aria-hidden="true" class={'w-1.5 h-1.5 rounded-full shrink-0 '+(subagentDelayed || subagentFailures ? 'bg-amber-400' : subagentFeed.active_count ? 'bg-emerald-400' : 'bg-gray-500')}></span><span>Subagents</span></span><span class="text-gray-400 text-right">{subagentSummary} <span aria-hidden="true">›</span></span>
-    </button>
-  {/if}
-
   {#if snap?.read_only}<div class="shrink-0 px-4 py-2 text-[13px] text-gray-400 border-b border-white/10" role="status">Agent conversation · Read only. Use Terminal or the agent controls to send messages.</div>{/if}
-
-  {#if searchOpen}
-    <div class="shrink-0 px-4 py-3 border-b border-white/10" aria-label="Search loaded history">
-      <div class="flex gap-2"><input bind:this={searchInput} bind:value={searchQuery} aria-label="Search loaded messages" placeholder="Search loaded messages" class="min-w-0 flex-1 bg-[#141b2b] rounded-lg px-3 min-h-[44px] text-[16px]" /><button type="button" class="min-h-[44px] px-2" on:click={()=>searchOpen=false}>Cancel</button></div>
-      <p class="text-[12px] text-gray-500 my-2">Searches loaded messages, showing up to 100 matches. Load earlier messages to search more.</p>
-      <div class="max-h-48 overflow-auto">{#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':'Pi'} · {message.text.slice(0,160)}</button>{/each}</div>
-      {#if searchQuery.trim() && !searchResults.length}<p class="text-[14px] text-gray-400">No matches in loaded messages.</p>{/if}
-    </div>
-  {/if}
 
   {#if s.connected && snap && (!snap.capabilities || !flags.runtime_updates) && !snap.read_only}
     <div role="status" aria-label="Pi connection update" class="shrink-0 px-4 py-3 text-[13px] text-amber-200 bg-amber-950/20 border-y border-amber-900/30">
@@ -922,6 +951,47 @@
 </section>
 
 <style>
+  .chat-pane { container: pi-chat / inline-size; }
+  .chat-toolbar { position:relative; display:flex; flex-wrap:nowrap; align-items:center; gap:0 4px; flex-shrink:0; padding:4px 6px 3px 12px; border-bottom:1px solid rgb(255 255 255 / .06); background:#0a0e1a; }
+  .chat-toolbar svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
+  .chat-connection { display:flex; align-items:center; gap:6px; min-width:0; max-width:40%; height:28px; padding:0 6px; border-radius:6px; color:#9ca3af; font-size:12px; white-space:nowrap; }
+  .connection-label { overflow:hidden; text-overflow:ellipsis; }
+  .chat-connection.attention { color:#fcd34d; background:rgb(251 191 36 / .08); }
+  .toolbar-model { display:flex; align-items:center; gap:5px; min-width:64px; flex:0 1 auto; max-width:440px; min-height:44px; padding:0 6px; border-radius:9px; color:#f3f4f6; font-size:14px; font-weight:500; letter-spacing:-.01em; }
+  button.toolbar-model:hover, .toolbar-icon:hover, .toolbar-agents:hover { background:rgb(255 255 255 / .05); }
+  .model-family { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .model-version { flex-shrink:0; font-variant-numeric:tabular-nums; }
+  .model-effort { display:none; flex-shrink:0; padding:2px 6px; border-radius:5px; color:#9ca3af; background:rgb(255 255 255 / .06); font-size:11px; font-weight:400; }
+  .chat-toolbar .model-chevron { width:14px; height:14px; color:#6b7280; }
+  .toolbar-spacer { flex:1; }
+  .toolbar-icon { display:flex; align-items:center; justify-content:center; width:44px; height:44px; flex-shrink:0; border-radius:9px; color:#9ca3af; }
+  .toolbar-agents { display:flex; align-items:center; justify-content:center; gap:7px; flex-shrink:0; min-width:44px; min-height:44px; padding:0 8px; border-radius:9px; color:#9ca3af; font-size:12px; }
+  .toolbar-agents.has-failures { box-shadow:inset 0 0 0 1px rgb(248 113 113 / .25); }
+  .agents-wide { display:none; }
+  .agents-narrow, .agent-count { display:inline-flex; align-items:center; gap:5px; }
+  .agents-narrow { gap:7px; font-variant-numeric:tabular-nums; }
+  .agents-narrow:empty { display:none; }
+  .chat-toolbar .agent-count svg { width:14px; height:14px; }
+  .toolbar-search-field { display:flex; align-items:center; gap:8px; flex:1; min-width:0; height:44px; padding:0 10px; border-radius:8px; background:#141b2b; }
+  .toolbar-search-field input { width:100%; min-width:0; background:none; outline:none; font-size:16px; }
+  .toolbar-search-field:focus-within { box-shadow:inset 0 0 0 1px rgb(34 211 238 / .5); }
+  .toolbar-search-results { position:absolute; z-index:30; top:calc(100% + 4px); left:8px; right:8px; max-height:min(48cqh,300px); overflow:auto; background:#141b2b; border:1px solid rgb(255 255 255 / .12); border-radius:10px; padding:4px; box-shadow:0 12px 32px rgb(0 0 0 / .4); }
+  @container pi-chat (min-width:640px) {
+    .chat-toolbar { padding-left:16px; padding-right:12px; gap:0 8px; }
+    .model-effort, .agents-wide { display:inline; }
+    .agents-narrow { display:none; }
+  }
+  @container pi-chat (max-width:359px) {
+    .chat-toolbar { padding-left:8px; gap:0 2px; }
+    .chat-connection { width:16px; max-width:16px; padding:0; justify-content:center; }
+    .connection-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+    .chat-toolbar[data-attention] { padding-bottom:39px; }
+    .chat-toolbar[data-attention] .chat-connection { position:absolute; bottom:0; left:0; right:0; width:auto; max-width:none; height:36px; padding:0 14px; justify-content:flex-start; border-top:1px solid rgb(255 255 255 / .06); border-radius:0; }
+    .chat-toolbar[data-attention] .connection-label { position:static; width:auto; height:auto; clip-path:none; }
+    .toolbar-model { padding:0 4px; }
+    .toolbar-agents { gap:5px; padding:0 6px; }
+  }
+
   button:focus-visible, summary:focus-visible {
     outline: 2px solid rgb(34 211 238 / 0.55);
     outline-offset: 3px;

@@ -267,3 +267,14 @@ into a table.
 Parsing is bounded to 64 columns, 512 semantic rows and 4096 cells. Malformed or
 over-budget table content falls back to preformatted text without silently
 removing data. Copy continues to return the original message text.
+
+## Compact chat toolbar
+
+Chat uses a 52px toolbar for connection status, model/version, subagent activity
+and search. Provider details stay in the picker and model tooltip. Narrow panes
+use compact subagent icons/counts; the activity panel retains full descriptions.
+Below 360px, a non-live or needs-you state adds a 36px status strip (88px total).
+The layout follows the chat pane width, including split views. Buttons retain
+44px touch targets, and embedded Chat uses the parent Chat/Terminal switch.
+Search replaces the toolbar content and opens results over the transcript;
+Escape closes it and returns focus to Search.

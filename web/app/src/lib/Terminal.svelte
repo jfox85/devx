@@ -1617,7 +1617,7 @@
         -->
         {#if chatActive}
           {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-            <ChatView bind:this={chatComponent} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
+            <ChatView showTerminal={false} bind:this={chatComponent} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
           {/key}
         {:else if !piDiscoveryPending}
         {#each pool as frame (frame.name + '::' + frame.key + '::' + frame.attempt)}

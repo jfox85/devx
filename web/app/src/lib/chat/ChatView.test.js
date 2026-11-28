@@ -422,3 +422,19 @@ describe('table output',()=>{
   const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,messages:[{id:'table',role:'assistant',text:raw}]}));await flush();const table=m.target.querySelector('table');expect(table).toBeTruthy();expect(table.querySelector('th').textContent).toBe('Name');expect(table.querySelector('td strong').textContent).toBe('worker');expect(table.querySelector('td code').textContent).toBe('12');expect(table.querySelectorAll('th')[1].style.textAlign).toBe('right');expect(byLabel(m.target,'Plain text table').textContent).toContain('| alpha |     2 |')
  })
 })
+
+describe('compact chat toolbar',()=>{
+ it('keeps model version and full provider context without a duplicate embedded terminal action',async()=>{
+  const m=render({showTerminal:false},req=>json(req.path.endsWith('capabilities')?{...BINDING,models:[{provider:'anthropic',id:'claude-opus-5-5',name:'Claude Opus 5.5 via CLIProxyAPI Anthropic'}],commands:[],thinking_levels:['off','high']}:{state:'accepted'}))
+  m.ES.instances[0].emit('snapshot',snapshot({revision:2,model:'anthropic/claude-opus-5-5',capabilities:{models:true,thinking:true},thinking_level:'high'}));await flush()
+  const toolbar=byLabel(m.target,'Chat toolbar');expect(toolbar).toBeTruthy()
+  const model=byLabel(toolbar,'Session settings');expect(model.textContent).toContain('Claude Opus 5.5');expect(model.textContent).not.toContain('CLIProxyAPI');expect(model.title).toContain('CLIProxyAPI')
+  expect(buttonByText(toolbar,'Terminal')).toBeUndefined();expect(byLabel(toolbar,'Search messages')).toBeTruthy()
+  model.click();await flush();expect(m.target.querySelector('[role="dialog"][aria-label="Session settings"]')).toBeTruthy();expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
+ })
+ it('keeps standalone terminal escape and moves subagent status into the same toolbar',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,subagents:{available:true,state:'live',active_count:2,items:[{agent:'reviewer',status:'failed'}]}}));await flush()
+  const toolbar=byLabel(m.target,'Chat toolbar');expect(toolbar).toBeTruthy();expect(byLabel(toolbar,'Subagents').textContent).toContain('2 active');expect(byLabel(toolbar,'Subagents').textContent).toContain('1 failed')
+  buttonByText(toolbar,'Terminal').click();expect(m.onTerminal).toHaveBeenCalledOnce()
+ })
+})
