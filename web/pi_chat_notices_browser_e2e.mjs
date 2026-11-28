@@ -22,6 +22,14 @@ try{
  await page.goto(baseURL);await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
  const composer=page.getByRole('combobox',{name:'Message Pi',exact:true});await expect(composer).toBeVisible();
  await expect.poll(async()=> (await snapshot()).subagents?.state,{timeout:20000}).toBe('live');
+ // Actual Pi user history is recall-only: list selection and Escape never post.
+ const beforeRecall=await snapshot(),recallPosts=posts.length,recallDraft='Unsent actual-browser draft';
+ expect(beforeRecall.messages.some(message=>message.role==='user'&&message.text==='tui-first')).toBe(true);
+ await composer.fill(recallDraft);await page.getByRole('button',{name:'Add attachment or command',exact:true}).click();await page.getByRole('button',{name:'Prompt history',exact:true}).click();
+ const promptHistory=page.getByRole('dialog',{name:'Prompt history',exact:true});await expect(promptHistory).toBeVisible();await expect(promptHistory.getByRole('button',{name:'Use prompt 1',exact:true})).toContainText('tui-first');
+ await page.screenshot({path:join(outputDir,'prompt-history-real.png')});await promptHistory.getByRole('button',{name:'Use prompt 1',exact:true}).click();await expect(composer).toHaveValue('tui-first');await composer.press('Escape');await expect(composer).toHaveValue(recallDraft);
+ expect(posts.length).toBe(recallPosts);expect((await snapshot()).messages.map(message=>message.id)).toEqual(beforeRecall.messages.map(message=>message.id));await page.screenshot({path:join(outputDir,'prompt-history-restored-real.png')});await composer.fill('');
+ progress('PROMPT HISTORY: real Pi terminal user prompt listed/recalled without POST or attachment replay; Escape restores unsent draft');
  const submit=async text=>{await composer.fill(text);await page.getByRole('button',{name:'Send',exact:true}).click()};
  const before=await snapshot(),beforeIds=new Set(before.messages.map(message=>message.id));
  await submit('/e2e-control-notice');

@@ -4,6 +4,7 @@ import {
   createComposerStorage,
   mergeRecall,
   PREFS_KEY,
+  PI_PROMPT_HISTORY_KEY,
   sessionStorageKey,
   INDEX_KEY,
 } from './composerStorage.js'
@@ -806,4 +807,19 @@ test('recordSend uses injected now() when at is omitted', () => {
   const composer = createComposerStorage(storage, { now: () => 12345 })
   composer.recordSend('alpha', 'text')
   assert.equal(composer.getSession('alpha').history[0].at, 12345)
+})
+
+
+test('shared history privacy purges Pi prompts even when preference writes initially exceed quota', () => {
+  const storage = makeFakeStorage()
+  storage.setItem(PREFS_KEY, JSON.stringify({draft:true,history:true}))
+  storage.setItem(PI_PROMPT_HISTORY_KEY, JSON.stringify({version:1,entries:[{text:'private'.repeat(2000)}],seen:[],clears:[],seedAfter:0}))
+  const set=storage.setItem
+  storage.setItem=(key,value)=>{if(storage.getItem(PI_PROMPT_HISTORY_KEY)?.length>1000)throw Error('quota');set(key,value)}
+  const composer=createComposerStorage(storage,{now:()=>5000,logger:{warn(){}}})
+  composer.setPrefs({history:false})
+  assert.equal(JSON.parse(storage.getItem(PREFS_KEY)).history,false)
+  assert.deepEqual(JSON.parse(storage.getItem(PI_PROMPT_HISTORY_KEY)).entries,[])
+  assert.equal(JSON.parse(storage.getItem(PI_PROMPT_HISTORY_KEY)).seedAfter,5000)
+  composer.dispose()
 })

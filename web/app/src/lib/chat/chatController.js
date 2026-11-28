@@ -20,6 +20,7 @@
 //
 // State is exposed through a Svelte-store-compatible subscribe().
 
+import { createPromptHistory } from './promptHistory.js'
 import { createDraftStore, createPendingStore, createAttachmentStore } from './chatStorage.js'
 
 import { piChatFetch, PiChatEventSource } from '../piChatTransport.js'
@@ -64,6 +65,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   const onUnauthorized = deps.onUnauthorized || defaultUnauthorized
   const logger = deps.logger || console
   const drafts = createDraftStore({ storage: deps.localStorage ?? browserStorage('localStorage'), logger })
+  const promptHistory=createPromptHistory({storage:deps.localStorage ?? browserStorage('localStorage'),now,logger})
+  let promptHistoryIndex=-1,promptNavigation=null,promptDraft='',promptPolicy='',lastPromptUsers=''
   const pendingStore = createPendingStore({ storage: deps.sessionStorage ?? browserStorage('sessionStorage'), logger })
 
   const attachmentDrafts = createAttachmentStore({ storage: deps.sessionStorage ?? browserStorage('sessionStorage'), logger })
@@ -95,7 +98,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     binding: null,
     snapshot: null,
     messages: [], imagePreviews: {},
-    draft: '',
+    draft: '',promptHistory:[],promptHistoryEnabled:promptHistory.enabled(),promptHistoryIndex:-1,
     error: '',
     failedText: null,
     pending: null, // { status: 'sending'|'unknown', command, draft, createdAt, instanceChanged }
@@ -145,6 +148,42 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     for (const fn of listeners) fn(state)
   }
 
+  function promptPatch(sid=state.binding?.session_id) {
+    const enabled=promptHistory.enabled()
+    return {promptHistory:enabled?(promptNavigation??promptHistory.list(sid)):[],promptHistoryEnabled:enabled,promptHistoryIndex:enabled?promptHistoryIndex:-1,promptHistoryPersistent:promptHistory.isPersistent()}
+  }
+  function resetPromptNavigation(){promptHistoryIndex=-1;promptNavigation=null;promptDraft='';promptPolicy=''}
+  function writePromptDraft(text,persist=true){if(persist&&state.binding)drafts.set(state.binding.session_id,text);set({draft:text,...promptPatch()})}
+  function restorePromptDraft(){if(promptHistoryIndex<0)return false;const text=promptDraft;resetPromptNavigation();writePromptDraft(text);return true}
+  function refreshPromptHistory(){
+    const sid=state.binding?.session_id,enabled=promptHistory.enabled(),policy=promptHistory.policyKey(sid)
+    if(promptNavigation&&(!enabled||policy!==promptPolicy)){const text=promptDraft;resetPromptNavigation();writePromptDraft(text)}
+    set(promptPatch(sid));return enabled
+  }
+  function seedPrompts(sid,messages,generation){
+    const users=messages.filter(message=>message?.role==='user').slice(-100)
+    const signature=sid+'|'+generation+'|'+users.map(message=>message.id).join(',')
+    if(signature===lastPromptUsers)return;lastPromptUsers=signature
+    promptHistory.seed(sid,users);refreshPromptHistory()
+  }
+  function acceptedPrompt(record){
+    if(!['send','command'].includes(record.command.action))return
+    promptHistory.record(record.command.session_id,'request:'+record.command.instance+':'+record.command.request_id,record.draft??record.command.text,record.createdAt>0?record.createdAt:undefined)
+  }
+  function recallPrompt(direction){
+    if(direction==='restore')return restorePromptDraft()
+    refreshPromptHistory();if(!state.promptHistoryEnabled||state.snapshot?.read_only||!['older','newer'].includes(direction))return false
+    if(!promptNavigation){if(direction==='newer'||!state.promptHistory.length)return false;promptNavigation=state.promptHistory.map(entry=>({...entry}));promptDraft=state.draft;promptPolicy=promptHistory.policyKey(state.binding?.session_id)}
+    if(direction==='newer'&&promptHistoryIndex===0)return restorePromptDraft()
+    const index=promptHistoryIndex+(direction==='older'?1:-1);if(index<0||index>=promptNavigation.length)return false
+    promptHistoryIndex=index;writePromptDraft(promptNavigation[index].text,false);return true
+  }
+  function selectPromptHistory(index){
+    refreshPromptHistory();if(!state.promptHistoryEnabled||state.snapshot?.read_only||!Number.isInteger(index)||index<0||index>=state.promptHistory.length)return false
+    if(!promptNavigation){promptNavigation=state.promptHistory.map(entry=>({...entry}));promptDraft=state.draft;promptPolicy=promptHistory.policyKey(state.binding?.session_id)}
+    promptHistoryIndex=index;writePromptDraft(promptNavigation[index].text,false);return true
+  }
+
   // ---- drafts --------------------------------------------------------------
   function switchDraftSession(nextSessionId) {
     drafts.flush()
@@ -157,7 +196,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if (prev.pane_id !== binding.pane_id || prev.window_id !== binding.window_id) set({ binding: { ...binding } })
       return
     }
-    imageCache.reset()
+    imageCache.reset();resetPromptNavigation();lastPromptUsers=''
     const patch = { binding: { ...binding } }
     const pending=state.pending
     const origin=pending?.origin || prev
@@ -172,6 +211,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // belongs to the same pane. Never infer delivery for other commands or
       // ordinary sends, or for a different pane merely shown in this window.
       if(storedPendingMatches(pending.command.request_id)&&pendingStore.clear(sessionName,windowIndex)){
+        acceptedPrompt(pending)
         patch.pending=null;patch.echo=null;patch.commandResult='Started a new conversation'
       }
     }
@@ -191,6 +231,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       patch.historyBefore = null; patch.historyHasMore = false
       catalogAbort?.abort(); catalogAbort = null; historyAbort?.abort(); historyAbort = null
     }
+    Object.assign(patch,promptPatch(binding.session_id))
     set(patch)
     if (prev && onBindingChange) onBindingChange({ ...binding })
   }
@@ -215,6 +256,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     set({ snapshot: snap, messages: [...merged.values()], echo,
       ...(!olderMessages.length ? { historyBefore: snap.history_cursor || null, historyHasMore: !!snap.history_has_more } : {}),
     })
+    seedPrompts(snap.session_id,state.messages,snap.history_generation)
     if (snap.capabilities && !state.catalog && !catalogAbort && catalogAttemptedInstance!==snap.instance) loadCatalog()
 
     return true
@@ -389,6 +431,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const field = control ? 'controlPending' : 'pending'
     const isCurrent = state[field]?.command.request_id === id
     if (outcome.state === 'accepted') {
+      acceptedPrompt(record);refreshPromptHistory()
       receiptAttempt = 0
       const ownsJournal=storedPendingMatches(id,control)
       if(isCurrent&&ownsJournal) {
@@ -453,7 +496,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     }
     echoBaseline = new Set(state.messages.filter(m => m?.role === 'user').map(m => m.id))
     drafts.clear(binding.session_id)
-    set({ draft: '', error: '', commandHandoff: '', commandResult: '', failedText: null, pending: { ...record, status: 'sending' }, echo: { text, images:command.images || [], request_id: command.request_id } })
+    resetPromptNavigation()
+    set({ ...promptPatch(), draft: '', error: '', commandHandoff: '', commandResult: '', failedText: null, pending: { ...record, status: 'sending' }, echo: { text, images:command.images || [], request_id: command.request_id } })
 
     let outcome
     try {
@@ -595,7 +639,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if(data.instance!==binding.instance||data.session_id!==binding.session_id||!Array.isArray(data.messages)||data.history_generation!==state.snapshot?.history_generation)throw new Error('Pi changed. Reconnect before loading history.')
       olderMessages=[...new Map([...data.messages,...olderMessages].map(message=>[message.id,message])).values()]
       const messages=[...new Map([...olderMessages,...state.snapshot.messages].map(message=>[message.id,message])).values()]
-      set({messages,historyBefore:data.before||null,historyHasMore:!!data.has_more});return true
+      set({messages,historyBefore:data.before||null,historyHasMore:!!data.has_more});seedPrompts(binding.session_id,messages,data.history_generation);return true
     }catch(error){if(!destroyed&&historyAbort===controller)set({historyError:error.message||'Could not load earlier messages.'});return false}
     finally{clearTimeout(deadline);if(historyAbort===controller){historyAbort=null;if(!destroyed)set({historyLoading:false})}}
   }
@@ -620,11 +664,15 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     },
 
     setDraft(text) {
+      const browsing=!!promptNavigation;resetPromptNavigation();if(browsing)refreshPromptHistory()
       const value = typeof text === 'string' ? text : ''
       if (state.binding) drafts.set(state.binding.session_id, value)
-      set({ draft: value })
+      const enabled=promptHistory.enabled();set({draft:value,promptHistory:enabled?state.promptHistory:[],promptHistoryEnabled:enabled,promptHistoryIndex:-1,promptHistoryPersistent:promptHistory.isPersistent()})
     },
 
+    recallPrompt,selectPromptHistory,restorePromptDraft,refreshPromptHistory,
+    clearPromptHistory:()=>{const sid=state.binding?.session_id;if(!sid)return false;restorePromptDraft();promptHistory.clear(sid);resetPromptNavigation();set(promptPatch());return true},
+    setPromptHistoryEnabled:enabled=>{if(!enabled&&promptNavigation)restorePromptDraft();promptHistory.setEnabled(enabled);resetPromptNavigation();refreshPromptHistory();return state.promptHistoryEnabled},
     send,
     stop,
     loadCatalog, loadOlder,

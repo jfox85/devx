@@ -278,3 +278,23 @@ The layout follows the chat pane width, including split views. Buttons retain
 44px touch targets, and embedded Chat uses the parent Chat/Terminal switch.
 Search replaces the toolbar content and opens results over the transcript;
 Escape closes it and returns focus to Search.
+
+## Provider identity and prompt history
+
+The model picker displays the literal Pi provider ID alongside the friendly
+name. For example, Anthropic is `anthropic` and Anthropic CLI is `anthropic-cli`.
+Provider buttons have identifying tooltips, and cross-provider search results
+include each model's provider ID. Pi owns each provider's routing and credentials.
+
+In the composer, Up on the first visual line recalls older prompt text. Down on
+the last visual line moves forward; moving past the newest restores the draft.
+Escape also restores the draft. Editing a recalled prompt starts a new draft.
+Selections, modified arrow keys, IME composition and slash-command selection
+keep their normal behavior. Recall loads text without sending it or adding files.
+
+On touch screens, open **+ → Prompt history** to select a prompt. The list includes
+loaded user prompts and accepted client submissions, including queued follow-ups.
+History is local to this browser and scoped to the Pi conversation. The list
+provides Clear history and Remember prompt history controls; the remember setting
+is shared with the terminal composer's local history preference. Disabling it
+removes saved history. Read-only conversations allow inspection without recall.

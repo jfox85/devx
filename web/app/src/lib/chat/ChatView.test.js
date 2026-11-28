@@ -438,3 +438,17 @@ describe('compact chat toolbar',()=>{
   buttonByText(toolbar,'Terminal').click();expect(m.onTerminal).toHaveBeenCalledOnce()
  })
 })
+
+describe('provider identity and prompt history entry point',()=>{
+ it('identifies the literal Pi provider while keeping the compact toolbar',async()=>{
+  const models=[{provider:'anthropic',id:'claude-opus-5-5',name:'Claude Opus 5.5'},{provider:'anthropic-cli',id:'claude-opus-5-5',name:'Claude Opus 5.5 via CLIProxyAPI Anthropic'}]
+  const m=render({},req=>json(req.path.endsWith('capabilities')?{...BINDING,models,commands:[],thinking_levels:['high']}:{state:'accepted'}));m.ES.instances[0].emit('snapshot',snapshot({revision:2,model:'anthropic-cli/claude-opus-5-5',capabilities:{models:true,thinking:true}}));await flush()
+  expect(byLabel(m.target,'Session settings').title).toContain('anthropic-cli');byLabel(m.target,'Session settings').click();await flush()
+  expect(byLabel(m.target,'Pi provider').textContent).toContain('anthropic-cli');expect(byLabel(m.target,'Provider Anthropic CLI')).toBeTruthy();byLabel(m.target,'Provider Anthropic').click();await flush();expect(byLabel(m.target,'Pi provider').textContent).toContain('anthropic');expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+ it('offers text history even without attachment or command capabilities',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities:{runtime_updates:true},messages:[]}));await flush()
+  byLabel(m.target,'Add attachment or command').click();await flush();buttonByText(m.target,'Prompt history').click();await flush()
+  expect(byLabel(m.target,'Prompt history')).toBeTruthy();expect(byLabel(m.target,'Remember prompt history')).toBeTruthy();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+})

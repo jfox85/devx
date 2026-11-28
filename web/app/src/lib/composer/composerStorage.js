@@ -31,6 +31,7 @@
 //    listener; reconciliation happens lazily at the write boundary instead.
 
 export const PREFS_KEY = 'devx_composer_prefs_v1'
+export const PI_PROMPT_HISTORY_KEY = 'devx_pi_prompt_history_v1'
 export const INDEX_KEY = 'devx_composer_v1__index'
 const SESSION_KEY_PREFIX = 'devx_composer_v1:'
 
@@ -519,7 +520,19 @@ export function createComposerStorage(storage = globalThis.localStorage, options
     maintainCaps()
   }
 
+  function purgePiPromptHistory() {
+    let reset=nowFn();if(!Number.isFinite(reset)||reset<0)reset=Date.now()
+    try {const raw=storage?.getItem(PI_PROMPT_HISTORY_KEY);if(raw&&raw.length<600000){const previous=JSON.parse(raw);if(Number.isFinite(previous?.seedAfter))reset=Math.max(reset,previous.seedAfter);for(const row of Array.isArray(previous?.clears)?previous.clears:[])if(Number.isFinite(row?.at))reset=Math.max(reset,row.at)}}catch{}
+    const tombstone=JSON.stringify({version:1,entries:[],seen:[],clears:[],seedAfter:reset})
+    if(!safeSet(PI_PROMPT_HISTORY_KEY,tombstone)&&storage){
+      // Quota can reject the preference before the large history is purged.
+      // Deleting the old text may free enough room for the small suppression record.
+      try {storage.removeItem(PI_PROMPT_HISTORY_KEY);storage.setItem(PI_PROMPT_HISTORY_KEY,tombstone);if(cachedPrefs?.history===false)storage.setItem(PREFS_KEY,JSON.stringify(cachedPrefs))}catch{}
+    }
+  }
+
   function purgeAllHistories() {
+    purgePiPromptHistory()
     for (const name of allKnownNames()) {
       const state = loadSessionState(name)
       state.history = []
@@ -547,6 +560,7 @@ export function createComposerStorage(storage = globalThis.localStorage, options
   {
     const initialPrefs = getPrefs()
     if (persistent && (!initialPrefs.draft || !initialPrefs.history)) {
+      if(!initialPrefs.history)purgePiPromptHistory()
       for (const name of listPersistedSessionNames()) {
         writeSessionRaw(name, loadSessionState(name)) // purge, per persistOverwrite policy
       }

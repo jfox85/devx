@@ -10,6 +10,7 @@
   import { prepareAttachment } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
+  import { trapTab } from '../focusTrap.js'
   import { providerLogo } from './providerLogos.js'
   import { modelDisplayName } from './modelDisplayName.js'
   import { imageKey } from './chatImages.js'
@@ -44,6 +45,9 @@
   let copyAttempt = 0
   let disposed = false
   let preparing = 0, attachmentInput, photoInput, cameraInput
+  let historyNotice=''
+  let promptHistoryOpen=false, promptHistoryElement, promptHistoryFilter='', promptHistoryClearArmed=false, historyCaret=null
+  $: promptHistoryEntries=(s.promptHistory || []).map((entry,index)=>({...entry,index,time:promptTime(entry.at)})).filter(entry=>entry.text.toLowerCase().includes(promptHistoryFilter.toLowerCase()))
   let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsGeneration = 0
@@ -78,13 +82,14 @@
   $: activeCommandId = paletteVisible && suggestions[selectedCommand] ? commandListId+'-'+selectedCommand : undefined
   $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
   $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
-  const providerNames = {anthropic:'Anthropic',openai:'OpenAI',google:'Google', 'anthropic-cli':'Claude', 'openai-codex':'OpenAI Codex', 'github-copilot':'GitHub Copilot', 'amazon-bedrock':'Amazon Bedrock', 'google-gemini-cli':'Gemini CLI', 'google-antigravity':'Google Antigravity', xai:'xAI', groq:'Groq', mistral:'Mistral', openrouter:'OpenRouter'}
+  const providerNames = {anthropic:'Anthropic',openai:'OpenAI',google:'Google', 'anthropic-cli':'Anthropic CLI', 'openai-codex':'OpenAI Codex', 'github-copilot':'GitHub Copilot', 'amazon-bedrock':'Amazon Bedrock', 'google-gemini-cli':'Gemini CLI', 'google-antigravity':'Google Antigravity', xai:'xAI', groq:'Groq', mistral:'Mistral', openrouter:'OpenRouter'}
   const providerLabel = provider => Object.hasOwn(providerNames, provider) ? providerNames[provider] : provider
 
   $: modelProviders = [...new Set((s.catalog?.models || []).map(model=>model.provider))]
   $: activeProvider = modelProviders.includes(modelProvider) ? modelProvider : modelProviders[0] || ''
   $: currentModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)
   $: headerModel = currentModel ? modelDisplayName(currentModel) : snap?.model?.split('/').slice(1).join('/') || snap?.model
+  $: currentPiProvider = currentModel?.provider || snap?.model?.split('/')[0] || ''
   $: compactModel = (headerModel || 'Pi').replace(/\s+via\s+.+$/i,'')
   $: modelVersion = /^(.*?)\s+(\d+(?:\.\d+)*(?:-[\w.-]+)?)$/.exec(compactModel)
   $: connectionLabel = waiting ? 'Needs you' : status.label
@@ -125,7 +130,7 @@
     : running ? (flags.queue ? 'Queue a follow-up or redirect Pi now.' : 'Pi is working')
     : s.pending ? 'Resolve the previous message first'
     : s.tooLong ? 'Message is over 64 KiB'
-    : ''
+    : s.promptHistoryIndex>=0 ? 'History '+(s.promptHistoryIndex+1)+' of '+(s.promptHistory?.length || 0)+' · Esc restores your draft' : ''
 
   // Keep the view pinned to the newest message unless the reader scrolled up.
   $: if (listEl && (items || s.echo)) scrollIfPinned()
@@ -159,6 +164,35 @@
     element.style.height = Math.min(element.scrollHeight, 200) + 'px'
   }
 
+  function promptTime(at){if(!at)return null;const date=new Date(at);return Number.isFinite(date.getTime()) ? formatMessageTime(date.toISOString()) : null}
+  function openPromptHistory(){actionsOpen=false;promptHistoryOpen=true;promptHistoryFilter='';promptHistoryClearArmed=false;tick().then(()=>promptHistoryElement?.querySelector('input,button')?.focus())}
+  function closePromptHistory(){promptHistoryOpen=false;tick().then(()=>inputEl?.focus())}
+  async function clearHistoryFromDialog(){
+    const restoreCaret=s.promptHistoryIndex>=0 ? historyCaret : null
+    chat.clearPromptHistory();promptHistoryClearArmed=false
+    await tick()
+    if(restoreCaret){inputEl?.setSelectionRange(restoreCaret.start,restoreCaret.end);historyCaret=null}
+    promptHistoryElement?.querySelector('[aria-label="Close prompt history"]')?.focus()
+  }
+  function promptHistoryKeydown(event){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closePromptHistory();return}trapTab(event,promptHistoryElement)}
+  async function recallPrompt(direction,index){
+    if(snap?.read_only)return false
+    const element=inputEl
+    if(s.promptHistoryIndex<0)historyCaret={start:element?.selectionStart||0,end:element?.selectionEnd||0}
+    let changed
+    if(index!==undefined)changed=chat.selectPromptHistory(index)
+    else if(direction==='restore')changed=chat.restorePromptDraft()
+    else changed=chat.recallPrompt(direction)
+    if(!changed)return false
+    paletteHidden=true;commandsOpen=false
+    if(index!==undefined)promptHistoryOpen=false
+    await tick();autoGrow();element?.focus()
+    historyNotice=s.promptHistoryIndex<0 ? 'Draft restored' : 'Recalled prompt '+(s.promptHistoryIndex+1)+' of '+s.promptHistory.length
+    if(s.promptHistoryIndex<0 && historyCaret){element?.setSelectionRange(historyCaret.start,historyCaret.end);historyCaret=null}
+    else element?.setSelectionRange(s.draft.length,s.draft.length)
+    return true
+  }
+
   function handleInput(e) {
     chat.setDraft(e.currentTarget.value)
     paletteHidden = false
@@ -174,9 +208,27 @@
     autoGrow()
   }
 
+  function atPromptHistoryEdge(element,older){
+    const position=element.selectionStart
+    if(older ? position===0 : position===element.value.length)return true
+    // Keep the full text in the mirror: truncating at the caret changes word
+    // wrapping. The first fragment of the suffix marks the actual caret line.
+    const mirror=document.createElement('div'),suffix=document.createElement('span'),style=getComputedStyle(element)
+    for(const property of ['font','lineHeight','letterSpacing','wordSpacing','textIndent','textTransform','textAlign','direction','paddingTop','paddingRight','paddingBottom','paddingLeft','tabSize'])mirror.style[property]=style[property]
+    Object.assign(mirror.style,{position:'fixed',visibility:'hidden',pointerEvents:'none',height:'auto',minHeight:'0',maxHeight:'none',width:element.clientWidth+'px',boxSizing:'border-box',whiteSpace:'pre-wrap',overflowWrap:'break-word',wordBreak:'normal',top:'0',left:'-10000px'})
+    mirror.setAttribute('aria-hidden','true');mirror.appendChild(document.createTextNode(element.value.slice(0,position)));suffix.textContent=element.value.slice(position)||'\u2060';mirror.appendChild(suffix)
+    element.parentElement.appendChild(mirror)
+    try{
+      const top=suffix.getClientRects()[0]?.top,rect=mirror.getBoundingClientRect(),line=parseFloat(style.lineHeight)||24,paddingTop=parseFloat(style.paddingTop)||0,paddingBottom=parseFloat(style.paddingBottom)||0
+      if(top===undefined)return false
+      const offset=top-rect.top
+      return older ? offset<paddingTop+line/2 : offset>=rect.height-paddingBottom-line-1
+    }finally{mirror.remove()}
+  }
+
   function handleKeydown(e) {
     if(e.isComposing || e.keyCode===229)return
-    if(e.key==='Escape'){if(paletteVisible){e.preventDefault();e.stopPropagation()}commandsOpen=false;paletteHidden=true;return}
+    if(e.key==='Escape'){if(paletteVisible){e.preventDefault();e.stopPropagation()}else if(s.promptHistoryIndex>=0){e.preventDefault();recallPrompt('restore')}commandsOpen=false;paletteHidden=true;return}
     if(paletteVisible && suggestions.length && !e.metaKey && !e.ctrlKey && !e.altKey){
       if(e.key==='ArrowDown'||e.key==='ArrowUp'){
         e.preventDefault();selectedCommand=(selectedCommand+(e.key==='ArrowDown'?1:-1)+suggestions.length)%suggestions.length
@@ -185,6 +237,11 @@
       if((e.key==='Tab'&&!e.shiftKey)||(e.key==='Enter'&&!e.shiftKey)){
         e.preventDefault();chooseCommand(suggestions[selectedCommand]);return
       }
+    }
+    if(!paletteVisible && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !snap?.read_only && s.promptHistoryEnabled && e.currentTarget.selectionStart===e.currentTarget.selectionEnd){
+      const older=e.key==='ArrowUp' && atPromptHistoryEdge(e.currentTarget,true)
+      const newer=e.key==='ArrowDown' && s.promptHistoryIndex>=0 && atPromptHistoryEdge(e.currentTarget,false)
+      if((older || newer) && s.promptHistory?.length){e.preventDefault();recallPrompt(older?'older':'newer');return}
     }
     if (e.key !== 'Enter' || e.isComposing) return
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
@@ -342,7 +399,9 @@
     return `${group.tools.length} ${group.tools.length === 1 ? 'tool' : 'tools'} · ${shown}`
   }
 
+  const handleHistoryStorage = event => { if(!event.key || event.key==='devx_composer_prefs_v1' || event.key==='devx_pi_prompt_history_v1')chat.refreshPromptHistory?.() }
   function handleVisibility() {
+    if(!document.hidden)chat.refreshPromptHistory?.()
     if (document.hidden) chat.flushDrafts()
     else if (navigator.onLine === false) chat.offline()
     else chat.wake()
@@ -353,6 +412,7 @@
 
   onMount(() => {
     document.addEventListener('visibilitychange', handleVisibility)
+    window.addEventListener('storage', handleHistoryStorage)
     window.addEventListener('pagehide', handlePageHide)
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
@@ -366,6 +426,7 @@
     chat.destroy()
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibility)
     if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', handleHistoryStorage)
       window.removeEventListener('pagehide', handlePageHide)
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
@@ -450,6 +511,7 @@
 
 <section class="chat-pane relative flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="Pi chat for {sessionName}">
   <span class="sr-only" role="status" aria-live="polite">{copyNotice}</span>
+  <span class="sr-only" role="status" aria-live="polite">{historyNotice}</span>
   <!-- A single toolbar responds to the pane width, including split views. -->
   <header aria-label="Chat toolbar" class="chat-toolbar" class:searching={searchOpen} data-attention={connectionAttention || undefined}>
     <div class="chat-connection" class:attention={connectionAttention} role="status" aria-live="polite" title={connectionLabel}>
@@ -464,7 +526,7 @@
     {:else}
       {#if snap?.model}
         {#if flags.models || flags.thinking}
-          <button type="button" aria-label="Session settings" aria-haspopup="dialog" aria-expanded={settingsOpen} title={headerModel+(snap.thinking_level ? ' · '+snap.thinking_level : '')} class="toolbar-model" on:click={openSettings}>
+          <button type="button" aria-label="Session settings" aria-haspopup="dialog" aria-expanded={settingsOpen} title={headerModel+' · Pi provider: '+currentPiProvider+(snap.thinking_level ? ' · '+snap.thinking_level : '')} class="toolbar-model" on:click={openSettings}>
             <span class="model-family">{modelVersion ? modelVersion[1] : compactModel}</span>{#if modelVersion}<span class="model-version">{' '+modelVersion[2]}</span>{/if}
             {#if snap.thinking_level && snap.thinking_level!=='off'}<span class="model-effort">{snap.thinking_level}</span>{/if}
             <svg class="model-chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4" /></svg>
@@ -801,7 +863,7 @@
       {#if !selectedHelp.native}<p class="text-amber-200 mt-1">This command opens in Terminal.</p>{/if}
     </div>
   {/if}
-  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
+  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={openPromptHistory}>Prompt history</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
@@ -813,7 +875,7 @@
     on:submit|preventDefault={submit}
   >
     <div class="flex items-end gap-2 max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20 p-1.5 pl-4">
-      {#if flags.images || flags.text_attachments || flags.commands}<button type="button" aria-label="Add attachment or command" aria-expanded={actionsOpen} class="shrink-0 min-w-[44px] min-h-[44px] rounded-full text-[22px]" on:click={()=>actionsOpen=!actionsOpen}>+</button>{/if}
+      <button type="button" aria-label="Add attachment or command" aria-expanded={actionsOpen} class="shrink-0 min-w-[44px] min-h-[44px] rounded-full text-[22px]" on:click={()=>actionsOpen=!actionsOpen}>+</button>
       <textarea
         bind:this={inputEl}
         value={s.draft}
@@ -825,6 +887,7 @@
         placeholder={snap?.read_only ? 'Read-only agent conversation' : s.connected ? 'Message Pi…' : 'Pi chat is not connected'}
         readonly={!!snap?.read_only}
         aria-label="Message Pi"
+        aria-description="Up and Down recall prompt history at the first and last line. Escape restores your draft."
         role="combobox"
         aria-autocomplete="list"
         aria-expanded={paletteVisible}
@@ -850,6 +913,27 @@
     </div>
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
   </form>
+  {#if promptHistoryOpen}
+    <div class="absolute inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-2 sm:p-4">
+      <button type="button" tabindex="-1" class="absolute inset-0" aria-label="Dismiss prompt history" on:click={closePromptHistory}></button>
+      <section bind:this={promptHistoryElement} role="dialog" aria-modal="true" aria-label="Prompt history" tabindex="-1" on:keydown={promptHistoryKeydown} class="relative w-full max-w-[480px] max-h-[85%] min-h-0 flex flex-col rounded-2xl border border-white/10 bg-[#141b2b] shadow-2xl overflow-hidden">
+        <header class="flex items-center gap-2 pl-4 pr-2 py-2 border-b border-white/10 shrink-0"><div class="flex-1 min-w-0"><h2 class="text-[16px] font-medium">Prompt history</h2><p class="text-[12px] text-gray-400">This conversation · Text only</p></div><button type="button" aria-label="Close prompt history" class="w-11 h-11 shrink-0 rounded-lg hover:bg-white/5" on:click={closePromptHistory}>×</button></header>
+        {#if (s.promptHistory?.length || 0)>10}<div class="px-3 pt-3"><input type="search" aria-label="Filter prompt history" bind:value={promptHistoryFilter} placeholder="Find a prompt" class="w-full min-h-[44px] min-w-0 px-3 rounded-lg bg-white/5 text-[16px]" /></div>{/if}
+        <div class="flex-1 min-h-0 overflow-auto overscroll-contain p-2">
+          {#if !s.promptHistoryEnabled}<p class="px-2 py-5 text-[14px] text-gray-400">Prompt history is off. Turn it on to recall prompts here and with ↑ / ↓.</p>
+          {:else if !promptHistoryEntries.length}<p class="px-2 py-5 text-[14px] text-gray-400">{promptHistoryFilter ? 'No matching prompts.' : 'No prompts yet. Prompts from this conversation appear here.'}</p>
+          {:else}{#each promptHistoryEntries as entry}<button type="button" aria-label={'Use prompt '+(entry.index+1)} disabled={!!snap?.read_only} title="Load text into the composer without sending" class="w-full min-h-[44px] text-left px-3 py-3 rounded-xl hover:bg-white/5 disabled:opacity-50 border-b border-white/5" on:click={()=>recallPrompt(null,entry.index)}><span class="block text-[14px] leading-6 whitespace-pre-wrap break-words line-clamp-3">{entry.text}</span>{#if entry.time}<time class="block pt-1 text-[11px] text-gray-500" datetime={entry.time.iso} title={entry.time.title}>{entry.time.label}</time>{/if}</button>{/each}{/if}
+        </div>
+        <footer class="shrink-0 p-3 border-t border-white/10 text-[12px] text-gray-400">
+          <p class="mb-2">↑ / ↓ recalls text. Esc restores your draft. Nothing is sent or reattached.</p>
+          {#if snap?.read_only}<p class="mb-2">Read-only conversation. Prompt recall is unavailable.</p>{/if}
+          <label class="flex items-center gap-2 min-h-[44px]"><input type="checkbox" aria-label="Remember prompt history" checked={s.promptHistoryEnabled} on:change={event=>{chat.setPromptHistoryEnabled(event.currentTarget.checked);promptHistoryClearArmed=false}} />Remember prompt history</label>
+          <p>Stored only in this browser. Attachments are not saved.</p>{#if s.promptHistoryPersistent===false}<p role="alert" class="mt-2 text-amber-200">Browser storage is unavailable. History and setting changes apply only to this page; reload may restore the previous history or setting.</p>{:else}<p>Turning off deletes saved history.</p>{/if}
+          {#if promptHistoryClearArmed}<div class="flex items-center gap-2 mt-2"><button type="button" class="min-h-[44px] px-2 text-red-300" on:click={clearHistoryFromDialog}>Clear history now</button><button type="button" class="min-h-[44px] px-2" on:click={()=>promptHistoryClearArmed=false}>Cancel</button></div>{:else}<button type="button" class="min-h-[44px] px-2 text-gray-300 disabled:opacity-40" disabled={!s.promptHistory?.length} on:click={()=>promptHistoryClearArmed=true}>Clear history</button>{/if}
+        </footer>
+      </section>
+    </div>
+  {/if}
   {#if imageViewer}
     {@const key=imageKey(imageViewer.messageId,imageViewer.index)}
     {@const preview=s.imagePreviews[key]}
@@ -901,13 +985,13 @@
         {#if flags.models && modelProviders.length}
           <nav aria-label="Model providers" class="shrink-0 w-[52px] flex flex-col items-center gap-1 overflow-y-auto bg-black/25 py-3 border-r border-white/5">
             {#each modelProviders as provider}
-              <button type="button" aria-label={'Provider '+providerLabel(provider)} aria-pressed={activeProvider===provider && !modelQuery.trim()} title={providerLabel(provider)} class={'shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(activeProvider===provider && !modelQuery.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{modelProvider=provider;modelQuery=''}}><img src={providerLogo(provider)} alt="" aria-hidden="true" class={'w-5 h-5 mx-auto brightness-0 invert '+(activeProvider===provider && !modelQuery.trim() ? 'opacity-100' : 'opacity-60')} /></button>
+              <button type="button" aria-label={'Provider '+providerLabel(provider)} aria-pressed={activeProvider===provider && !modelQuery.trim()} aria-description={'Pi provider '+provider} title={providerLabel(provider)+' · '+provider} class={'relative shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(activeProvider===provider && !modelQuery.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{modelProvider=provider;modelQuery=''}}><img src={providerLogo(provider)} alt="" aria-hidden="true" class={'w-5 h-5 mx-auto brightness-0 invert '+(activeProvider===provider && !modelQuery.trim() ? 'opacity-100' : 'opacity-60')} />{#if provider==='anthropic-cli'}<span aria-hidden="true" class="absolute right-0 bottom-0 text-[8px] leading-3 px-0.5 rounded bg-[#303035] text-gray-300">CLI</span>{/if}</button>
             {/each}
           </nav>
         {/if}
         <div class="flex flex-col flex-1 min-w-0 min-h-0">
           <header class="shrink-0 flex items-start gap-2 pl-4 pr-2 pt-3 pb-2">
-            <div class="flex-1 min-w-0"><h2 class="text-[15px] font-medium truncate">{modelQuery.trim() ? 'Search models' : flags.models ? providerLabel(activeProvider) || 'Models' : 'Model settings'}</h2><p aria-label="Pi version" class="text-[12px] text-gray-500 truncate">{s.catalog?.agent_version ? 'Pi '+s.catalog.agent_version : s.catalogLoading ? 'Reading Pi version…' : 'Pi · Version unavailable'}</p></div>
+            <div class="flex-1 min-w-0"><h2 class="text-[15px] font-medium truncate">{modelQuery.trim() ? 'Search models' : flags.models ? providerLabel(activeProvider) || 'Models' : 'Model settings'}</h2><p aria-label="Pi provider" class="text-[11px] text-gray-400 break-all">{#if modelQuery.trim()}All Pi providers{:else}Pi provider: <code>{activeProvider || currentPiProvider}</code>{/if}</p><p aria-label="Pi version" class="text-[12px] text-gray-500 truncate">{s.catalog?.agent_version ? 'Pi '+s.catalog.agent_version : s.catalogLoading ? 'Reading Pi version…' : 'Pi · Version unavailable'}</p></div>
             <button type="button" class="shrink-0 w-11 h-11 -mt-1 rounded-lg text-gray-400 hover:bg-white/5" aria-label="Close session settings" on:click={closeSettings}>×</button>
           </header>
           {#if flags.models}<div class="shrink-0 px-2 pb-2"><input type="search" aria-label="Search models" placeholder="Search models" bind:value={modelQuery} class="block w-full min-w-0 h-11 rounded-xl px-3 bg-white/[0.06] placeholder:text-gray-500 text-[16px] sm:text-[14px] outline-none focus:ring-1 focus:ring-white/25" /></div>{/if}
@@ -919,8 +1003,8 @@
               <fieldset class="min-w-0 border-0 p-0 m-0"><legend class="sr-only">Model</legend>
                 {#each visibleModels as model (model.provider+'/'+model.id)}
                   <label class={'flex items-center gap-2.5 px-2 py-2 min-h-[44px] rounded-lg cursor-pointer hover:bg-white/5 '+(chosenModel===model.provider+'/'+model.id ? 'text-white' : 'text-gray-300')}>
-                    <input type="radio" name={commandListId+'-model'} aria-label={modelDisplayName(model)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosenModel} class="shrink-0 w-4 h-4 accent-white" />
-                    <span class="min-w-0 flex-1"><span class="block text-[14px] leading-5 break-words">{modelDisplayName(model)}</span>{#if modelQuery.trim()}<span class="block text-[11px] text-gray-500 break-words">{providerLabel(model.provider)}</span>{/if}</span>
+                    <input type="radio" aria-description={'Pi provider '+model.provider} name={commandListId+'-model'} aria-label={modelDisplayName(model)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosenModel} class="shrink-0 w-4 h-4 accent-white" />
+                    <span class="min-w-0 flex-1"><span class="block text-[14px] leading-5 break-words">{modelDisplayName(model)}</span>{#if modelQuery.trim()}<span class="block text-[11px] text-gray-500 break-words">{providerLabel(model.provider)} · <code>{model.provider}</code></span>{/if}</span>
                     {#if model.provider+'/'+model.id===snap?.model}<span class="shrink-0 text-[10px] text-gray-500">Current</span>{/if}
                   </label>
                 {/each}
