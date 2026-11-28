@@ -296,11 +296,13 @@ test.describe('provider usage summary in the session header — desktop (1440px)
     await expect(page.locator('[data-gauge]').first().locator('circle').nth(1)).toHaveAttribute('opacity', '0')
 
     // Keyboard focus gets a visible inset ring despite the clipping scroller.
-    // (A key press first puts Chromium in keyboard modality so :focus-visible
-    // applies, as it would when tabbing.)
+    // Arrive by a real Tab (back out, then forward) so :focus-visible applies
+    // deterministically; programmatic focus() doesn't guarantee it in CI.
     const pill = headerPill(page, 'Provider usage:')
-    await page.keyboard.press('Shift')
     await pill.focus()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Tab')
+    await expect(pill).toBeFocused()
     expect(await pill.evaluate(el => el.matches(':focus-visible'))).toBe(true)
     const shadow = await pill.evaluate(el => getComputedStyle(el).boxShadow)
     expect(shadow).not.toBe('none')
