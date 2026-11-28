@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseMarkdown, parseInline, safeHref, groupMessages } from './chatMarkdown.js'
+import { parseMarkdown, parseInline, safeHref, groupMessages, parseUserText } from './chatMarkdown.js'
 
 describe('parseMarkdown', () => {
   it('keeps HTML as literal text (never markup)', () => {
@@ -140,4 +140,16 @@ it('accepts short GFM delimiters with optional alignment colons',()=>{
  const table=parseMarkdown('| abc | defghi |\n:-: | -----------:\nbar | baz')[0]
  expect(table.type).toBe('table');expect(table.align).toEqual(['center','right'])
  expect(table.rows[0]).toEqual([[{type:'text',text:'bar'}],[{type:'text',text:'baz'}]])
+})
+
+
+describe('artifact-root relative links', () => {
+  it('links bare and markdown artifact paths without accepting arbitrary relative routes', () => {
+    const path='/sessions/demo/artifacts/report.html'
+    expect(parseInline(`[Report](${path})`)).toEqual([{type:'link',text:'Report',href:path}])
+    expect(parseUserText(path)).toEqual([{type:'link',text:path,href:path}])
+    expect(safeHref('/api/settings')).toBeNull()
+    expect(safeHref('//evil.example/sessions/demo/artifacts/a.png')).toBeNull()
+    expect(safeHref('/sessions/demo/artifacts/../../../api/settings')).toBeNull()
+  })
 })

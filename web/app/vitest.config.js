@@ -17,6 +17,7 @@ export default defineConfig({
       'src/lib/composer/composerFormat.test.js',
       'src/lib/stores/sessionUiState.test.js',
       'src/lib/artifacts/artifactKinds.test.js',
+      'src/lib/artifacts/artifactLinks.test.js',
     ],
   },
 })

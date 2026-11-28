@@ -769,6 +769,7 @@
     if (type === 'artifact-viewer') {
       artifactViewerOpen = false
       artifactPaneComponent?.closeViewer?.()
+      chatComponent?.closeViewer?.()
       return
     }
     if (type === 'artifact-fullscreen') {
@@ -1617,7 +1618,7 @@
         -->
         {#if chatActive}
           {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-            <ChatView showTerminal={false} bind:this={chatComponent} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
+            <ChatView onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
           {/key}
         {:else if !piDiscoveryPending}
         {#each pool as frame (frame.name + '::' + frame.key + '::' + frame.attempt)}

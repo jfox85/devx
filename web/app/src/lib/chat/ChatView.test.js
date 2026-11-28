@@ -16,15 +16,22 @@ const svelteClient = join(appRoot, 'node_modules/svelte/src/index-client.js')
 let ChatView, mount, unmount, flushSync
 
 beforeAll(async () => {
-  const source = readFileSync(join(here, 'ChatView.svelte'), 'utf8')
-  const { js } = compile(source, { generate: 'client', filename: 'ChatView.svelte', dev: false })
-  const code = js.code
-    .replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(svelteClient)}`)
-    .replace(/from ['"](\.\.?\/[^'"]+)['"]/g, (_, rel) => `from ${JSON.stringify(join(here, rel))}`)
   const outDir = join(appRoot, 'node_modules/.vitest-svelte')
   mkdirSync(outDir, { recursive: true })
-  const outFile = join(outDir, 'ChatView.compiled.js')
-  writeFileSync(outFile, code)
+  function compileComponent(filename) {
+    const source = readFileSync(filename, 'utf8')
+    const { js } = compile(source, { generate: 'client', filename, dev: false })
+    const code = js.code
+      .replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(svelteClient)}`)
+      .replace(/from ['"](\.\.?\/[^'"]+)['"]/g, (_, rel) => {
+        const dependency = resolve(dirname(filename), rel)
+        return `from ${JSON.stringify(dependency.endsWith('.svelte') ? compileComponent(dependency) : dependency)}`
+      })
+    const output = join(outDir, filename.split('/').pop().replace('.svelte', '.compiled.js'))
+    writeFileSync(output, code)
+    return output
+  }
+  const outFile = compileComponent(join(here, 'ChatView.svelte'))
   ChatView = (await import(/* @vite-ignore */ outFile)).default
   ;({ mount, unmount, flushSync } = await import(/* @vite-ignore */ svelteClient))
 })

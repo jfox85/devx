@@ -3,12 +3,13 @@
 // Safety model: this never produces HTML strings. It returns plain data that
 // ChatView renders with Svelte text interpolation, so any `<tag>` in a
 // message is displayed literally. The only attribute derived from message
-// content is a link href, which must pass safeHref() (http/https/mailto).
+// content is a link href, which must pass safeHref() (http/https/mailto or
+// a scoped same-origin artifact path).
 //
 // Supported: fenced code (``` / ~~~, unterminated fences render as code so
 // streaming output looks right), ATX headings, -/*/+ and 1. lists, > quotes,
 // horizontal rules, paragraphs with hard line breaks, inline `code`,
-// **strong**, *em*, [text](url) and bare http(s) URLs.
+// **strong**, *em*, [text](url), bare http(s) URLs and DevX artifact paths.
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/
@@ -22,7 +23,11 @@ import { webLinkHref } from './chatLinks.js'
 
 export function safeHref(raw) {
   if(typeof raw!=='string')return null
-  // Preserve existing explicit mail links; bare autolinks are HTTP(S) only.
+  // Only artifact-root relative paths are linkified; never arbitrary app routes.
+  if (/^\/sessions\/[^/]+\/artifacts\//.test(raw) && !/[\u0000-\u0020\u007f\\]/.test(raw)) {
+    try { const url = new URL(raw, 'https://devx.invalid'); if (/^\/sessions\/[^/]+\/artifacts\//.test(url.pathname)) return raw } catch {}
+  }
+  // Preserve existing explicit mail links; mail addresses are not autolinked.
   if(/^mailto:/i.test(raw)&&!/[\u0000-\u0020\u007f]/.test(raw)){try{return new URL(raw).href}catch{return null}}
   return webLinkHref(raw)
 }
@@ -34,7 +39,8 @@ function pushText(tokens, text) {
   else tokens.push({ type: 'text', text })
 }
 function bareURL(text,index) {
-  if(!/^https?:\/\//i.test(text.slice(index,index+8))||index>0&&/[\w@]/.test(text[index-1]))return null
+  const absolute=/^https?:\/\//i.test(text.slice(index,index+8)), artifact=/^\/sessions\/[^/\s]+\/artifacts\//.test(text.slice(index))
+  if ((!absolute && !artifact) || index>0 && (absolute ? /[\w@]/ : /[\w@/]/).test(text[index-1])) return null
   const match=/^[^\s<>"'`]+/.exec(text.slice(index));if(!match)return null
   let raw=match[0]
   const counts={};for(const ch of raw)if('()[]{}'.includes(ch))counts[ch]=(counts[ch]||0)+1
@@ -44,7 +50,7 @@ function bareURL(text,index) {
     if(open&&(counts[close]||0)>(counts[open]||0)){counts[close]--;raw=raw.slice(0,-1);continue}
     break
   }
-  return raw?{raw,end:index+raw.length,href:webLinkHref(raw)}:null
+  return raw?{raw,end:index+raw.length,href:safeHref(raw)}:null
 }
 function markdownLink(text,index){
   if(text[index]!=='[')return null

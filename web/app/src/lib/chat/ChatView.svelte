@@ -5,6 +5,10 @@
   // chatController.js. All message content is rendered through Svelte text
   // interpolation (never {@html}), so HTML in messages displays literally.
   import { onMount, onDestroy, tick } from 'svelte'
+  import { listArtifacts, markArtifactsSeen } from '../../api.js'
+  import ArtifactThumbnail from '../artifacts/ArtifactThumbnail.svelte'
+  import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
+  import { artifactForHref } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages, parseUserText, safeHref } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
@@ -28,6 +32,45 @@
   export let onBindingChange = null
   /** Test seam: injected fetch/EventSource/storage/uuid. */
   export let deps = {}
+  export let onViewerOpened = () => {}
+  export let onViewerClosed = () => {}
+  let artifacts = [], artifactViewerID = null, artifactsLoading = false
+  let artifactOrigin = '', artifactTimer
+  async function refreshArtifacts() {
+    if (artifactsLoading || disposed || document.visibilityState === 'hidden') return
+    artifactsLoading = true
+    try {
+      const listed = await listArtifacts(sessionName)
+      if (!disposed) artifacts = listed
+    } catch { /* Keep the last gallery available during reconnect. */ }
+    finally { artifactsLoading = false }
+  }
+  function messageArtifacts(text, user, registered, origin) {
+    const found = new Map()
+    function visit(value) {
+      if (Array.isArray(value)) { value.forEach(visit); return }
+      if (!value || typeof value !== 'object') return
+      if (value.type === 'link') {
+        const artifact = artifactForHref(value.href, registered, origin)
+        if (artifact) found.set(artifact.id, artifact)
+      } else Object.values(value).forEach(visit)
+    }
+    visit(user ? parseUserText(text) : parseMarkdown(text))
+    return [...found.values()]
+  }
+  function wakeArtifacts() { refreshArtifacts() }
+  function openChatArtifact(artifact) {
+    artifactViewerID = artifact.id
+    onViewerOpened()
+    markArtifactsSeen(sessionName).catch(() => {})
+  }
+  export function closeViewer() { artifactViewerID = null }
+  function closeChatArtifact() {
+    if (!artifactViewerID) return
+    artifactViewerID = null
+    onViewerClosed()
+  }
+
 
   const chat = createPiChatController({
     sessionName,
@@ -421,6 +464,11 @@
   const handleOffline = () => chat.offline()
 
   onMount(() => {
+    artifactOrigin = window.location.origin
+    refreshArtifacts()
+    artifactTimer = window.setInterval(refreshArtifacts, 5000)
+    window.addEventListener('focus', wakeArtifacts)
+    document.addEventListener('visibilitychange', wakeArtifacts)
     document.addEventListener('visibilitychange', handleVisibility)
     window.addEventListener('storage', handleHistoryStorage)
     window.addEventListener('pagehide', handlePageHide)
@@ -432,6 +480,10 @@
 
   onDestroy(() => {
     disposed = true
+    clearInterval(artifactTimer)
+    if (artifactViewerID) onViewerClosed()
+    if (typeof window !== 'undefined') window.removeEventListener('focus', wakeArtifacts)
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wakeArtifacts)
     clearTimeout(copyTimer)
     chat.destroy()
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibility)
@@ -446,9 +498,24 @@
 
 <svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
+{#snippet artifactCard(artifact)}
+  <button type="button" class="chat-artifact-card" aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
+    <ArtifactThumbnail {artifact} compact />
+    <span class="chat-artifact-caption"><span class="truncate font-medium">{artifact.title}</span><span class="text-[11px] text-gray-400 truncate">{artifact.file?.split('/').pop() || artifact.type}</span></span>
+  </button>
+{/snippet}
+
+{#snippet messageArtifactCards(text,user=false)}
+  {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
+  {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
+{/snippet}
+
 {#snippet compactLink(token)}
   {@const link=presentedLink(token)}
-  {#if link.href}
+  {@const artifact=artifactForHref(token.href,artifacts,artifactOrigin)}
+  {#if artifact}
+    <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title="Open artifact preview" on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
+  {:else if link.href}
     <a href={link.href} title={link.href} target="_blank" rel="noopener noreferrer nofollow" class="chat-link">
       <span class="chat-link-icon" aria-hidden="true">
         {#if link.iconURL && !failedLinkIcons.has(link.iconURL)}{#key link.iconURL}<img src={link.iconURL} alt="" loading="lazy" decoding="async" crossorigin="anonymous" referrerpolicy="no-referrer" class:icon-ready={loadedLinkIcons.has(link.iconURL)} on:load={event=>markLinkIcon(event.currentTarget.getAttribute('src'))} on:error={event=>markLinkIcon(event.currentTarget.getAttribute('src'),true)} />{/key}{/if}
@@ -575,6 +642,9 @@
           </span>
         </button>
       {/if}
+      {#if artifacts.length}
+        <button type="button" class="toolbar-icon" aria-label={'Browse '+artifacts.length+' artifacts'} title="Browse session artifacts" on:click={()=>openChatArtifact(artifacts[0])}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+      {/if}
       <button bind:this={searchButton} type="button" aria-label="Search messages" aria-expanded={searchOpen} class="toolbar-icon" title="Search messages" on:click={openSearch}>
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
       </button>
@@ -627,6 +697,12 @@
       aria-live="off"
     >
       <div class="max-w-[44rem] mx-auto space-y-6 {items.length === 0 && !s.echo ? 'h-full' : ''}">
+        {#if artifacts.length}
+          <details class="chat-artifact-shelf" aria-label="Session artifacts">
+            <summary class="min-h-[44px] flex items-center gap-2 cursor-pointer text-[13px] text-gray-400">Artifacts · {artifacts.length}<span aria-hidden="true">▾</span></summary>
+            <div class="flex gap-3 overflow-x-auto pb-3" aria-label="Artifact thumbnails">{#each artifacts as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>
+          </details>
+        {/if}
         {#if flags.history && (s.historyHasMore || s.historyLoading || s.historyError)}
           <div class="text-center text-[14px]">
             <button type="button" class="min-h-[44px] px-4 rounded-lg border border-white/10 disabled:opacity-40" disabled={!s.connected || s.historyLoading} on:click={loadEarlier}>{s.historyLoading?'Loading earlier messages…':'Load earlier messages'}</button>
@@ -692,7 +768,7 @@
                     {/each}
                   </div>
                 {/if}
-                {#if item.message.text}<div class="whitespace-pre-wrap" data-message-text>{@render userText(item.message.text)}</div>{/if}
+                {#if item.message.text}<div class="whitespace-pre-wrap" data-message-text>{@render userText(item.message.text)}</div>{@render messageArtifactCards(item.message.text,true)}{/if}
               </div>
               {@render messageFooter(item.message, item.id, true)}
             </article>
@@ -738,7 +814,7 @@
             </article>
           {:else if item.message.text}
             <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="Pi response" data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
-              <div data-message-text>{@render markdown(item.message.text, item.id)}</div>
+              <div data-message-text>{@render markdown(item.message.text, item.id)}</div>{@render messageArtifactCards(item.message.text)}
               {@render messageFooter(item.message, item.id, false)}
             </article>
           {/if}
@@ -1042,7 +1118,16 @@
   {/if}
 </section>
 
+{#if artifactViewerID}
+  <ArtifactViewer {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
+{/if}
+
 <style>
+  .chat-artifact-card { display:inline-flex; flex-direction:column; width:192px; max-width:100%; flex-shrink:0; overflow:hidden; vertical-align:middle; margin:4px 4px 4px 0; border:1px solid rgb(255 255 255 / .12); border-radius:14px; background:#141b2b; text-align:left; line-height:1.4; white-space:normal; }
+  .chat-artifact-card:hover { border-color:rgb(255 255 255 / .3); }
+  .chat-artifact-card:focus-visible { outline:2px solid #67e8f9; outline-offset:2px; }
+  .chat-artifact-caption { display:flex; flex-direction:column; width:100%; padding:9px 11px; gap:3px; font-size:13px; }
+
   .chat-link { display:inline-flex; align-items:baseline; gap:4px; max-width:100%; vertical-align:baseline; border-radius:3px; color:#a5dcf0; text-decoration:underline; text-decoration-color:rgb(103 180 211 / .45); text-underline-offset:3px; overflow-wrap:anywhere; }
   .chat-link:hover { text-decoration-color:currentColor; }
   .chat-link:focus-visible { outline:2px solid rgb(34 211 238 / .65); outline-offset:2px; }

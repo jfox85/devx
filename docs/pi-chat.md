@@ -326,3 +326,21 @@ request for the origin's `/favicon.ico`, without a referrer or the target URL's
 path/query. A globe remains visible while loading and when loading is blocked or
 fails. Local/private-address links use the globe directly. No server-side URL
 fetching or third-party favicon lookup is involved. All links open in a new tab.
+
+### Artifact gallery
+
+Registered DevX artifact links in Chat render as thumbnail cards. Click a card
+for a fullscreen preview, then use the arrows or thumbnail strip to browse.
+The toolbar gallery button stays available in long conversations; the collapsible
+Artifacts shelf also includes session files that were never linked in a message.
+Image previews support fit/actual size and horizontal swipes; videos keep native
+playback controls. Text and sandboxed documents have previews; unsupported files
+retain Open and Download. Escape or browser Back closes the viewer. When focus
+is inside a sandboxed document, use the visible Close button or browser Back.
+
+The gallery refreshes while Chat is visible and when returning to the app. URLs
+must match a registered artifact on the current origin; ordinary external URLs
+remain links. Both absolute URLs and `/sessions/.../artifacts/...` references are
+recognized. Thumbnails currently load original media lazily rather than a
+separate server-generated thumbnail. Large screenshots/recordings can use more
+bandwidth; documents use file-type cards rather than generated page thumbnails.

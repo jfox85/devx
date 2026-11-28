@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { listArtifacts, markArtifactsSeen, uploadArtifacts, createTextArtifact, renameArtifact, archiveArtifact, removeArtifact } from '../../api.js'
   import ArtifactViewer from './ArtifactViewer.svelte'
+  import ArtifactThumbnail from './ArtifactThumbnail.svelte'
   import { renderKind as artifactRenderKind, isViewable } from './artifactKinds.js'
   import { openArtifactExternally, downloadArtifactFile } from './artifactActions.js'
 
@@ -504,15 +505,15 @@
       {:else}
         {#each artifactGroups as group}
           <div class="sticky top-0 z-10 bg-[#0a0e1a] border-b border-[#1e2d4a] px-3 py-1 text-[10px] uppercase tracking-wide font-mono text-cyan-500 truncate">{group.name} ({group.items.length})</div>
+          <div class="artifact-grid">
           {#each group.items as a}
-            <button class="w-full text-left px-3 py-2 border-b border-[#111a2e] hover:bg-cyan-950/30 {selected?.id === a.id ? 'bg-cyan-950/40' : ''}" on:click={() => select(a)}>
-              <div class="flex items-center gap-2">
-                <div class="text-xs text-gray-100 truncate flex-1 min-w-0">{a.title}</div>
-                {#if relativeTime(a.created)}<div class="text-[10px] font-mono text-gray-600 shrink-0" title={absoluteTime(a.created)}>{relativeTime(a.created)}</div>{/if}
-              </div>
-              <div class="text-[10px] font-mono text-gray-500 truncate">{a.type} · {a.file}</div>
+            <button class="artifact-card" class:selected={selected?.id === a.id} aria-label="{isViewable(a) ? 'View' : 'Select'} {a.title}" on:click={() => { select(a); if(isViewable(a)) openViewer(a) }}>
+              <ArtifactThumbnail artifact={a} />
+              <div class="artifact-card-title">{a.title}</div>
+              <div class="artifact-card-meta"><span>{a.type || 'file'}</span>{#if relativeTime(a.created)}<span title={absoluteTime(a.created)}>{relativeTime(a.created)}</span>{/if}</div>
             </button>
           {/each}
+          </div>
         {/each}
       {/if}
     </div>
@@ -597,3 +598,13 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .artifact-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(132px,1fr)); gap:10px; padding:10px; }
+  .artifact-card { min-width:0; padding:5px; text-align:left; border:1px solid transparent; border-radius:14px; background:#101726; }
+  .artifact-card:hover { background:#182238; border-color:#3b4c65; }
+  .artifact-card.selected { border-color:#4b7392; }
+  .artifact-card:focus-visible { outline:2px solid #67e8f9; outline-offset:2px; }
+  .artifact-card-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:#e5e7eb; padding:7px 3px 2px; }
+  .artifact-card-meta { display:flex; justify-content:space-between; gap:4px; overflow:hidden; white-space:nowrap; color:#8693a8; font-size:10px; padding:0 3px 3px; }
+</style>
