@@ -1,5 +1,6 @@
 // Pure presentation: no network requests and no message-derived favicon paths.
 const KNOWN_SERVICES = new Map([
+  ...['github.com','www.github.com'].map(host=>[host,{label:'GitHub',icon:'github.svg'}]),
   ...['toneclone.ai','www.toneclone.ai','app.toneclone.ai'].map(host=>[host,{label:'ToneClone',icon:'toneclone.ico'}]),
   ...['mystorymates.com','www.mystorymates.com'].map(host=>[host,{label:'MyStoryMates',icon:'mystorymates.png'}]),
   ...['croutoncreations.com','www.croutoncreations.com'].map(host=>[host,{label:'CroutonCreations',icon:'croutoncreations.ico'}]),
@@ -21,10 +22,22 @@ export function linkPresentation(tokenOrHref,label) {
   const raw=typeof tokenOrHref==='string'?tokenOrHref:tokenOrHref?.href
   const href=webLinkHref(raw)
   if(!href)return null
-  const url=new URL(href),service=KNOWN_SERVICES.get(url.hostname),text=label??(typeof tokenOrHref==='object'?tokenOrHref.text:undefined)
+  const url=new URL(href),service=(['github.com','www.github.com'].includes(url.hostname)&&url.port)?undefined:KNOWN_SERVICES.get(url.hostname),text=label??(typeof tokenOrHref==='object'?tokenOrHref.text:undefined)
   const custom=typeof text==='string'&&text!==raw&&text!==href&&webLinkHref(text)!==href
   let compact=service?.label
-  if(service){
+  if(service?.label==='GitHub'){
+    const parts=url.pathname.split('/').filter(Boolean).map(part=>{try{return decodeURIComponent(part)}catch{return part}})
+    if(!parts.length)compact='GitHub'
+    else if(parts.length===1)compact='GitHub / '+parts[0]
+    else {
+      compact=parts[0]+'/'+parts[1]
+      if(parts[2]==='pull'&&/^\d+$/.test(parts[3]||''))compact+=' / PR #'+parts[3]
+      else if(parts[2]==='issues'&&/^\d+$/.test(parts[3]||''))compact+=' / Issue #'+parts[3]
+      else if(parts[2]==='commit'&&/^[a-f0-9]{7,64}$/i.test(parts[3]||''))compact+=' / '+parts[3].slice(0,7)
+      else if(parts[2])compact+=' / '+parts[2]
+    }
+    if(compact.length>64)compact=compact.slice(0,63)+'…'
+  } else if(service){
     const artifact=url.hostname==='agentlibrary.croutonhq.com'&&/^#\/p\/[^/?#]+\/a\/art_([^/?#]+)/.exec(url.hash)
     let tail=artifact?artifact[1].slice(0,6)+(artifact[1].length>6?'…':''):url.pathname.split('/').filter(Boolean).pop()||''
     if(!artifact){try{tail=decodeURIComponent(tail)}catch{}}

@@ -72,3 +72,35 @@ describe('safe readable chat links',()=>{
   expect(parseUserText('<img onerror=alert(1)> https://example.com')).toEqual([{type:'text',text:'<img onerror=alert(1)> '},{type:'link',text:'https://example.com',href:'https://example.com/'}])
  })
 })
+
+describe('GitHub link presentation',()=>{
+ it('uses a bundled official icon and repository context for canonical GitHub links',()=>{
+  for(const host of ['github.com','www.github.com']){
+   const href='https://'+host+'/jfox85/devx?tab=readme-ov-file#readme'
+   expect(linkPresentation(href)).toEqual({href,label:'jfox85/devx',service:'GitHub',iconURL:'/service-icons/github.svg'})
+  }
+ })
+ it('identifies pull requests, issues and commits including detail subpages',()=>{
+  const examples=[['pull/123','jfox85/devx / PR #123'],['pull/123/files?diff=split#diff-a','jfox85/devx / PR #123'],['issues/456#issuecomment-1','jfox85/devx / Issue #456'],['commit/abcdef0123456789?diff=split','jfox85/devx / abcdef0']]
+  for(const [tail,label] of examples)expect(linkPresentation('https://github.com/jfox85/devx/'+tail).label).toBe(label)
+ })
+ it('preserves custom Markdown labels and exact destinations through parsing',()=>{
+  const href='https://github.com/jfox85/devx/pull/123/files?diff=split&x=a%2Fb#diff-abc'
+  const token=links(parseInline('[Review this change]('+href+')'))[0]
+  expect(linkPresentation(token)).toEqual({href,label:'Review this change',service:'GitHub',iconURL:'/service-icons/github.svg'})
+  expect(links(parseUserText(href))[0].href).toBe(href)
+  expect(linkPresentation(href).label).toBe('jfox85/devx / PR #123')
+ })
+ it('handles roots, profiles and generic GitHub destinations with bounded labels',()=>{
+  expect(linkPresentation('https://github.com/').label).toBe('GitHub')
+  expect(linkPresentation('https://github.com/jfox85').label).toBe('GitHub / jfox85')
+  expect(linkPresentation('https://github.com/jfox85/devx/tree/main/web').label).toBe('jfox85/devx / tree')
+  expect(linkPresentation('https://github.com/'+ 'a'.repeat(50)+'/'+ 'b'.repeat(50)+'/pull/9').label.length).toBeLessThanOrEqual(64)
+ })
+ it('never assigns the GitHub identity to lookalikes, trailing-dot hosts or custom ports',()=>{
+  for(const href of ['https://github.com.evil.example/org/repo','https://evil.example/github.com/org/repo','https://github.com@evil.example/org/repo','https://github.com./org/repo','https://github.com:8443/org/repo','https://www.github.com:8443/org/repo']){
+   const presentation=linkPresentation(href);expect(presentation?.service).toBeUndefined();expect(presentation?.iconURL).not.toBe('/service-icons/github.svg')
+  }
+  expect(linkPresentation('https://github.com:8443/org/repo').label).toContain('github.com:8443')
+ })
+})

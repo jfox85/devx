@@ -344,3 +344,10 @@ remain links. Both absolute URLs and `/sessions/.../artifacts/...` references ar
 recognized. Thumbnails currently load original media lazily rather than a
 separate server-generated thumbnail. Large screenshots/recordings can use more
 bandwidth; documents use file-type cards rather than generated page thumbnails.
+
+GitHub links use a bundled official white favicon and compact `org/repo` labels.
+Pull requests show `org/repo / PR #123`, issues show `org/repo / Issue #123`,
+and commits show a short hash. These labels also appear in inline draft tokens;
+the full URL, query and fragment are preserved for opening, copying and sending.
+Explicit Markdown link titles are retained. Only canonical GitHub hosts receive
+this formatting; lookalike hosts and nonstandard ports stay visibly distinct.
