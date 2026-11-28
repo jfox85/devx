@@ -48,6 +48,9 @@
   let copyAttempt = 0
   let disposed = false
   let preparing = 0, attachmentInput, photoInput, cameraInput
+  let composerComposing=false
+  function startComposerComposition(){composerComposing=true;tick().then(autoGrow)}
+  function endComposerComposition(){composerComposing=false;tick().then(autoGrow)}
   let composerHistoryRevision=0
   let composerApi,composerBox,composerLink=null,composerLinkElement,loadedLinkIcons=new Set(),failedLinkIcons=new Set()
   $: composerOptions={value:s.draft,historyRevision:composerHistoryRevision,historyKey:JSON.stringify([sessionName,windowIndex,s.binding?.session_id]),readOnly:!!snap?.read_only,placeholder:snap?.read_only?'Read-only agent conversation':s.connected?'Message Pi…':'Pi chat is not connected',attributes:{'aria-label':'Message Pi','aria-autocomplete':'list','aria-expanded':String(paletteVisible),'aria-controls':paletteVisible?commandListId:undefined,'aria-activedescendant':activeCommandId,'aria-describedby':selectedHelp&&!paletteVisible?commandListId+'-docs pichat-hint':'pichat-hint',enterkeyhint:'enter',class:'inline-composer'},onChange:handleEditorInput,onKeydown:handleKeydown,onPaste:handlePaste,onSelectLink:selectComposerLink}
@@ -897,9 +900,9 @@
     class="shrink-0 bg-[#0a0e1a] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     on:submit|preventDefault={submit}
   >
-    <div bind:this={composerBox} class="relative flex items-end gap-2 max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20 p-1.5 pl-4">
-      <button type="button" aria-label="Add attachment or command" aria-expanded={actionsOpen} class="shrink-0 min-w-[44px] min-h-[44px] rounded-full text-[22px]" on:click={()=>actionsOpen=!actionsOpen}>+</button>
-      <div bind:this={inputEl} use:inlineEditor={composerOptions} tabindex="0" role="combobox" aria-label="Message Pi" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
+    <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing}>
+      <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
+      <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} tabindex="0" role="combobox" aria-label="Message Pi" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}
         <section bind:this={composerLinkElement} role="dialog" aria-modal="false" aria-label="Link options" tabindex="-1" on:keydown={composerLinkKeydown} class="absolute left-0 right-0 bottom-full z-40 mb-2 p-2 rounded-xl border border-white/10 bg-[#1c2638] shadow-xl">
           <p class="px-2 py-1 text-[12px] text-gray-400 break-all max-h-20 overflow-auto">{composerLink.raw}</p>
@@ -907,18 +910,13 @@
         </section>
       {/if}
       {#if showStop && !queueInsteadOfStop}
-        <button
-          type="button"
-          on:click={() => chat.stop()}
-          disabled={!s.canStop}
-          class="shrink-0 min-h-[44px] min-w-[64px] px-3 rounded-full text-[14px] font-medium border border-red-900/70 bg-red-950/40 text-red-200 active:bg-red-900/40 disabled:opacity-40"
-        >{s.stopping ? 'Stopping…' : 'Stop'}</button>
+        <button type="button" on:click={() => chat.stop()} disabled={!s.canStop} aria-label={s.stopping?'Stopping…':'Stop'} title={s.stopping?'Stopping…':'Stop'} class="composer-action composer-control composer-stop">
+          <span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg></span><span class="sr-only">{s.stopping?'Stopping…':'Stop'}</span>
+        </button>
       {:else}
-        <button
-          type="submit"
-          disabled={!s.canSend || preparing>0}
-          class="shrink-0 min-h-[44px] min-w-[64px] px-3 rounded-full text-[14px] font-medium bg-gray-100 text-[#0a0e1a] active:bg-gray-300 disabled:bg-white/10 disabled:text-gray-500"
-        >{queueInsteadOfStop?(s.delivery==='steer'?'Redirect':'Queue'):'Send'}</button>
+        <button type="submit" disabled={!s.canSend || preparing>0} aria-label={queueInsteadOfStop?(s.delivery==='steer'?'Redirect':'Queue'):'Send'} title={queueInsteadOfStop?(s.delivery==='steer'?'Redirect now':'Queue follow-up'):'Send message'} class="composer-action composer-control composer-send">
+          <span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{#if queueInsteadOfStop && s.delivery==='steer'}<path d="M5 18v-7a4 4 0 0 1 4-4h10m-4-4 4 4-4 4" />{:else if queueInsteadOfStop}<path d="M12 3v11m-4-7 4-4 4 4M5 16v4h14v-4" />{:else}<path d="M12 19V5m-6 6 6-6 6 6" />{/if}</svg></span><span class="sr-only">{queueInsteadOfStop?(s.delivery==='steer'?'Redirect':'Queue'):'Send'}</span>
+        </button>
       {/if}
     </div>
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
@@ -1053,6 +1051,23 @@
   .chat-link-icon img, .chat-link-icon svg { position:absolute; inset:0; width:14px; height:14px; object-fit:contain; }
   .chat-link-icon img { opacity:0; }
   .chat-link-icon img.icon-ready { opacity:1; }
+  .composer-shell { display:grid; grid-template-columns:44px minmax(0,1fr) 44px; grid-template-areas:"add editor action"; align-items:end; column-gap:4px; padding:4px 6px; }
+  .composer-shell :global(.inline-composer) { grid-area:editor; width:100%; }
+  .composer-shell.composer-filled { grid-template-areas:"editor editor editor" "add . action"; }
+  .composer-filled :global(.inline-composer) { min-height:32px; padding:6px 8px 2px; max-height:min(200px,32dvh); }
+  .composer-filled :global(.inline-composer:has(> p:only-child > br:only-child)::before) { inset-inline:8px; top:6px; }
+  .composer-control { width:44px; height:44px; display:flex; align-items:center; justify-content:center; border-radius:50%; }
+  .composer-add { grid-area:add; color:#d1d5db; }
+  .composer-action { grid-area:action; }
+  .composer-control-face { display:flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; transition:background-color .12s; }
+  .composer-control-face svg { width:20px; height:20px; }
+  .composer-add:hover .composer-control-face { background:rgb(255 255 255 / .06); }
+  .composer-send .composer-control-face { color:#0a0e1a; background:#f3f4f6; }
+  .composer-send:active .composer-control-face { background:#d1d5db; }
+  .composer-send:disabled .composer-control-face { background:rgb(255 255 255 / .1); color:#6b7280; }
+  .composer-stop .composer-control-face { color:#fecaca; background:rgb(127 29 29 / .35); border:1px solid rgb(127 29 29 / .7); }
+  .composer-stop:disabled { opacity:.4; }
+  .composer-control:focus-visible { outline:2px solid rgb(34 211 238 / .55); outline-offset:1px; }
   :global(.inline-composer) { position:relative; min-height:40px; max-height:200px; overflow-y:auto; padding:8px 0; color:#f3f4f6; background:transparent; border:0; outline:none; font-size:16px; line-height:24px; white-space:pre-wrap; overflow-wrap:break-word; }
   :global(.inline-composer p) { margin:0; min-height:24px; }
   :global(.inline-composer:has(> p:only-child > br:only-child)::before) { content:attr(data-placeholder); position:absolute; inset-inline:0; top:8px; pointer-events:none; color:#6b7280; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

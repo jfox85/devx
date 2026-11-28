@@ -314,7 +314,11 @@ Copy URL and Remove link. Enter on a selected token edits its raw destination;
 Enter commits the edit and Escape cancels it. Modifier-click opens the link.
 Copy/cut, Send, queues and prompt history serialize the original text, including
 complete paths, queries, fragments and line breaks. There is no separate preview
-row. Editor undo/redo handles token paste, edits and deletion. Explicit prompt
+row. Empty drafts keep compact controls alongside the input; when text is
+present, the editor spans the card above an Add/action row. Buttons use 36px
+visuals inside 44px touch targets, with accessible Send/Stop/Queue/Redirect labels.
+The editor remains mounted while this layout changes. Editor undo/redo handles
+token paste, edits and deletion. Explicit prompt
 recall and conversation changes start a fresh editor undo history.
 
 Other sites use a compact host/path label and attempt an anonymous browser
