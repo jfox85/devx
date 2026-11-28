@@ -8,7 +8,7 @@
   import { listArtifacts, markArtifactsSeen } from '../../api.js'
   import ArtifactThumbnail from '../artifacts/ArtifactThumbnail.svelte'
   import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
-  import { artifactForHref } from '../artifacts/artifactLinks.js'
+  import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages, parseUserText, safeHref } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
@@ -50,10 +50,14 @@
     function visit(value) {
       if (Array.isArray(value)) { value.forEach(visit); return }
       if (!value || typeof value !== 'object') return
+      if (value.type === 'code' && 'lang' in value) return
       if (value.type === 'link') {
         const artifact = artifactForHref(value.href, registered, origin)
         if (artifact) found.set(artifact.id, artifact)
-      } else Object.values(value).forEach(visit)
+      } else {
+        if (!user && typeof value.text === 'string') for (const artifact of artifactReferences(value.text, registered)) found.set(artifact.id, artifact)
+        Object.values(value).forEach(visit)
+      }
     }
     visit(user ? parseUserText(text) : parseMarkdown(text))
     return [...found.values()]

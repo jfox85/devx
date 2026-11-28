@@ -329,6 +329,10 @@ fetching or third-party favicon lookup is involved. All links open in a new tab.
 
 ### Artifact gallery
 
+The Artifacts column defaults to a compact list. Its header view toggle enables
+thumbnail browsing and remembers the choice locally; list selection keeps the
+inline preview, and thumbnail cards can open the fullscreen gallery.
+
 Registered DevX artifact links in Chat render as thumbnail cards. Click a card
 for a fullscreen preview, then use the arrows or thumbnail strip to browse.
 The toolbar gallery button stays available in long conversations; the collapsible
@@ -341,7 +345,11 @@ is inside a sandboxed document, use the visible Close button or browser Back.
 The gallery refreshes while Chat is visible and when returning to the app. URLs
 must match a registered artifact on the current origin; ordinary external URLs
 remain links. Both absolute URLs and `/sessions/.../artifacts/...` references are
-recognized. Thumbnails currently load original media lazily rather than a
+recognized. Bot references to registered `.artifacts/...` paths in prose or
+inline code also get cards; fenced examples and unregistered filenames do not.
+Absolute filesystem paths are left literal because the client cannot verify
+which worktree they belong to.
+Thumbnails currently load original media lazily rather than a
 separate server-generated thumbnail. Large screenshots/recordings can use more
 bandwidth; documents use file-type cards rather than generated page thumbnails.
 
