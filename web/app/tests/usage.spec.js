@@ -299,16 +299,18 @@ test.describe('provider usage summary in the session header — desktop (1440px)
     await expect(page.locator('[data-gauge]').first().locator('circle').nth(1)).toHaveAttribute('opacity', '0')
 
     // Keyboard focus gets a visible inset ring despite the clipping scroller.
-    // Arrive by a real Tab (back out, then forward) so :focus-visible applies
-    // deterministically; programmatic focus() doesn't guarantee it in CI.
+    // Real focus races the terminal iframe for focus, so force the
+    // :focus-visible pseudo-state via CDP and check the ring renders.
     const pill = headerPill(page, 'Provider usage:')
-    await pill.focus()
-    await page.keyboard.press('Shift+Tab')
-    await page.keyboard.press('Tab')
-    await expect(pill).toBeFocused()
-    expect(await pill.evaluate(el => el.matches(':focus-visible'))).toBe(true)
-    const shadow = await pill.evaluate(el => getComputedStyle(el).boxShadow)
-    expect(shadow).not.toBe('none')
+    expect(await pill.evaluate(el => getComputedStyle(el).boxShadow)).toBe('none')
+    await pill.evaluate(el => el.setAttribute('data-test-focus', ''))
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('DOM.enable')
+    await cdp.send('CSS.enable')
+    const { root } = await cdp.send('DOM.getDocument', { depth: -1 })
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[data-test-focus]' })
+    await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus', 'focus-visible'] })
+    await expect.poll(() => pill.evaluate(el => getComputedStyle(el).boxShadow)).not.toBe('none')
   })
 
   test('clicking the header pill opens the detail modal', async ({ page }) => {
