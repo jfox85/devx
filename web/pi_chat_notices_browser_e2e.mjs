@@ -30,6 +30,9 @@ try{
  await page.screenshot({path:join(outputDir,'prompt-history-real.png')});await promptHistory.getByRole('button',{name:'Use prompt 1',exact:true}).click();await expect(composer).toHaveValue('tui-first');await composer.press('Escape');await expect(composer).toHaveValue(recallDraft);
  expect(posts.length).toBe(recallPosts);expect((await snapshot()).messages.map(message=>message.id)).toEqual(beforeRecall.messages.map(message=>message.id));await page.screenshot({path:join(outputDir,'prompt-history-restored-real.png')});await composer.fill('');
  progress('PROMPT HISTORY: real Pi terminal user prompt listed/recalled without POST or attachment replay; Escape restores unsent draft');
+ const actualLink='https://agentlibrary.croutonhq.com/#/p/prj_xt-szoeM56qMFJph/a/art_AKbzFSEGZErf9lzJ',rawLinkDraft='Unsent artifact link '+actualLink,linkDraftPosts=posts.length;
+ await composer.fill(rawLinkDraft);const draftLinks=page.getByLabel('Links in draft',{exact:true});await expect(draftLinks.getByRole('link').first()).toHaveAttribute('href',actualLink);await expect(composer).toHaveValue(rawLinkDraft);expect(posts.length).toBe(linkDraftPosts);await composer.fill('');
+ progress('LINKS: real bridge composer previews exact full-hash destination without modifying or posting draft');
  const submit=async text=>{await composer.fill(text);await page.getByRole('button',{name:'Send',exact:true}).click()};
  const before=await snapshot(),beforeIds=new Set(before.messages.map(message=>message.id));
  await submit('/e2e-control-notice');
@@ -143,6 +146,7 @@ try{
  const tableRaw=readFileSync(controlPath+'.tables.txt','utf8'),tableMessage=(await snapshot()).messages.find(message=>message.text===tableRaw),tableCard=article(tableMessage.id);
  expect(tableMessage.subagent_notice).toBeUndefined();await tableCard.scrollIntoViewIfNeeded();
  await expect(tableCard.getByRole('table')).toHaveCount(2);
+ const actualArtifactLink=tableCard.locator('a').filter({hasText:'Full artifact'});await expect(actualArtifactLink).toHaveAttribute('href',actualLink);await expect(actualArtifactLink).toHaveAttribute('rel',/noopener/);
  for(const header of ['Key','Command','Notes','Worker','Model','Long code','Result'])await expect(tableCard.getByRole('columnheader',{name:header,exact:true})).toBeVisible();
  await expect(tableCard.locator('strong',{hasText:'Bold task'})).toBeVisible();await expect(tableCard.locator('code',{hasText:/^git status$/})).toBeVisible();
  await expect(tableCard.getByRole('cell',{name:'left | right',exact:true})).toBeVisible();

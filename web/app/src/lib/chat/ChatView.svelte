@@ -6,10 +6,11 @@
   // interpolation (never {@html}), so HTML in messages displays literally.
   import { onMount, onDestroy, tick } from 'svelte'
   import { createPiChatController } from './chatController.js'
-  import { parseMarkdown, groupMessages } from './chatMarkdown.js'
+  import { parseMarkdown, groupMessages, parseUserText, extractDraftLinks, safeHref } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
+  import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
   import { providerLogo } from './providerLogos.js'
   import { modelDisplayName } from './modelDisplayName.js'
@@ -45,6 +46,21 @@
   let copyAttempt = 0
   let disposed = false
   let preparing = 0, attachmentInput, photoInput, cameraInput
+  let draftLinks=[],draftLinksTimer,lastDraftLinkText,loadedLinkIcons=new Set(),failedLinkIcons=new Set()
+  $: scheduleDraftLinks(s.draft)
+  function scheduleDraftLinks(text){
+    if(text===lastDraftLinkText)return
+    lastDraftLinkText=text;clearTimeout(draftLinksTimer)
+    if(!text?.includes('://')){draftLinks=[];return}
+    draftLinksTimer=setTimeout(()=>{draftLinks=extractDraftLinks(text)},120)
+  }
+  function markLinkIcon(url,failed=false){
+    if(!url)return
+    const next=new Set(failed ? failedLinkIcons : loadedLinkIcons);next.add(url)
+    if(next.size>256)next.delete(next.values().next().value)
+    if(failed)failedLinkIcons=next;else loadedLinkIcons=next
+  }
+  function presentedLink(token){return linkPresentation(token)||{href:safeHref(token.href),label:token.text}}
   let historyNotice=''
   let promptHistoryOpen=false, promptHistoryElement, promptHistoryFilter='', promptHistoryClearArmed=false, historyCaret=null
   $: promptHistoryEntries=(s.promptHistory || []).map((entry,index)=>({...entry,index,time:promptTime(entry.at)})).filter(entry=>entry.text.toLowerCase().includes(promptHistoryFilter.toLowerCase()))
@@ -423,6 +439,7 @@
   onDestroy(() => {
     disposed = true
     clearTimeout(copyTimer)
+    clearTimeout(draftLinksTimer)
     chat.destroy()
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibility)
     if (typeof window !== 'undefined') {
@@ -436,9 +453,25 @@
 
 <svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
+{#snippet compactLink(token)}
+  {@const link=presentedLink(token)}
+  {#if link.href}
+    <a href={link.href} title={link.href} target="_blank" rel="noopener noreferrer nofollow" class="chat-link">
+      <span class="chat-link-icon" aria-hidden="true">
+        {#if link.iconURL && !failedLinkIcons.has(link.iconURL)}{#key link.iconURL}<img src={link.iconURL} alt="" loading="lazy" decoding="async" crossorigin="anonymous" referrerpolicy="no-referrer" class:icon-ready={loadedLinkIcons.has(link.iconURL)} on:load={event=>markLinkIcon(event.currentTarget.getAttribute('src'))} on:error={event=>markLinkIcon(event.currentTarget.getAttribute('src'),true)} />{/key}{/if}
+        {#if !link.iconURL || failedLinkIcons.has(link.iconURL) || !loadedLinkIcons.has(link.iconURL)}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z" /></svg>{/if}
+      </span><span class="chat-link-label">{link.label}</span>
+    </a>
+  {:else}{token.text}{/if}
+{/snippet}
+
+{#snippet userText(text)}
+  {#each parseUserText(text) as token}{#if token.type==='link'}{@render compactLink(token)}{:else if token.type==='br'}<br />{:else}{token.text}{/if}{/each}
+{/snippet}
+
 {#snippet inline(tokens)}
   {#each tokens as t}
-    {#if t.type === 'text'}{t.text}{:else if t.type === 'br'}<br />{:else if t.type === 'code'}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words">{t.text}</code>{:else if t.type === 'strong'}<strong class="font-semibold text-gray-100">{t.text}</strong>{:else if t.type === 'em'}<em>{t.text}</em>{:else if t.type === 'link'}<a href={t.href} target="_blank" rel="noopener noreferrer nofollow" class="text-cyan-300 underline decoration-cyan-800 underline-offset-2 break-all hover:text-cyan-100">{t.text}</a>{/if}
+    {#if t.type === 'text'}{t.text}{:else if t.type === 'br'}<br />{:else if t.type === 'code'}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words">{t.text}</code>{:else if t.type === 'strong'}<strong class="font-semibold text-gray-100">{t.text}</strong>{:else if t.type === 'em'}<em>{t.text}</em>{:else if t.type === 'link'}{@render compactLink(t)}{/if}
   {/each}
 {/snippet}
 
@@ -666,7 +699,7 @@
                     {/each}
                   </div>
                 {/if}
-                {#if item.message.text}<div class="whitespace-pre-wrap" data-message-text>{item.message.text}</div>{/if}
+                {#if item.message.text}<div class="whitespace-pre-wrap" data-message-text>{@render userText(item.message.text)}</div>{/if}
               </div>
               {@render messageFooter(item.message, item.id, true)}
             </article>
@@ -743,7 +776,7 @@
           <div class="flex justify-end">
             <div class="max-w-[85%] rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] opacity-70 text-gray-100 text-[16px] leading-[1.5] whitespace-pre-wrap break-words">
               {#if s.echo.images?.length}<div class="flex flex-wrap gap-2 mb-2">{#each s.echo.images as image,index}<img src={'data:'+image.mimeType+';base64,'+image.data} alt={'Sending image '+(index+1)} class="w-28 h-24 max-w-full object-contain rounded-lg bg-black/20" />{/each}</div>{/if}
-              {s.echo.text}
+              {@render userText(s.echo.text)}
               <div class="mt-1 text-[12px] text-gray-400 text-right">
                 {s.pending?.status === 'unknown' ? 'delivery unknown' : s.pending ? 'sending…' : 'delivered'}
               </div>
@@ -868,6 +901,8 @@
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
   {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400">While Pi works</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300" disabled={!s.canStop} on:click={()=>chat.stop()}>Stop</button></div>{/if}
+
+  {#if draftLinks.length}<div role="group" aria-label="Links in draft" aria-description="Clickable previews; your message text is unchanged" class="draft-links shrink-0 max-h-[72px] overflow-y-auto flex flex-wrap gap-1.5 px-3 pt-2">{#each draftLinks as link (link.href)}<span class="draft-link-chip">{@render compactLink(link)}</span>{/each}</div>{/if}
 
   <!-- Composer -->
   <form
@@ -1035,6 +1070,17 @@
 </section>
 
 <style>
+  .chat-link { display:inline-flex; align-items:baseline; gap:4px; max-width:100%; vertical-align:baseline; border-radius:3px; color:#a5dcf0; text-decoration:underline; text-decoration-color:rgb(103 180 211 / .45); text-underline-offset:3px; overflow-wrap:anywhere; }
+  .chat-link:hover { text-decoration-color:currentColor; }
+  .chat-link:focus-visible { outline:2px solid rgb(34 211 238 / .65); outline-offset:2px; }
+  .chat-link-label { min-width:0; overflow-wrap:anywhere; }
+  .chat-link-icon { position:relative; width:14px; height:14px; display:inline-block; flex-shrink:0; align-self:center; }
+  .chat-link-icon img, .chat-link-icon svg { position:absolute; inset:0; width:14px; height:14px; object-fit:contain; }
+  .chat-link-icon img { opacity:0; }
+  .chat-link-icon img.icon-ready { opacity:1; }
+  .draft-link-chip { display:inline-flex; min-width:0; max-width:100%; border:1px solid rgb(255 255 255 / .1); border-radius:8px; background:rgb(255 255 255 / .025); }
+  .draft-link-chip .chat-link { min-height:28px; align-items:center; padding:3px 8px; font-size:13px; line-height:20px; text-decoration:none; }
+  .draft-link-chip .chat-link-label { max-width:28ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .chat-pane { container: pi-chat / inline-size; }
   .chat-toolbar { position:relative; display:flex; flex-wrap:nowrap; align-items:center; gap:0 4px; flex-shrink:0; padding:4px 6px 3px 12px; border-bottom:1px solid rgb(255 255 255 / .06); background:#0a0e1a; }
   .chat-toolbar svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }

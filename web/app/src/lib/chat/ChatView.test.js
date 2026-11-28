@@ -195,7 +195,9 @@ describe('ChatView', () => {
       ],
     }))
     flushSync()
-    expect(q(target, 'img')).toBe(null)
+    expect(q(target, 'img[src="x"]')).toBe(null)
+    expect(q(target, 'img[onerror]')).toBe(null)
+    expect([...target.querySelectorAll('img')].every(image=>image.closest('.chat-link-icon') && image.getAttribute('referrerpolicy')==='no-referrer')).toBe(true)
     expect(q(target, 'script')).toBe(null)
     expect(target.textContent).toContain('<img src=x onerror="window.__pwned=1">')
     expect(q(target, 'strong')?.textContent).toBe('bold')
@@ -450,5 +452,18 @@ describe('provider identity and prompt history entry point',()=>{
   const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities:{runtime_updates:true},messages:[]}));await flush()
   byLabel(m.target,'Add attachment or command').click();await flush();buttonByText(m.target,'Prompt history').click();await flush()
   expect(byLabel(m.target,'Prompt history')).toBeTruthy();expect(byLabel(m.target,'Remember prompt history')).toBeTruthy();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+})
+
+describe('compact clickable chat links',()=>{
+ const url='https://agentlibrary.croutonhq.com/#/p/prj_xt-szoeM56qMFJph/a/art_AKbzFSEGZErf9lzJ'
+ it('links user and assistant URLs with compact service labels while preserving copy text',async()=>{
+  const m=render();m.ES.instances[0].emit('snapshot',snapshot({revision:2,messages:[{id:'u-link',role:'user',text:'Please open '+url},{id:'a-link',role:'assistant',text:'Use [the design]('+url+').'}]}));await flush()
+  const user=byLabel(m.target,'Your message').querySelector('a');expect(user).toBeTruthy();expect(user.href).toBe(url);expect(user.textContent).toContain('Agent Library');expect(user.querySelector('img').getAttribute('src')).toBe('/service-icons/agent-library.png');expect(user.rel).toContain('noreferrer')
+  expect([...m.target.querySelectorAll('a')].some(a=>a.textContent.trim()==='the design')).toBe(true)
+ })
+ it('previews URLs without changing draft text or sending it',async()=>{
+  const m=render();await flush();const input=byLabel(m.target,'Message Pi');type(input,'Review '+url);await new Promise(resolve=>setTimeout(resolve,150));await flush()
+  const preview=byLabel(m.target,'Links in draft');expect(preview).toBeTruthy();expect(preview.querySelector('a').href).toBe(url);expect(input.value).toBe('Review '+url);expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
  })
 })

@@ -18,13 +18,13 @@ const BULLET = /^ {0,3}([-*+])\s+(.*)$/
 const ORDERED = /^ {0,3}(\d{1,9})[.)]\s+(.*)$/
 const CONTINUATION = /^ {2,}\S/
 
-const INLINE = /\*\*([^*\n]+?)\*\*|\*([^*\s](?:[^*\n]*[^*\s])?)\*|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"\]])|\n/g
+import { webLinkHref } from './chatLinks.js'
 
 export function safeHref(raw) {
-  if (typeof raw !== 'string') return null
-  let url
-  try { url = new URL(raw.trim()) } catch { return null }
-  return url.protocol === 'http:' || url.protocol === 'https:' || url.protocol === 'mailto:' ? url.href : null
+  if(typeof raw!=='string')return null
+  // Preserve existing explicit mail links; bare autolinks are HTTP(S) only.
+  if(/^mailto:/i.test(raw)&&!/[\u0000-\u0020\u007f]/.test(raw)){try{return new URL(raw).href}catch{return null}}
+  return webLinkHref(raw)
 }
 
 function pushText(tokens, text) {
@@ -33,31 +33,79 @@ function pushText(tokens, text) {
   if (last && last.type === 'text') last.text += text
   else tokens.push({ type: 'text', text })
 }
-
-function parseInlineText(text) {
-  const tokens = []
-  if (typeof text !== 'string' || !text) return tokens
-  let last = 0
-  INLINE.lastIndex = 0
-  let m
-  while ((m = INLINE.exec(text)) !== null) {
-    pushText(tokens, text.slice(last, m.index))
-    last = INLINE.lastIndex
-    if (m[0] === '\n') tokens.push({ type: 'br' })
-    else if (m[1] !== undefined) tokens.push({ type: 'strong', text: m[1] })
-    else if (m[2] !== undefined) tokens.push({ type: 'em', text: m[2] })
-    else if (m[3] !== undefined) {
-      const href = safeHref(m[4])
-      if (href) tokens.push({ type: 'link', text: m[3], href })
-      else pushText(tokens, m[0])
-    } else if (m[5] !== undefined) {
-      const href = safeHref(m[5])
-      if (href) tokens.push({ type: 'link', text: m[5], href })
-      else pushText(tokens, m[0])
-    }
+function bareURL(text,index) {
+  if(!/^https?:\/\//i.test(text.slice(index,index+8))||index>0&&/[\w@]/.test(text[index-1]))return null
+  const match=/^[^\s<>"'`]+/.exec(text.slice(index));if(!match)return null
+  let raw=match[0]
+  const counts={};for(const ch of raw)if('()[]{}'.includes(ch))counts[ch]=(counts[ch]||0)+1
+  while(raw){
+    if(/[.,;:!?]$/.test(raw)){raw=raw.slice(0,-1);continue}
+    const close=raw.at(-1),open={')':'(',']':'[','}':'{'}[close]
+    if(open&&(counts[close]||0)>(counts[open]||0)){counts[close]--;raw=raw.slice(0,-1);continue}
+    break
   }
-  pushText(tokens, text.slice(last))
+  return raw?{raw,end:index+raw.length,href:webLinkHref(raw)}:null
+}
+function markdownLink(text,index){
+  if(text[index]!=='[')return null
+  const labelEnd=text.indexOf('](',index+1);if(labelEnd<0||text.slice(index,labelEnd).includes('\n'))return null
+  let depth=1,end=labelEnd+2
+  for(;end<text.length;end++){
+    if(text[end]==='\\'){end++;continue}
+    if(text[end]==='(')depth++
+    if(text[end]===')'&&!--depth)break
+    if(/\s/.test(text[end]))return {end}
+  }
+  if(depth)return {end:text.length}
+  const raw=text.slice(labelEnd+2,end).replace(/\\([()\\])/g,'$1')
+  return {end:end+1,text:text.slice(index+1,labelEnd),href:safeHref(raw)}
+}
+function parseInlineText(text,format=true) {
+  const tokens=[];if(typeof text!=='string')return tokens
+  for(let index=0;index<text.length;){
+    if(text[index]==='\n'){tokens.push({type:'br'});index++;continue}
+    const link=format?markdownLink(text,index):null
+    if(link){if(link.href)tokens.push({type:'link',text:link.text,href:link.href});else pushText(tokens,text.slice(index,link.end));index=link.end;continue}
+    const bare=bareURL(text,index)
+    if(bare){if(bare.href)tokens.push({type:'link',text:bare.raw,href:bare.href});else pushText(tokens,bare.raw);index=bare.end;continue}
+    if(format&&text[index]==='*'){
+      const strong=/^\*\*([^*\n]+?)\*\*/.exec(text.slice(index)),em=!strong&&/^\*([^*\s](?:[^*\n]*[^*\s])?)\*/.exec(text.slice(index))
+      if(strong||em){const match=strong||em;tokens.push({type:strong?'strong':'em',text:match[1]});index+=match[0].length;continue}
+    }
+    pushText(tokens,text[index++])
+  }
   return tokens
+}
+
+// User prose keeps its formatting literal, while code fences/spans stay unlinked.
+export function parseUserText(source) {
+  if(typeof source!=='string'||!source)return []
+  const tokens=[];let fence=null,span=0
+  const literal=text=>{for(const [index,part] of text.split('\n').entries()){if(index)tokens.push({type:'br'});pushText(tokens,part)}}
+  const lines=source.split('\n')
+  for(let lineIndex=0;lineIndex<lines.length;lineIndex++){
+    if(lineIndex)tokens.push({type:'br'})
+    const line=lines[lineIndex],marker=FENCE.exec(line)
+    let start=0,index=0
+    if(span){const end=codeEnd(line,0,span);if(end<0){literal(line);continue};start=index=end+span;literal(line.slice(0,start));span=0}
+    if(fence){literal(line);if(new RegExp('^ {0,3}'+fence[0]+'{'+fence.length+',} *$').test(line))fence=null;continue}
+    if(marker&&start===0){fence=marker[1];literal(line);continue}
+    while(index<line.length){
+      if(line[index]!=='`'){index++;continue}
+      let length=1;while(line[index+length]==='`')length++
+      const end=codeEnd(line,index+length,length)
+      tokens.push(...parseInlineText(line.slice(start,index),false))
+      if(end<0)span=length
+      const next=end<0?line.length:end+length;literal(line.slice(index,next));index=next;start=next
+    }
+    tokens.push(...parseInlineText(line.slice(start),false))
+  }
+  return tokens
+}
+export function extractDraftLinks(text) {
+  const links=[],seen=new Set()
+  for(const token of parseUserText(typeof text==='string'?text.slice(0,262144):''))if(token.type==='link'&&!seen.has(token.href)){seen.add(token.href);links.push(token);if(links.length===8)break}
+  return links
 }
 
 function codeEnd(text,start,length) {

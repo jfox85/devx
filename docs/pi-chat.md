@@ -298,3 +298,22 @@ History is local to this browser and scoped to the Pi conversation. The list
 provides Clear history and Remember prompt history controls; the remember setting
 is shared with the terminal composer's local history preference. Disabling it
 removes saved history. Read-only conversations allow inspection without recall.
+
+## Compact links
+
+HTTP(S) URLs in sent and received messages become compact clickable links with
+icons. ToneClone, MyStoryMates, CroutonCreations, Nibit and Agent Library use
+bundled service favicons and concise labels; Agent Library artifact links retain
+their full hash route while displaying a short artifact reference. Explicit
+Markdown link labels stay as authored. Code spans and fenced code remain literal.
+
+The native composer keeps the original editable text and shows up to eight
+unique clickable previews when URLs are present. The preview area is bounded and
+scrolls when needed. Send, Copy, queues and prompt history retain the original
+text, including URL paths, queries and fragments.
+
+Other sites use a compact host/path label and attempt an anonymous browser
+request for the origin's `/favicon.ico`, without a referrer or the target URL's
+path/query. A globe remains visible while loading and when loading is blocked or
+fails. Local/private-address links use the globe directly. No server-side URL
+fetching or third-party favicon lookup is involved. All links open in a new tab.

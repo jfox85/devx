@@ -86,6 +86,7 @@ export default async function(pi:any){
    '| Worker | Model | Long code | Result |','| --- | --- | --- | --- |','| fixture-worker | fixture-model | `'+ 'very_long_code_identifier_'.repeat(12) +'` | complete |','',
    '```text','| FENCED  | ONLY |','| ------- | ---- |','| keep  2 |  9   |','```','',
    '+--------------+--------+','| ASCII_LEFT   |    7   |','+--------------+--------+','| keep  spaces |   42   |','+--------------+--------+',
+   '', 'Artifact link: [Full artifact](https://agentlibrary.croutonhq.com/#/p/prj_xt-szoeM56qMFJph/a/art_AKbzFSEGZErf9lzJ)',
   ].join('\n');
   writeFileSync(controlPath+'.tables.txt',raw,{mode:0o600});
   pi.sendMessage({customType:'fixture-markdown',content:raw,display:true},{triggerTurn:false});
