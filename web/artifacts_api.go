@@ -498,10 +498,12 @@ var listManifestTimeout = 750 * time.Millisecond
 // loadManifestForList is the manifest loader used by the list path; tests swap it.
 var loadManifestForList = artifactpkg.LoadManifest
 
-// manifestReads deduplicates in-flight manifest reads by path. A blocked read
-// can't be cancelled, only abandoned, so without this every list poll would
-// start another goroutine stuck behind the same prompt. Later callers wait on
-// the existing read (bounded by their own timeout) instead.
+// manifestReads deduplicates in-flight manifest reads per session and path. A
+// blocked read can't be cancelled, only abandoned, so without this every list
+// poll would start another goroutine stuck behind the same prompt. Later
+// callers wait on the existing read (bounded by their own deadline) instead.
+// The key includes the session name because LoadManifest validates the
+// manifest against the caller's session, and two sessions can share a path.
 var manifestReads = struct {
 	sync.Mutex
 	inflight map[string]*manifestRead
@@ -515,7 +517,7 @@ type manifestRead struct {
 
 // startManifestRead begins (or joins) the background read of sess's manifest.
 func startManifestRead(sess *session.Session) *manifestRead {
-	key := artifactpkg.ManifestPath(sess)
+	key := sess.Name + "\x00" + artifactpkg.ManifestPath(sess)
 	manifestReads.Lock()
 	defer manifestReads.Unlock()
 	if read, running := manifestReads.inflight[key]; running {

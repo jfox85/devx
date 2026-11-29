@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,5 +91,45 @@ func TestListSessionsDoesNotHangOnBlockedManifest(t *testing.T) {
 	list()
 	if n := blockedReads.Load(); n != 1 {
 		t.Fatalf("blocked manifest read started %d times across two polls, want 1 (in-flight reads must be reused)", n)
+	}
+}
+
+// Two sessions can point at the same worktree. Each must read and validate
+// its own manifest rather than sharing another session's in-flight result.
+func TestManifestReadsAreNotSharedAcrossSessionsOnOnePath(t *testing.T) {
+	path := t.TempDir()
+	foo := &session.Session{Name: "foo", Path: path}
+	bar := &session.Session{Name: "bar", Path: path}
+
+	release := make(chan struct{})
+	var mu sync.Mutex
+	seen := map[string]int{}
+	orig := loadManifestForList
+	loadManifestForList = func(sess *session.Session) (*artifactpkg.Manifest, error) {
+		mu.Lock()
+		seen[sess.Name]++
+		mu.Unlock()
+		<-release
+		return artifactpkg.NewManifest(sess.Name), nil
+	}
+	t.Cleanup(func() { loadManifestForList = orig })
+
+	readFoo, readBar := startManifestRead(foo), startManifestRead(bar)
+	if readFoo == readBar {
+		t.Fatal("sessions sharing a worktree path were given the same in-flight manifest read")
+	}
+	if again := startManifestRead(foo); again != readFoo {
+		t.Fatal("a repeat read for the same session did not join its in-flight read")
+	}
+	close(release)
+	<-readFoo.done
+	<-readBar.done
+	if readFoo.manifest.Session != "foo" || readBar.manifest.Session != "bar" {
+		t.Fatalf("manifests = %q/%q, want each session's own", readFoo.manifest.Session, readBar.manifest.Session)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seen["foo"] != 1 || seen["bar"] != 1 {
+		t.Fatalf("reads per session = %v, want one each", seen)
 	}
 }
