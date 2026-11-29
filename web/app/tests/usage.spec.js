@@ -293,7 +293,15 @@ test.describe('provider usage summary in the session header — desktop (1440px)
     // 11 gauges cannot fit here, so the strip scrolls and fades its edge.
     const scroller = page.locator('.usage-scroll')
     await expect(scroller).toHaveAttribute('data-overflowing', 'true')
-    await expect(scroller).toHaveClass(/fade-right/)
+    await expect(scroller).toHaveAttribute('data-fade', 'right')
+
+    // The facts strip is squeezed to its 25% minimum here, so it overflows too:
+    // it must fade out instead of drawing a scrollbar that eats its row height.
+    await expect(factsStrip).toHaveAttribute('data-fade', 'right')
+    const factsBars = await factsStrip.evaluate(el => ({
+      horizontal: el.offsetHeight - el.clientHeight,
+    }))
+    expect(factsBars.horizontal).toBe(0)
 
     // A 0% account draws no arc (a round linecap would otherwise leave a dot).
     await expect(page.locator('[data-gauge]').first().locator('circle').nth(1)).toHaveAttribute('opacity', '0')

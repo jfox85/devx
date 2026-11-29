@@ -7,6 +7,7 @@
 -->
 <script>
   import UsageHeaderPill from '../usage/UsageHeaderPill.svelte'
+  import { edgeFade } from '../edgeFade.js'
 
   export let session
   export let statusOpen = false
@@ -67,8 +68,9 @@
 
   <!-- Facts strip: compact real session facts inline in the header. -->
   <!-- min-w reserves room so a long usage strip can never squeeze the facts
-       strip to nothing at narrow lg widths; the usage strip scrolls instead. -->
-  <div class="flex items-center gap-0 min-w-[25%] flex-1 overflow-x-auto whitespace-nowrap px-2" aria-label="Session facts">
+       strip to nothing at narrow lg widths; the usage strip scrolls instead.
+       Overflow fades out at the edge rather than showing a scrollbar. -->
+  <div use:edgeFade class="edge-fade-strip flex items-center gap-0 min-w-[25%] flex-1 overflow-x-auto overflow-y-hidden whitespace-nowrap px-2" aria-label="Session facts">
     {#each facts as fact, i (fact.key)}
       {#if i > 0}<span class="text-gray-800 px-2 select-none" aria-hidden="true">|</span>{/if}
       <span class="text-[11px] font-mono {fact.tone} shrink-0">{fact.label}</span>
