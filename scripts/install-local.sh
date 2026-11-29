@@ -12,7 +12,11 @@
 # - Refuses a ref that is not on the remote (no unpushed builds).
 # - Stamps version/commit/date and verifies the installed binary reports
 #   that commit.
-# - Backs up the binary it replaces (one timestamped copy).
+# - Backs up what it replaces (devx.previous, DevX.app.previous) and restores
+#   the app automatically if the swap fails.
+# - With --app, signs DevX.app with DEVX_CODESIGN_IDENTITY, or else with the
+#   identity of the installed app when that identity is in the keychain, so
+#   macOS privacy grants survive rebuilds.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,7 +30,7 @@ while [[ $# -gt 0 ]]; do
 		shift
 		;;
 	-h | --help)
-		sed -n '2,16p' "$0"
+		sed -n '2,20p' "$0"
 		exit 0
 		;;
 	*)
@@ -43,6 +47,36 @@ for tool in git go npm; do
 		exit 1
 	}
 done
+
+APP_DEST=/Applications/DevX.app
+
+# Prints the SHA-1 of the certificate that signed the app at $1, if it is a
+# valid code-signing identity in this keychain; prints nothing otherwise
+# (ad-hoc signed, unsigned, or a certificate we can't sign with).
+installed_app_identity() {
+	local app="$1" tmp sha identities
+	[[ -d "$app" ]] || return 0
+	tmp="$(mktemp -d "${TMPDIR:-/tmp}/devx-cert.XXXXXX")"
+	if codesign -d --extract-certificates="$tmp/c." "$app" >/dev/null 2>&1 && [[ -f "$tmp/c.0" ]]; then
+		sha="$(shasum -a 1 "$tmp/c.0" | awk '{print toupper($1)}')"
+		identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+		if [[ "$identities" == *"$sha"* ]]; then
+			echo "$sha"
+		fi
+	fi
+	rm -rf "$tmp"
+}
+
+if [[ "$WITH_APP" == 1 && -z "${DEVX_CODESIGN_IDENTITY:-}" ]]; then
+	DEVX_CODESIGN_IDENTITY="$(installed_app_identity "$APP_DEST")"
+	if [[ -n "$DEVX_CODESIGN_IDENTITY" ]]; then
+		export DEVX_CODESIGN_IDENTITY
+		echo "==> Signing DevX.app with the installed app's identity ($DEVX_CODESIGN_IDENTITY)"
+	else
+		echo "warning: DEVX_CODESIGN_IDENTITY is unset and the installed app's identity is unavailable;" >&2
+		echo "         DevX.app will be ad-hoc signed and macOS may re-prompt for folder access" >&2
+	fi
+fi
 
 cd "$ROOT"
 git fetch -q origin
@@ -97,7 +131,10 @@ reported="$("$WORK/devx" version)"
 
 mkdir -p "$GOBIN_DIR"
 if [[ -f "$DEST" ]]; then
-	cp -p "$DEST" "$DEST.previous"
+	# Copy then rename: never rewrite an existing Mach-O in place, since macOS
+	# kills a binary whose bytes change under its cached code signature.
+	cp -p "$DEST" "$DEST.previous.tmp"
+	mv -f "$DEST.previous.tmp" "$DEST.previous"
 	echo "    previous binary kept at $DEST.previous ($("$DEST" version 2>/dev/null || echo unknown))"
 fi
 install -m 0755 "$WORK/devx" "$DEST.new"
@@ -113,14 +150,56 @@ if [[ "$WITH_APP" == 1 ]]; then
 		echo "bundled CLI reports '$app_reported', expected commit $SHORT" >&2
 		exit 1
 	}
+	if [[ -n "${DEVX_CODESIGN_IDENTITY:-}" ]]; then
+		codesign --verify --strict --deep "$APP_SRC"
+	fi
 	if pgrep -x devx-desktop >/dev/null; then
 		echo "    DevX.app is running; quit it before installing" >&2
 		exit 1
 	fi
-	rm -rf /Applications/DevX.app.previous
-	[[ -d /Applications/DevX.app ]] && mv /Applications/DevX.app /Applications/DevX.app.previous
-	cp -R "$APP_SRC" /Applications/DevX.app
-	echo "==> Installed /Applications/DevX.app (bundled CLI: $app_reported)"
+	# Serialize the swap: concurrent --app runs share the .new/.previous paths,
+	# and an overlapping restore could otherwise delete the other run's app.
+	# mkdir is atomic; macOS ships no flock(1).
+	APP_LOCK="${TMPDIR:-/tmp}/devx-install-app.lock"
+	if ! mkdir "$APP_LOCK" 2>/dev/null; then
+		echo "    another install-local.sh --app is running (lock: $APP_LOCK); remove the lock if it is stale" >&2
+		exit 1
+	fi
+	trap 'rm -rf "$APP_LOCK"; cleanup' EXIT
+	# Stage next to the destination first so the swap is two renames on one
+	# volume, then restore the previous app if anything after the swap fails.
+	rm -rf "$APP_DEST.new"
+	ditto "$APP_SRC" "$APP_DEST.new"
+	rm -rf "$APP_DEST.previous"
+	had_previous=0
+	if [[ -d "$APP_DEST" ]]; then
+		mv "$APP_DEST" "$APP_DEST.previous"
+		had_previous=1
+	fi
+	swapped=0
+	restore_app() {
+		echo "    $1; restoring the previous DevX.app" >&2
+		# Only remove an app this run put in place.
+		if [[ "$swapped" == 1 ]]; then
+			rm -rf "$APP_DEST"
+		fi
+		if [[ "$had_previous" == 1 && ! -e "$APP_DEST" ]]; then
+			mv "$APP_DEST.previous" "$APP_DEST"
+		fi
+		rm -rf "$APP_DEST.new"
+		exit 1
+	}
+	mv "$APP_DEST.new" "$APP_DEST" || restore_app "could not move the new app into place"
+	swapped=1
+	installed_reported="$("$APP_DEST/Contents/MacOS/devx" version 2>/dev/null || true)"
+	[[ "$installed_reported" == *"($SHORT)"* ]] || restore_app "installed app reports '$installed_reported', expected commit $SHORT"
+	if [[ -n "${DEVX_CODESIGN_IDENTITY:-}" ]]; then
+		codesign --verify --strict --deep "$APP_DEST" || restore_app "installed app failed signature verification"
+	fi
+	echo "==> Installed $APP_DEST (bundled CLI: $installed_reported)"
+	if [[ "$had_previous" == 1 ]]; then
+		echo "    previous app kept at $APP_DEST.previous"
+	fi
 fi
 
 on_path="$(command -v devx || true)"
