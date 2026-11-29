@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -47,12 +48,10 @@ func installContainerPiChat(worktree string) error {
 		_, writeErr := file.Write(data)
 		closeErr := file.Close()
 		if writeErr != nil || closeErr != nil {
-			unix.Unlinkat(fd, temp, 0)
-			return fmt.Errorf("write container Chat source")
+			return fmt.Errorf("write container Chat source: %w", errors.Join(writeErr, closeErr, unix.Unlinkat(fd, temp, 0)))
 		}
 		if err = unix.Renameat(fd, temp, fd, name); err != nil {
-			unix.Unlinkat(fd, temp, 0)
-			return err
+			return errors.Join(err, unix.Unlinkat(fd, temp, 0))
 		}
 	}
 	return nil

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -61,28 +62,48 @@ func setupPiChat(t *testing.T) *piChatFixture {
 		}
 		switch r.URL.Path {
 		case "/image":
-			io.WriteString(w, f.image.Load().(string))
+			if _, err := io.WriteString(w, f.image.Load().(string)); err != nil {
+				t.Errorf("write image fixture: %v", err)
+			}
 		case "/capabilities":
-			io.WriteString(w, `{"instance":"launch-a","session_id":"pi-session-a","commands":[{"name":"help","source":"builtin","native":true}],"models":[],"thinking_levels":["off","high"]}`)
+			if _, err := io.WriteString(w, `{"instance":"launch-a","session_id":"pi-session-a","commands":[{"name":"help","source":"builtin","native":true}],"models":[],"thinking_levels":["off","high"]}`); err != nil {
+				t.Errorf("write Pi chat fixture: %v", err)
+			}
 		case "/history":
-			io.WriteString(w, `{"instance":"launch-a","session_id":"pi-session-a","revision":1,"messages":[{"id":"older","role":"user","text":"earlier question"}],"before":"older","has_more":false}`)
+			if _, err := io.WriteString(w, `{"instance":"launch-a","session_id":"pi-session-a","revision":1,"messages":[{"id":"older","role":"user","text":"earlier question"}],"before":"older","has_more":false}`); err != nil {
+				t.Errorf("write Pi chat fixture: %v", err)
+			}
 		case "/snapshot":
-			io.WriteString(w, f.snapshot.Load().(string))
+			if _, err := io.WriteString(w, f.snapshot.Load().(string)); err != nil {
+				t.Errorf("write Pi chat fixture: %v", err)
+			}
 		case "/commands":
 			if r.Method == http.MethodPost {
 				f.calls.Add(1)
 				var body map[string]any
-				json.NewDecoder(r.Body).Decode(&body)
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode command fixture: %v", err)
+					http.Error(w, "invalid command fixture request", http.StatusBadRequest)
+					return
+				}
 				f.lastCommand.Store(body)
-				json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": "accepted"})
+				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": "accepted"}); err != nil {
+					t.Errorf("encode receipt fixture: %v", err)
+				}
 			} else {
-				json.NewEncoder(w).Encode(map[string]any{"request_id": r.URL.Query().Get("request_id"), "state": "accepted"})
+				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": r.URL.Query().Get("request_id"), "state": "accepted"}); err != nil {
+					t.Errorf("encode receipt fixture: %v", err)
+				}
 			}
 		default:
 			http.NotFound(w, r)
 		}
 	})}
-	go server.Serve(listener)
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("serve Pi chat fixture: %v", err)
+		}
+	}()
 	t.Cleanup(func() { server.Close(); os.Remove(socket) })
 	f.writeRegistry(t)
 	oldOutput, oldRun := execTmuxOutput, execTmuxRun
@@ -94,7 +115,9 @@ func setupPiChat(t *testing.T) *piChatFixture {
 func (f *piChatFixture) writeRegistry(t *testing.T) {
 	t.Helper()
 	dir := filepath.Join(f.sess.Path, ".devx", "pi-chat")
-	os.MkdirAll(dir, 0700)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	data, _ := json.Marshal(f.registry)
 	if err := os.WriteFile(filepath.Join(dir, "42.json"), data, 0600); err != nil {
 		t.Fatal(err)
@@ -152,16 +175,22 @@ func TestPiChatRejectsStaleRegistry(t *testing.T) {
 			case "container":
 				f.sess.Target.Type = "docker"
 				store := &session.SessionStore{Sessions: map[string]*session.Session{f.sess.Name: f.sess}}
-				store.Overwrite()
+				if err := store.Overwrite(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			f.writeRegistry(t)
 			if field == "symlink" {
 				p := filepath.Join(f.sess.Path, ".devx", "pi-chat", "42.json")
 				data, _ := os.ReadFile(p)
 				outside := filepath.Join(t.TempDir(), "outside.json")
-				os.WriteFile(outside, data, 0600)
+				if err := os.WriteFile(outside, data, 0600); err != nil {
+					t.Fatal(err)
+				}
 				os.Remove(p)
-				os.Symlink(outside, p)
+				if err := os.Symlink(outside, p); err != nil {
+					t.Fatal(err)
+				}
 			}
 			w := piChatRequest(t, "GET", f.target("/api/pi-chat"), "")
 			if strings.Contains(w.Body.String(), `"available":true`) {

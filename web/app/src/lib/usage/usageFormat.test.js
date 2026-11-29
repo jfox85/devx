@@ -11,7 +11,43 @@ import {
   toneBarClass,
   stripAriaLabel,
   reachableDashboardURL,
+  headerLayout,
+  GAUGE_THRESHOLD,
+  accountName,
+  shortAccountName,
+  toneRingClass,
 } from './usageFormat.js'
+
+test('headerLayout switches to gauges at the threshold', () => {
+  assert.equal(headerLayout(1), 'bars')
+  assert.equal(headerLayout(GAUGE_THRESHOLD - 1), 'bars')
+  assert.equal(headerLayout(GAUGE_THRESHOLD), 'gauges')
+  assert.equal(headerLayout(12), 'gauges')
+})
+
+test('accountName and shortAccountName tell same-kind accounts apart', () => {
+  const katie = { provider: 'claude', label: 'Claude', account_label: 'Katie' }
+  const lone = { provider: 'codex', label: 'Codex' }
+  assert.equal(accountName(katie), 'Claude · Katie')
+  assert.equal(accountName(lone), 'Codex')
+  assert.equal(shortAccountName(katie), 'Katie')
+  assert.equal(shortAccountName(lone), 'codex')
+})
+
+test('toneRingClass mirrors the bar palette', () => {
+  assert.equal(toneRingClass('danger'), 'text-red-500')
+  assert.equal(toneRingClass('warn'), 'text-amber-400')
+  assert.equal(toneRingClass('ok'), 'text-cyan-500')
+})
+
+test('stripAriaLabel names accounts by their Redline label', () => {
+  const usage = {
+    providers: [
+      { provider: 'claude', label: 'Claude', account_label: 'Jon', state: 'ok', primary: { label: '5h', remaining: 0.73 } },
+    ],
+  }
+  assert.equal(stripAriaLabel(usage), 'Provider usage: Claude · Jon 73% remaining, 5h window')
+})
 
 test('tone classifies remaining fraction against Redline thresholds', () => {
   assert.equal(tone(0.14), 'danger')

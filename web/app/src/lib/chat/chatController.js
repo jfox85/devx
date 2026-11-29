@@ -610,6 +610,15 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     settle(record,outcome)
     return completion
   }
+  function cancelCatalog() {
+    if (!catalogAbort) return
+    const controller = catalogAbort
+    // Detach before aborting so a late native/fetch completion cannot clear a
+    // replacement request. Only an unfinished first load needs another attempt.
+    catalogAbort = null
+    if (!state.catalog) catalogAttemptedInstance = null
+    controller.abort()
+  }
   async function loadCatalog() {
     if(destroyed||!state.binding||catalogAbort)return
     const binding={...state.binding},controller=new AbortController();catalogAbort=controller;catalogAttemptedInstance=binding.instance
@@ -719,7 +728,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // Existing SSE connections can appear live after the browser goes
       // offline. Fence their callbacks immediately; keep history and drafts.
       closeStream()
-      catalogAbort?.abort();catalogAbort=null;historyAbort?.abort();historyAbort=null
+      cancelCatalog();historyAbort?.abort();historyAbort=null
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()
@@ -736,7 +745,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // A suspended mobile browser can retain a live-looking but dead socket.
       // Replace it even without onerror and fetch an authoritative snapshot.
       closeStream()
-      catalogAbort?.abort();catalogAbort=null;historyAbort?.abort();historyAbort=null
+      cancelCatalog();historyAbort?.abort();historyAbort=null
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()

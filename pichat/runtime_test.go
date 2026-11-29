@@ -44,7 +44,9 @@ func TestRuntimePublisherLeasePreventsConcurrentDowngrade(t *testing.T) {
 	defer release()
 	path := filepath.Join(dir, "current.json")
 	selected := []byte(`{"protocol":1,"version":"pinned"}`)
-	os.WriteFile(path, selected, 0600)
+	if err := os.WriteFile(path, selected, 0600); err != nil {
+		t.Fatal(err)
+	}
 	other, err := ActivateRuntime(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +78,9 @@ func TestRuntimePublisherLeasePreventsConcurrentDowngrade(t *testing.T) {
 func TestRuntimeInstallerRejectsUntrustedPathsAndTampering(t *testing.T) {
 	root := t.TempDir()
 	real := filepath.Join(root, "real")
-	os.Mkdir(real, 0700)
+	if err := os.Mkdir(real, 0700); err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Skip(err)
@@ -89,7 +93,9 @@ func TestRuntimeInstallerRejectsUntrustedPathsAndTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "versions", RuntimeVersion()+".mjs")
-	os.WriteFile(path, []byte("tampered"), 0600)
+	if err := os.WriteFile(path, []byte("tampered"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := WriteExtension(dir); err == nil {
 		t.Fatal("accepted tampered content-addressed source")
 	}

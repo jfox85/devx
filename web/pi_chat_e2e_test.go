@@ -15,6 +15,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -357,7 +358,9 @@ func TestPiChatRealPiE2E(t *testing.T) {
 		t.Fatalf("idempotent replay: %d %s", code, body)
 	}
 	var receipt piChatReceipt
-	json.Unmarshal(body, &receipt)
+	if err := json.Unmarshal(body, &receipt); err != nil {
+		t.Fatalf("decode replayed receipt: %v", err)
+	}
 	if receipt.State != "accepted" {
 		t.Fatalf("replayed receipt: %+v", receipt)
 	}
@@ -522,8 +525,12 @@ func runPiChatBrowserE2E(t *testing.T, sess *session.Session, fx *tmuxfixture.Fi
 			if len(f) != 3 {
 				continue
 			}
-			index := 0
-			fmt.Sscan(f[0], &index)
+			index, err := strconv.Atoi(f[0])
+			if err != nil {
+				t.Errorf("invalid fixture window index %q: %v", f[0], err)
+				http.Error(w, "invalid fixture window index", http.StatusInternalServerError)
+				return
+			}
 			windows = append(windows, map[string]any{"index": index, "name": f[1], "active": f[2] == "1"})
 		}
 		writeJSON(w, 200, map[string]any{"windows": windows})
@@ -574,7 +581,9 @@ func runPiChatBrowserE2E(t *testing.T, sess *session.Session, fx *tmuxfixture.Fi
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]any{}) })
 	mux.HandleFunc("/terminal/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		io.WriteString(w, "<html><body style='background:#090d16;color:#b1bac8'>Terminal display fixture. Live Pi remains in tmux.</body></html>")
+		if _, err := io.WriteString(w, "<html><body style='background:#090d16;color:#b1bac8'>Terminal display fixture. Live Pi remains in tmux.</body></html>"); err != nil {
+			t.Errorf("write terminal fixture: %v", err)
+		}
 	})
 	server := httptest.NewServer(authMiddleware("e2e-private-token", mux))
 	defer server.Close()

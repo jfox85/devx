@@ -66,7 +66,10 @@ server.listen(socket,()=>{chmodSync(socket,0o600);writeFileSync(root+'/77.json',
 		return strings.TrimSpace(string(out))
 	}
 	id := run("run", "-d", "--network", "none", "--name", name, "--label", "devx.session=container-chat-test", "--label", "devx.project=fixture", "--volume", dir+":/workspace", image, "sleep", "infinity")
-	t.Cleanup(func() { exec.Command("docker", "rm", "-f", id).Run() })
+	t.Cleanup(func() {
+		// Best effort: the fixture may already have removed/replaced this container.
+		_ = exec.Command("docker", "rm", "-f", id).Run()
+	})
 	created := time.Now().UTC()
 	sess := &session.Session{Name: "container-chat-test", ProjectAlias: "fixture", Path: dir, InstanceID: "fixture-instance", CreatedAt: created, Target: session.TargetMeta{Type: "docker", ContainerID: id, ContainerName: name}}
 	run("exec", "-d", "--env", "TEST_WORKTREE="+dir, "--env", "TEST_CREATED="+created.Format(time.RFC3339Nano), "--env", "TEST_CONTAINER_ID="+id, id, "node", "/workspace/fixture.mjs")
@@ -139,7 +142,10 @@ server.listen(socket,()=>{chmodSync(socket,0o600);writeFileSync(root+'/77.json',
 	}
 	run("rm", "-f", id)
 	replacementID := run("run", "-d", "--network", "none", "--name", name, "--label", "devx.session=container-chat-test", "--label", "devx.project=fixture", "--volume", dir+":/workspace", image, "sleep", "infinity")
-	t.Cleanup(func() { exec.Command("docker", "rm", "-f", replacementID).Run() })
+	t.Cleanup(func() {
+		// Best effort: remove only this fixture-owned replacement container.
+		_ = exec.Command("docker", "rm", "-f", replacementID).Run()
+	})
 	if replacementID == id {
 		t.Fatal("fixture replacement reused its id")
 	}
@@ -198,7 +204,9 @@ func TestVerifyPiChatContainerBindings(t *testing.T) {
 	}
 	sess.Target.Type = "gatepost"
 	data, _ := json.Marshal([]record{good()})
-	os.WriteFile(fixture, data, 0600)
+	if err := os.WriteFile(fixture, data, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := VerifyPiChatContainer(context.Background(), sess); err == nil {
 		t.Fatal("Gatepost proxy sidecar can impersonate agent")
 	}

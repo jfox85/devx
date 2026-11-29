@@ -66,7 +66,9 @@
   </div>
 
   <!-- Facts strip: compact real session facts inline in the header. -->
-  <div class="flex items-center gap-0 min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-2" aria-label="Session facts">
+  <!-- min-w reserves room so a long usage strip can never squeeze the facts
+       strip to nothing at narrow lg widths; the usage strip scrolls instead. -->
+  <div class="flex items-center gap-0 min-w-[25%] flex-1 overflow-x-auto whitespace-nowrap px-2" aria-label="Session facts">
     {#each facts as fact, i (fact.key)}
       {#if i > 0}<span class="text-gray-800 px-2 select-none" aria-hidden="true">|</span>{/if}
       <span class="text-[11px] font-mono {fact.tone} shrink-0">{fact.label}</span>

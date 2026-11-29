@@ -34,5 +34,11 @@ func tryRuntimePublisher(dir string) (func(), bool, error) {
 		return nil, false, err
 	}
 	var once sync.Once
-	return func() { once.Do(func() { unix.Flock(fd, unix.LOCK_UN); f.Close() }) }, true, nil
+	return func() {
+		once.Do(func() {
+			// Best-effort release: closing the descriptor also releases its lock.
+			_ = unix.Flock(fd, unix.LOCK_UN)
+			_ = f.Close()
+		})
+	}, true, nil
 }

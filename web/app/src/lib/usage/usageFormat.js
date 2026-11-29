@@ -115,6 +115,40 @@ export function toneBarClass(t) {
   }
 }
 
+// toneRingClass colors a circular gauge's arc via currentColor, matching
+// toneBarClass's palette.
+export function toneRingClass(t) {
+  switch (t) {
+    case 'danger': return 'text-red-500'
+    case 'warn': return 'text-amber-400'
+    default: return 'text-cyan-500'
+  }
+}
+
+// GAUGE_THRESHOLD is the provider count at which the header summary switches
+// from labelled bars (≈150px each) to compact circular gauges (≈40px each),
+// so many subscription accounts still fit in one header row.
+export const GAUGE_THRESHOLD = 4
+
+export function headerLayout(count) {
+  return count >= GAUGE_THRESHOLD ? 'gauges' : 'bars'
+}
+
+// accountName is the full human name of one provider account: "Claude" for a
+// lone account, "Claude · Katie" when Redline carries an account label that
+// tells it apart from other accounts of the same kind.
+export function accountName(provider) {
+  const name = providerDisplayName(provider)
+  const account = provider?.account_label
+  return account ? `${name} · ${account}` : name
+}
+
+// shortAccountName is the tight label under a header gauge: the Redline
+// account label when present ("Katie"), else the raw provider id ("codex").
+export function shortAccountName(provider) {
+  return provider?.account_label || provider?.provider || provider?.id || '?'
+}
+
 // sampleAgePhrase renders a "time since" phrase suitable for prose, turning
 // sampleAge's compact values into readable text: "4m ago", "just now", and
 // "at an unknown time" for a missing/invalid timestamp. Callers embed the
@@ -139,7 +173,7 @@ function providerDisplayName(provider) {
 // windowLabelWords expands the strip's compact primary-window label ("5h",
 // "wk") into a screen-reader-friendly phrase. Unknown/short labels are used
 // as-is; a missing label falls back to the bare word "window".
-function windowLabelWords(label) {
+export function windowLabelWords(label) {
   if (!label) return 'window'
   if (label.toLowerCase() === 'wk') return 'weekly window'
   return `${label} window`
@@ -178,7 +212,7 @@ export function stripAriaLabel(usage) {
   const providers = usage?.providers || []
   if (providers.length === 0) return 'Provider usage'
   const parts = providers.map(provider => {
-    const name = providerDisplayName(provider)
+    const name = accountName(provider)
     if (provider.state === 'error') return `${name} usage unavailable`
     if (provider.state === 'stale') return `${name} usage stale`
     const pct = percent(provider.primary?.remaining)

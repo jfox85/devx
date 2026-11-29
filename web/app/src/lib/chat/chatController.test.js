@@ -425,3 +425,58 @@ describe('createPiChatController — drafts', () => {
     expect(t.state.binding.session_id).toBe('pi-new')
   })
 })
+
+describe('createPiChatController — interrupted capability discovery', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  for (const interruption of ['wake', 'offline']) {
+    it(`retries the unfinished catalog after ${interruption} and fences its late completion`, async () => {
+      // Ignore abort here to model a native request that can finish after its
+      // caller cancels. The second request must retain ownership throughout.
+      const oldRequest=deferred(),freshRequest=deferred()
+      const requests=[]
+      const snap=snapshot({capabilities:{commands:true,models:true}})
+      const freshCatalog={...BINDING,commands:[{name:'help',native:true}],models:[{provider:'faux',id:'fresh'}]}
+      const staleCatalog={...BINDING,commands:[{name:'stale',native:true}],models:[]}
+      const t=setup({initial:available(snap),handler:req=>{
+        if(req.path==='/api/pi-chat/capabilities'){
+          requests.push(req)
+          return requests.length===1?oldRequest.promise:freshRequest.promise
+        }
+        return json(available(snap))
+      }})
+      t.controller.start()
+      expect(t.state.catalogLoading).toBe(true)
+      expect(requests).toHaveLength(1)
+      if(interruption==='offline')t.controller.offline()
+      t.controller.wake()
+      await flush()
+      expect(requests[0].signal.aborted).toBe(true)
+      expect(requests).toHaveLength(2)
+      expect(t.state.catalogLoading).toBe(true)
+      expect(t.state.catalog).toBeNull()
+
+      oldRequest.resolve(json(staleCatalog))
+      await flush()
+      expect(t.state.catalogLoading).toBe(true)
+      expect(t.state.catalog).toBeNull()
+      t.ES.open()[0].emit('snapshot',snapshot({revision:2,capabilities:snap.capabilities}))
+      expect(requests).toHaveLength(2)
+
+      freshRequest.resolve(json(freshCatalog))
+      await flush()
+      expect(t.state.catalog).toEqual(freshCatalog)
+      expect(t.state.catalogLoading).toBe(false)
+      expect(t.state.catalogError).toBe('')
+
+      // A successfully loaded catalog survives ordinary same-instance wakes;
+      // reconnecting should not discard it or fetch a third copy.
+      t.controller.wake()
+      await flush()
+      expect(t.state.catalog).toEqual(freshCatalog)
+      expect(requests).toHaveLength(2)
+      t.controller.destroy()
+    })
+  }
+})

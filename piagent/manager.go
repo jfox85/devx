@@ -525,7 +525,10 @@ func (m *Manager) launchLocked(agentID string, relaunch bool) error {
 		var chatErr error
 		chatErr = pichat.IgnoreRuntimeFiles(agent.Worktree)
 		if chatErr == nil {
-			chatPath, chatErr = pichat.WriteExtension(filepath.Join(m.Store.Root, "chat"))
+			// Managed observers never publish automatic runtime updates. Pin each
+			// new launch to this build so an older current.json cannot keep
+			// relaunched agents on a stale bridge or alter running observers.
+			chatPath, chatErr = pichat.WriteExtension(filepath.Join(m.Store.Root, "chat", pichat.RuntimeVersion()))
 		}
 		if chatErr != nil {
 			// Optional observation must not prevent ordinary managed dispatch.

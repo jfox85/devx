@@ -459,7 +459,9 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 			err = errPiChatUnavailable
 		}
 		if err != nil {
-			io.WriteString(w, "event: offline\ndata: {\"error\":\"Pi connection changed or is offline\"}\n\n")
+			if _, err := io.WriteString(w, "event: offline\ndata: {\"error\":\"Pi connection changed or is offline\"}\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 			return
 		}
