@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/target"
 	"github.com/jfox85/devx/usage"
@@ -21,14 +22,15 @@ import (
 
 // Server is the devx web HTTP server
 type Server struct {
-	token       string
-	port        int
-	bind        string
-	server      *http.Server
-	ttyd        *ttydManager
-	terminal    *terminalService
-	hub         *sseHub
-	gatepostCfg target.GatepostRuntimeConfig
+	piChatRuntimeDir string
+	token            string
+	port             int
+	bind             string
+	server           *http.Server
+	ttyd             *ttydManager
+	terminal         *terminalService
+	hub              *sseHub
+	gatepostCfg      target.GatepostRuntimeConfig
 
 	// terminalWritesExempt disables the terminal write rate limiter for this
 	// server. Set only by the desktop PrivateServer, where ordinary typing is
@@ -79,6 +81,10 @@ func NewWithBind(token string, port int, bind string, gatepostCfg target.Gatepos
 	return &Server{token: token, port: port, bind: bind, ttyd: ttyd, terminal: newTerminalService(ttyd), hub: newSSEHub(), gatepostCfg: gatepostCfg}, nil
 }
 
+// EnablePiChatRuntimeUpdates opts the authoritative CLI server into runtime
+// publishing. Private desktop servers remain consumers, including older builds.
+func (s *Server) EnablePiChatRuntimeUpdates(dir string) { s.piChatRuntimeDir = dir }
+
 // Start begins listening and serving.
 func (s *Server) Start() error {
 	mux := http.NewServeMux()
@@ -96,6 +102,14 @@ func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
 		return fmt.Errorf("failed to listen on port %d: %w", s.port, err)
+	}
+	if s.piChatRuntimeDir != "" {
+		release, publishErr := pichat.ActivateRuntime(s.piChatRuntimeDir)
+		if publishErr != nil {
+			logWebError("Pi Chat runtime updates unavailable: %v", publishErr)
+		} else {
+			defer release()
+		}
 	}
 	s.startBackground()
 

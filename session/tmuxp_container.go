@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ func EnsureTmuxSessionInContainer(sessionName, containerName string, sess *Sessi
 
 	if exec.Command("tmux", "has-session", "-t", "="+sessionName).Run() == nil {
 		// Session exists — verify panes are running inside the container.
-		if err := verifyPanesInContainer(sessionName, containerName); err == nil {
+		if err := verifyPanesInContainer(sessionName, containerName, sess); err == nil {
 			return nil // all good
 		}
 		// Panes are not in the container (host-mode leftover or stale).
@@ -49,7 +50,7 @@ func EnsureTmuxSessionInContainer(sessionName, containerName string, sess *Sessi
 	// docker exec takes a moment to start; 3s is enough for the container
 	// state check + exec handshake.
 	time.Sleep(3 * time.Second)
-	if err := verifyPanesInContainer(sessionName, containerName); err != nil {
+	if err := verifyPanesInContainer(sessionName, containerName, sess); err != nil {
 		// Kill the broken session — do not leave host-mode panes alive.
 		_ = exec.Command("tmux", "kill-session", "-t", "="+sessionName).Run()
 		return fmt.Errorf("tmux session launched but panes are not inside container: %w", err)
@@ -75,9 +76,13 @@ func verifyContainerRunning(containerName string) error {
 // expected container, or running the guard script (waiting at reconnect
 // prompt after a service exit). A pane running an unguarded host shell
 // is the security-critical failure case.
-func verifyPanesInContainer(sessionName, containerName string) error {
+func verifyPanesInContainer(sessionName, containerName string, sessions ...*Session) error {
+	var sess *Session
+	if len(sessions) > 0 {
+		sess = sessions[0]
+	}
 	out, err := exec.Command("tmux", "list-panes", "-s", "-t", "="+sessionName,
-		"-F", "#{pane_pid}").Output()
+		"-F", "#{pane_pid}\t#{pane_id}").Output()
 	if err != nil {
 		return fmt.Errorf("list panes: %w", err)
 	}
@@ -87,8 +92,6 @@ func verifyPanesInContainer(sessionName, containerName string) error {
 		return fmt.Errorf("no panes found")
 	}
 
-	// The exact docker exec prefix we expect to find in child processes.
-	execPrefix := "docker exec -it " + containerName + " "
 	guardDir := hostTmuxDir(sessionName)
 
 	// Every pane must be in a safe state:
@@ -99,7 +102,12 @@ func verifyPanesInContainer(sessionName, containerName string) error {
 	// docker exec — this would be a host shell with arbitrary access.
 	var dockerExecCount int
 	for i, pid := range pids {
-		pid = strings.TrimSpace(pid)
+		fields := strings.Split(strings.TrimSpace(pid), "\t")
+		pid = fields[0]
+		pane := ""
+		if len(fields) > 1 {
+			pane = fields[1]
+		}
 		if pid == "" {
 			continue
 		}
@@ -108,8 +116,8 @@ func verifyPanesInContainer(sessionName, containerName string) error {
 		psOut, _ := exec.Command("ps", "-o", "command=", "-p", pid).Output()
 		cmdLine := strings.TrimSpace(string(psOut))
 
-		isGuardScript := strings.Contains(cmdLine, guardDir)
-		hasDockerExec := paneHasDockerExec(pid, execPrefix)
+		isGuardScript := isContainerGuard(cmdLine, guardDir)
+		hasDockerExec := paneContainerProcess(pid, containerName, sess, pane, readContainerProcess)
 
 		if hasDockerExec {
 			dockerExecCount++
@@ -131,29 +139,70 @@ func verifyPanesInContainer(sessionName, containerName string) error {
 	return nil
 }
 
-// paneHasDockerExec checks whether a pane's child process tree contains
-// a docker exec command matching the expected prefix.
-func paneHasDockerExec(panePid, execPrefix string) bool {
-	// Find child PIDs of the pane shell.
-	// Use ps (not pgrep -la) because macOS pgrep doesn't show full command lines.
-	childPids, err := exec.Command("pgrep", "-P", panePid).Output()
-	if err != nil {
+// Process command lines come from ps, not a shell. Match the executable and
+// complete pinned launch prefix rather than substrings in shell/echo arguments.
+func isPinnedPiDockerExec(command string, sess *Session, pane string) bool {
+	if sess == nil || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(sess.Target.ContainerID) || sess.InstanceID == "" || !regexp.MustCompile(`^%[0-9]+$`).MatchString(pane) || sess.CreatedAt.IsZero() {
 		return false
 	}
-	for _, cpid := range strings.Split(strings.TrimSpace(string(childPids)), "\n") {
-		cpid = strings.TrimSpace(cpid)
-		if cpid == "" {
-			continue
+	program, rest, ok := strings.Cut(strings.TrimSpace(command), " ")
+	if !ok || filepath.Base(program) != "docker" {
+		return false
+	}
+	prefix := "exec -it --workdir /workspace"
+	for _, value := range []string{"TMUX_PANE=" + pane, "DEVX_PI_CHAT_DIR=/tmp/devx-pi-chat-registry", "DEVX_PI_CHAT_WORKTREE=" + sess.Path, "DEVX_PI_CHAT_CONTAINER_ID=" + sess.Target.ContainerID, "DEVX_PI_CHAT_SESSION_INSTANCE=" + sess.InstanceID, "DEVX_PI_CHAT_SESSION_CREATED_AT=" + sess.CreatedAt.Format(time.RFC3339Nano)} {
+		prefix += " --env " + value
+	}
+	prefix += " " + sess.Target.ContainerID + " "
+	if !strings.HasPrefix(rest, prefix) {
+		return false
+	}
+	args := strings.Fields(strings.TrimPrefix(rest, prefix))
+	return len(args) >= 3 && args[1] == "-e" && args[2] == "/workspace/.devx/pi-chat/bridge-container.mjs"
+}
+func isContainerGuard(command, dir string) bool {
+	program, script, ok := strings.Cut(command, " ")
+	if !ok || (filepath.Base(program) != "bash" && filepath.Base(program) != "sh") {
+		return false
+	}
+	return filepath.Dir(script) == dir && strings.HasSuffix(script, ".sh")
+}
+func readContainerProcess(pid string) (string, []string) {
+	out, _ := exec.Command("ps", "-o", "command=", "-p", pid).Output()
+	children, _ := exec.Command("pgrep", "-P", pid).Output()
+	return strings.TrimSpace(string(out)), strings.Fields(string(children))
+}
+func paneContainerProcess(pid, containerName string, sess *Session, pane string, read func(string) (string, []string)) bool {
+	seen := map[string]bool{}
+	count := 0
+	var visit func(string, int) bool
+	visit = func(current string, depth int) bool {
+		if depth > 4 || count >= 64 || seen[current] {
+			return false
 		}
-		psOut, err := exec.Command("ps", "-o", "command=", "-p", cpid).Output()
-		if err != nil {
-			continue
-		}
-		if strings.Contains(string(psOut), execPrefix) {
+		seen[current] = true
+		count++
+		command, children := read(current)
+		fields := strings.Fields(command)
+		if len(fields) > 0 && filepath.Base(fields[0]) == "docker" && strings.HasPrefix(strings.Join(fields[1:], " "), "exec -it "+containerName+" ") {
 			return true
 		}
+		if isPinnedPiDockerExec(command, sess, pane) {
+			return true
+		}
+		// The pane's shell/guard may parent the wrapper. Further descent is only
+		// through an actual devx pi process, never arbitrary host shell commands.
+		if depth > 0 && !(len(fields) >= 2 && filepath.Base(fields[0]) == "devx" && fields[1] == "pi") {
+			return false
+		}
+		for _, child := range children {
+			if visit(child, depth+1) {
+				return true
+			}
+		}
+		return false
 	}
-	return false
+	return visit(pid, 0)
 }
 
 // tmuxpWindow represents a window parsed from .tmuxp.yaml.
@@ -317,7 +366,7 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 
 	// Create the tmux session with the first window.
 	firstWin := windows[0]
-	firstScript, err := writeGuardScript(guardDir, containerName, "w0-p0", firstWin.Before, firstWin.Panes[0])
+	firstScript, err := writeGuardScript(guardDir, containerName, "w0-p0", firstWin.Before, firstWin.Panes[0], sess)
 	if err != nil {
 		return err
 	}
@@ -335,7 +384,7 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 	// Add remaining panes to the first window.
 	for j := 1; j < len(firstWin.Panes); j++ {
 		script, err := writeGuardScript(guardDir, containerName,
-			fmt.Sprintf("w0-p%d", j), firstWin.Before, firstWin.Panes[j])
+			fmt.Sprintf("w0-p%d", j), firstWin.Before, firstWin.Panes[j], sess)
 		if err != nil {
 			return err
 		}
@@ -351,7 +400,7 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 	for i := 1; i < len(windows); i++ {
 		w := windows[i]
 		script, err := writeGuardScript(guardDir, containerName,
-			fmt.Sprintf("w%d-p0", i), w.Before, w.Panes[0])
+			fmt.Sprintf("w%d-p0", i), w.Before, w.Panes[0], sess)
 		if err != nil {
 			return err
 		}
@@ -362,7 +411,7 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 
 		for j := 1; j < len(w.Panes); j++ {
 			script, err := writeGuardScript(guardDir, containerName,
-				fmt.Sprintf("w%d-p%d", i, j), w.Before, w.Panes[j])
+				fmt.Sprintf("w%d-p%d", i, j), w.Before, w.Panes[j], sess)
 			if err != nil {
 				return err
 			}
@@ -386,7 +435,13 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 // 3. On exit, shows a reconnect prompt instead of dropping to host
 //
 // Using a script file avoids all nested quoting issues with tmux + bash + docker.
-func writeGuardScript(dir, containerName, id string, before []string, cmd string) (string, error) {
+func writeGuardScript(dir, containerName, id string, before []string, cmd string, sessions ...*Session) (string, error) {
+	if cmd == "devx pi" || strings.HasPrefix(cmd, "devx pi ") {
+		if len(sessions) == 0 || sessions[0] == nil {
+			return "", fmt.Errorf("native Pi container pane requires DevX session metadata")
+		}
+		return writeNativePiGuard(dir, containerName, id, before, cmd, sessions[0])
+	}
 	parts := append(before, cmd)
 	inner := strings.Join(parts, " && ")
 
@@ -414,6 +469,77 @@ done
 
 	path := filepath.Join(dir, id+".sh")
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// Resolve only the running CLI or its regular sibling when hosted by the
+// desktop app. Never execute the desktop GUI with CLI arguments.
+var resolveContainerDevx = func() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	candidates := []string{}
+	if filepath.Base(exe) == "devx" {
+		candidates = append(candidates, exe)
+	}
+	if filepath.Base(exe) == "devx-desktop" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "devx"))
+	}
+	if strings.HasSuffix(exe, ".test") {
+		if path, err := exec.LookPath("devx"); err == nil {
+			candidates = append(candidates, path)
+		}
+	}
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+			return candidate, nil
+		}
+	}
+	return "", fmt.Errorf("trusted DevX CLI executable unavailable for native Pi container pane")
+}
+
+func containerShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+func writeNativePiGuard(dir, containerName, id string, before []string, command string, sess *Session) (string, error) {
+	// Prelude commands belong inside the container. Only generated no-op
+	// workspace/session setup has an equivalent host wrapper interpretation.
+	for _, entry := range before {
+		switch strings.TrimSpace(entry) {
+		case "cd /workspace", "cd '/workspace'", `cd "/workspace"`, "export SESSION_NAME=" + sess.Name:
+		default:
+			return "", fmt.Errorf("native Pi container pane cannot preserve shell_command_before %q; use a dedicated devx pi pane with the generated workspace setup", entry)
+		}
+	}
+	if !regexp.MustCompile(`^devx pi(?: [a-zA-Z0-9_./:=,@%+\-]+)*$`).MatchString(command) {
+		return "", fmt.Errorf("native Pi container pane requires simple Pi options; shell expressions are unsupported")
+	}
+	exe, err := resolveContainerDevx()
+	if err != nil {
+		return "", err
+	}
+	args := strings.Fields(command)[2:]
+	launch := containerShellQuote(exe) + " pi"
+	for _, arg := range args {
+		launch += " " + containerShellQuote(arg)
+	}
+	script := fmt.Sprintf(`#!/bin/bash
+# Native Pi remains a host wrapper; it verifies and enters the pinned container.
+set -e
+cd %s
+export SESSION_NAME=%s
+while true; do
+    %s || true
+    echo "=== Container Pi exited. Press Enter to reconnect, Ctrl-C to close ==="
+    read -r
+done
+`, containerShellQuote(sess.Path), containerShellQuote(sess.Name), launch)
+	path := filepath.Join(dir, id+".sh")
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
 		return "", err
 	}
 	return path, nil

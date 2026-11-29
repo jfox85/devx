@@ -895,6 +895,7 @@ devx includes an optional web interface for managing sessions from any browser �
 - **Session list** — activity ages, project context, status indicators, search, and keyboard-stable navigation
 - **In-browser terminal** — full tmux access via ttyd, with tmux window tabs in the header
 - **Mobile-friendly** — responsive layout, soft key toolbar (Tab, Ctrl, arrows) for touchscreens
+- **Pi Chat / Terminal (opt-in)** — run `devx pi` in a human-owned host session for shared history, streaming and Send/Stop, with the same Pi TUI always available; [setup and limits](docs/pi-chat.md)
 - **Artifacts** — attach plans, reports, screenshots, logs, recordings, and docs to a session; view them next to the terminal and organize them into folders
 - **Image upload** — paste, drag-and-drop, or use the `[img]` button to inject an image path into the terminal
 - **Create & delete sessions** — from the browser, same as the CLI

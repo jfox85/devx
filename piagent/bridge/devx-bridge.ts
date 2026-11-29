@@ -521,6 +521,24 @@ function lastAssistant(messages: any[]): { text: string; stop?: string; error?: 
 	return { text: "" };
 }
 
+// Read-only, in-process capability handshake for an optional Chat extension.
+// Callbacks never grant writes or change a lease. Unknown/old bridge versions
+// have no broker, so the Chat side must stay disabled rather than guess.
+export function registerManagedReadState(pi: any, identity: any, read: () => any): (() => void) | undefined {
+	if (typeof pi.events?.on !== "function") return undefined;
+	return pi.events.on("devx:managed:read-state", (request: any) => {
+		if (typeof request?.respond !== "function") return;
+		let response: any = { ok: false, protocol: 1, read_only: true, error: "managed_state_unavailable" };
+		try {
+			const state = read();
+			if (state?.mode === "active" && state.agent_id === identity.agent_id && state.launch_nonce === identity.launch_nonce && state.pane_id === identity.pane_id && state.pi_session_id && state.pi_session_id === state.live_pi_session_id && request.agent_id === identity.agent_id && request.launch_nonce === identity.launch_nonce && request.pane_id === identity.pane_id && request.pi_session_id === state.pi_session_id && (state.lease?.holder === "human" || state.lease?.holder === "managed") && Number.isInteger(state.lease?.generation)) {
+				response = { ok: true, protocol: 1, read_only: true, agent_id: identity.agent_id, launch_nonce: identity.launch_nonce, pane_id: identity.pane_id, pi_session_id: state.pi_session_id, lease: { holder: state.lease.holder, generation: state.lease.generation }, current_task: state.current_task ?? "" };
+			}
+		} catch { /* Unreadable state never widens the capability. */ }
+		try { request.respond(response); } catch { /* A failed observer cannot break managed work. */ }
+	});
+}
+
 export default function devxBridge(pi: ExtensionAPI) {
 	if (!ROOT || !/^pa_[0-9a-f]{12}$/.test(AGENT_ID) || !NONCE) return;
 
@@ -544,6 +562,10 @@ export default function devxBridge(pi: ExtensionAPI) {
 	let abortAttempt: string | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let ctxRef: any;
+	const unsubscribeReadState = registerManagedReadState(pi, { agent_id: AGENT_ID, launch_nonce: NONCE, pane_id: PANE }, () => withLock(() => {
+		const a = readJSONStrict(p.agent);
+		return { agent_id: a?.id, launch_nonce: a?.launch_nonce, pane_id: a?.binding?.pane_id, pi_session_id: a?.pi_session_id, live_pi_session_id: ctxRef?.sessionManager.getSessionId(), mode, lease: a?.lease, current_task: currentTask };
+	}));
 	let requeueId: string | undefined;
 	let requeueReason = "lock_unavailable";
 	// Human input arrived but the human lease could not be saved. Until it is,
@@ -1328,6 +1350,7 @@ export default function devxBridge(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		unsubscribeReadState?.();
 		if (timer) clearInterval(timer);
 		timer = undefined;
 		if (mode === "stopped") return;

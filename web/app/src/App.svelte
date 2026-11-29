@@ -20,6 +20,8 @@
   let view = 'sessions'  // 'sessions' | 'terminal'
   let activeSession = null
   let terminalComponent
+  let interactionEpoch=0,focusRequest=0
+  const claimKeyboardFocus=()=>{interactionEpoch++}
 
   // Reactive: determined at page load from the localStorage marker set on login.
   // The marker is non-sensitive — the actual auth token lives in an httpOnly
@@ -80,9 +82,6 @@
     switcherOpen = false
     markSwitchStart(session.name)
     openTerminal(session)
-    await tick()
-    setTimeout(() => terminalComponent?.focusTerminalSurface?.(), 0)
-    setTimeout(() => terminalComponent?.focusTerminalSurface?.(), 250)
   }
 
   // Named so it can be removed on destroy; dispatched by Terminal's
@@ -111,6 +110,8 @@
   const pasteImageHandler = () => terminalComponent?.handleDesktopClipboardPaste?.()
 
   onMount(() => {
+    window.addEventListener('pointerdown',claimKeyboardFocus,true)
+    window.addEventListener('keydown',claimKeyboardFocus,true)
     if (loggedIn) {
       requestNotificationPermission()
       getSettings().then(settings => {
@@ -162,6 +163,8 @@
   })
 
   onDestroy(() => {
+    window.removeEventListener('pointerdown',claimKeyboardFocus,true)
+    window.removeEventListener('keydown',claimKeyboardFocus,true)
     unsubscribeSSE?.()
     document.removeEventListener('visibilitychange', handleUsageVisibilityChange)
     window.removeEventListener('devx:showUsage', openUsageModal)
@@ -191,11 +194,15 @@
   }
 
   function openTerminal(session) {
+    const request=++focusRequest,owner=interactionEpoch
     activeSession = session
     view = 'terminal'
     tick().then(() => {
-      setTimeout(() => terminalComponent?.focusTerminalSurface?.(), 0)
-      setTimeout(() => terminalComponent?.focusTerminalSurface?.(), 250)
+      // Session-switch retries own focus only until the next user interaction.
+      // A late retry must not steal it from a picker, search or another control.
+      const focus=()=>{if(request===focusRequest && owner===interactionEpoch && activeSession?.name===session.name)terminalComponent?.focusTerminalSurface?.()}
+      setTimeout(focus,0)
+      setTimeout(focus,250)
     })
     if (session.attention_flag) {
       unflagSession(session.name).catch(() => {})
@@ -245,6 +252,7 @@
   // iframe has focus is handled by the bridge script injected into the ttyd
   // page, which forwards to Terminal.svelte via postMessage.
   function handleGlobalPaste(e) {
+    if(e.defaultPrevented)return
     if (!activeSession || !terminalComponent) return
     for (const item of (e.clipboardData?.items || [])) {
       if (item.kind === 'file' && item.type.startsWith('image/')) {

@@ -1,7 +1,8 @@
 <!-- web/app/src/lib/Terminal.svelte -->
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { getActivePane, listWindows, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, unflagSession } from '../api.js'
+  import { getActivePane, getPiChat, listWindows, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, unflagSession } from '../api.js'
+  import ChatView from './chat/ChatView.svelte'
   import SoftKeybar from './SoftKeybar.svelte'
   import ImageToast from './ImageToast.svelte'
   import ArtifactPane from './artifacts/ArtifactPane.svelte'
@@ -24,6 +25,31 @@
   export let usage = null          // provider usage state, owned by App.svelte
 
   let windows = []
+  let piChat = null
+  let chatComponent
+  let presentation = 'terminal'
+  let piDiscoveryPending = true
+  let piDiscoveryController
+  let piDiscoveryGeneration = 0
+  let piWindow = null
+  let restoreWindowOnDiscovery = true
+  $: chatActive = presentation === 'chat' && !!piChat
+  const piViewKey = (name, pane) => 'devx_pi_view_' + name + '_' + pane
+  function choosePresentation(value) {
+    presentation = value
+    if (value === 'chat') {
+      composerOpen = false
+      clearTimeout(resizeTimer)
+      clearTimeout(keyboardProxyFlushTimer)
+      keyboardProxyTextBuffer = ''
+      keyboardProxyTextSession = ''
+      keyboardProxyGeneration++
+    }
+    if (piChat) {
+      try { localStorage.setItem(piViewKey(session.name, piChat.binding.pane_id), value) } catch {}
+    }
+    if (value === 'terminal') tick().then(scheduleRefresh)
+  }
   let windowPollTimer
   let iframeEl
   let fileInputEl
@@ -145,6 +171,14 @@
     setSessionChrome(currentSession, { splitMode, artifactPaneOpen, selectedArtifactID })
     currentSession = session.name
     windows = []
+    piDiscoveryController?.abort()
+    piDiscoveryGeneration++
+    piChat = null
+    piWindow = null
+    restoreWindowOnDiscovery = true
+    presentation = 'terminal'
+    piDiscoveryPending = true
+    loadWindows()
     promoteInPool(session.name)
     // Pop the viewer's history entry while the modal stack still records it;
     // the keyed ArtifactPane is destroyed after this reset, too late to do so.
@@ -191,6 +225,7 @@
     if (existing) {
       pool = [existing, ...pool.filter(p => p !== existing)]
       tick().then(async () => {
+        if (chatActive || piDiscoveryPending || !frameEls[name]) return
         iframeEl = frameEls[name]
         // Warm reuse skips the iframe `load` event, so ensure input listeners
         // are attached (no-op if they already are).
@@ -263,12 +298,14 @@
   // directly is required because ttyd's FitAddon uses ResizeObserver
   // internally and does not listen to window resize events.
   function triggerFitAddon() {
+    if (chatActive || piDiscoveryPending) return
     try {
       iframeEl?.contentWindow?.term?.fit?.()
     } catch { /* ignore cross-origin / not-yet-loaded */ }
   }
 
   function handleVisibilityChange() {
+    if (chatActive || piDiscoveryPending) return
     if (document.hidden) {
       hiddenAt = Date.now()
       return
@@ -299,6 +336,7 @@
   // This is same-origin (ttyd is served by the same server) so contentDocument
   // access is allowed.
   function focusTerminal() {
+    if (chatActive || piDiscoveryPending) return
     // Never yank focus into the frame while the user is somewhere else that
     // owns keyboard input: the docked mobile composer (THE input on touch),
     // or any open modal dialog (usage details, history sheet, session
@@ -341,6 +379,9 @@
   }
 
   export function focusTerminalSurface() {
+    // Session-switch retries must not steal focus from Chat or terminal dialogs.
+    if (document.activeElement?.closest?.('[role="dialog"]')) return
+    if (chatActive) { document.querySelector('[aria-label="Message Pi"]')?.focus(); return }
     focusTerminalSoon()
   }
 
@@ -348,6 +389,7 @@
   // xterm never sees it. Dispatches to the parent window (lexical `window`
   // is the parent since this function is defined in the parent scope).
   function toggleComposer() {
+    if (chatActive) { focusTerminalSurface(); return }
     composerOpen = !composerOpen
   }
 
@@ -544,6 +586,7 @@
   }
 
   function handleKeyboardProxyKeydown(e) {
+    if (chatActive || piDiscoveryPending) return
     if (composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
     if (handleTerminalAppShortcut(e)) return
     if (e.metaKey) return
@@ -557,6 +600,7 @@
   }
 
   function handleKeyboardProxyInput(e) {
+    if (chatActive || piDiscoveryPending) return
     if (keyboardProxyComposing || e?.isComposing) return
     const text = keyboardProxyValue
     const sessionName = session.name
@@ -575,6 +619,7 @@
   }
 
   function handleKeyboardProxyPaste(e) {
+    if (chatActive || piDiscoveryPending) return
     if (composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
     const items = e.clipboardData?.items || []
     for (const item of items) {
@@ -724,6 +769,7 @@
     if (type === 'artifact-viewer') {
       artifactViewerOpen = false
       artifactPaneComponent?.closeViewer?.()
+      chatComponent?.closeViewer?.()
       return
     }
     if (type === 'artifact-fullscreen') {
@@ -786,17 +832,21 @@
     const name = frame.name
     const attempt = frame.attempt
     const loadedFrame = frameEls[name]
+    const isCurrent = () => !!loadedFrame && !chatActive && !piDiscoveryPending
+      && session.name === name && frameEls[name] === loadedFrame
+      && pool.find(p => p.name === name)?.attempt === attempt
+    if (!isCurrent()) return
     markIframeLoad(name)
     // Inject Nerd Font into the iframe immediately so the font is available
     // before xterm.js initialises and measures character cell size.
     // The font file is already cached by the parent page's preload hint.
     try {
-      const link = iframeEl.contentDocument.createElement('link')
+      const link = loadedFrame.contentDocument.createElement('link')
       link.rel = 'stylesheet'
       link.href = '/nerd-font.css'
-      iframeEl.contentDocument.head.appendChild(link)
+      loadedFrame.contentDocument.head.appendChild(link)
 
-      const touchStyle = iframeEl.contentDocument.createElement('style')
+      const touchStyle = loadedFrame.contentDocument.createElement('style')
       touchStyle.textContent = `
         html, body {
           height: 100%;
@@ -812,9 +862,9 @@
           overscroll-behavior-y: contain;
         }
       `
-      iframeEl.contentDocument.head.appendChild(touchStyle)
+      loadedFrame.contentDocument.head.appendChild(touchStyle)
       // Wait for the font to be ready before xterm starts measuring.
-      await iframeEl.contentWindow.document.fonts.load('12px HackNerdFontMono')
+      await loadedFrame.contentWindow.document.fonts.load('12px HackNerdFontMono')
     } catch { /* ignore cross-origin / not-yet-loaded */ }
 
     // Validate the frame's websocket concurrently with DOM readiness. Desktop
@@ -825,11 +875,11 @@
       let retryDelay = ACTIVITY_POLL_INTERVAL_MS
       while (Date.now() < activityDeadline) {
         const activeFrame = pool.find(p => p.name === name)
-        if (session.name !== name || activeFrame?.attempt !== attempt || frameEls[name] !== loadedFrame) return false
+        if (!isCurrent()) return false
         try {
           const recorded = await recordSessionActivity(name, attempt, () => {
             const current = pool.find(p => p.name === name)
-            return session.name === name && current?.attempt === attempt && frameEls[name] === loadedFrame
+            return isCurrent()
           })
           if (recorded) return true
           return false
@@ -851,6 +901,7 @@
     const deadline = Date.now() + XTERM_POLL_DEADLINE_MS
     let xtermReady = false
     while (Date.now() < deadline) {
+      if (!isCurrent()) return
       try {
         if (loadedFrame?.contentDocument?.querySelector('.xterm-helper-textarea')) { xtermReady = true; break }
       } catch { /* cross-origin / not-yet-loaded */ }
@@ -863,7 +914,7 @@
     }
     const terminalConnected = await activityPromise
     const currentFrame = pool.find(p => p.name === name)
-    if (session.name !== name || currentFrame?.attempt !== attempt || frameEls[name] !== loadedFrame) return
+    if (!isCurrent()) return
     // Cross-origin desktop frames cannot expose xterm's helper textarea, so the
     // server-validated websocket attempt is the authoritative readiness proof.
     frameHealthy[name] = terminalConnected && (desktopFrame || xtermReady)
@@ -874,7 +925,9 @@
     markTerminalReady(name)
     if (!fitTriggered) triggerFitAddon()
     await new Promise(r => setTimeout(r, FITADDON_SETTLE_MS))
-    try { await refreshTerminal(session.name) } catch { /* ignore */ }
+    if (!isCurrent()) return
+    try { await refreshTerminal(name) } catch { /* ignore */ }
+    if (!isCurrent()) return
     focusTerminalSoon()
     // Restore window tabs after the terminal is interactive; don't block the first
     // usable paint/focus on tmux bookkeeping.
@@ -922,7 +975,14 @@
     // Optimistic update: highlight the clicked tab immediately so the user
     // gets instant feedback without waiting for the next poll cycle.
     windows = windows.map(w => ({ ...w, active: w.index === index }))
+    piDiscoveryController?.abort()
+    piDiscoveryGeneration++
+    piChat = null
+    piWindow = null
+    piDiscoveryPending = true
+    presentation = 'terminal'
     try { await apiSwitchWindow(name, index) } catch { /* ignore */ }
+    if (session.name === name) await loadWindows()
   }
 
   // Restore the last-selected window for this session. Called after the iframe
@@ -952,7 +1012,64 @@
   }
 
   async function loadWindows() {
-    try { windows = await listWindows(session.name) } catch { /* ignore */ }
+    const name = session.name
+    const generation = ++piDiscoveryGeneration
+    piDiscoveryController?.abort()
+    const controller = new AbortController()
+    piDiscoveryController = controller
+    const timer = setTimeout(() => controller.abort(), 1800)
+    try {
+      let wins = await listWindows(name, { signal: controller.signal })
+      if (name !== session.name || generation !== piDiscoveryGeneration) return
+      if (restoreWindowOnDiscovery) {
+        restoreWindowOnDiscovery = false
+        const stored = sessionStorage.getItem(windowStorageKey(name))
+        const target = stored === null ? null : wins.find(w => w.index === Number(stored))
+        if (target && !target.active) {
+          await apiSwitchWindow(name, target.index)
+          if (name !== session.name || generation !== piDiscoveryGeneration) return
+          wins = wins.map(w => ({ ...w, active: w.index === target.index }))
+        }
+      }
+      const active = wins.find(w => w.active)
+      // An externally selected window must not show the old pane's composer
+      // while discovering the new pane, even if discovery fails or is delayed.
+      if (piChat && active?.index !== piWindow) {
+        piChat = null
+        piWindow = null
+        presentation = 'terminal'
+        piDiscoveryPending = true
+      }
+      windows = wins
+      if (!active) {
+        piChat = null
+        piWindow = null
+        presentation = 'terminal'
+        return
+      }
+      const capability = await getPiChat(name, active.index, { signal: controller.signal })
+      if (name !== session.name || generation !== piDiscoveryGeneration) return
+      if (capability.available && capability.binding && capability.snapshot) {
+        const changed = piWindow !== active.index || piChat?.binding?.instance !== capability.binding.instance
+        piWindow = active.index
+        if (changed) {
+          piChat = capability
+          let preferred
+          try { preferred = localStorage.getItem(piViewKey(name, capability.binding.pane_id)) } catch {}
+          presentation = preferred === 'terminal' ? 'terminal' : 'chat'
+        }
+      } else if (!piChat || piWindow !== active.index) {
+        piChat = null
+        piWindow = null
+        presentation = 'terminal'
+      }
+      // Keep an existing Chat mounted through a transient unavailable result.
+      // Its controller retains output and reconnects; commands remain fenced.
+    } catch { /* ordinary TUIs do not need Pi capability to open */ }
+    finally {
+      clearTimeout(timer)
+      if (name === session.name && generation === piDiscoveryGeneration) piDiscoveryPending = false
+    }
   }
 
   // Debounced resize handler: fires when the iframe changes size (mobile
@@ -963,11 +1080,15 @@
   let resizeTimer
   let resizeObserver
   function scheduleRefresh() {
+    if (chatActive || piDiscoveryPending) return
     clearTimeout(resizeTimer)
+    const name = session.name
     resizeTimer = setTimeout(async () => {
+      if (chatActive || piDiscoveryPending || session.name !== name) return
       triggerFitAddon()
       await new Promise(r => setTimeout(r, FITADDON_SETTLE_MS))
-      try { await refreshTerminal(session.name) } catch { /* ignore */ }
+      if (chatActive || piDiscoveryPending || session.name !== name) return
+      try { await refreshTerminal(name) } catch { /* ignore */ }
     }, 300)
   }
 
@@ -975,6 +1096,12 @@
   // uploads them in parallel, and inserts all paths space-separated via
   // insertPathText (composer when in use, otherwise the active tmux pane).
   async function processImageFiles(files) {
+    if (chatActive) {
+      const name=session.name
+      if(!chatComponent)await tick()
+      if(chatActive&&session.name===name&&chatComponent)await chatComponent.addFiles(files)
+      return
+    }
     if (!files.length || uploading) return
 
     const valid = files.filter(isImageFile)
@@ -1139,6 +1266,12 @@
   // Returns true when the text went to the tmux pane, so callers can decide
   // whether to focus the terminal (composers focus themselves in insertText).
   async function insertPathText(text) {
+    if (chatActive) {
+      const name=session.name
+      if(!chatComponent)await tick()
+      if(chatActive&&session.name===name)chatComponent?.insertText(text)
+      return false
+    }
     if (composerOpen && !composerComponent) await tick()
     if (composerOpen && composerComponent) {
       composerComponent.insertText(text)
@@ -1259,7 +1392,7 @@
   onMount(() => {
     // Defer non-critical chrome/artifact settings so switching sessions prioritizes
     // the terminal iframe connection first.
-    setTimeout(loadWindows, 250)
+    loadWindows()
     setTimeout(() => getSettings().then(settings => {
       artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
     }).catch(() => {}), 500)
@@ -1282,6 +1415,8 @@
   })
   onDestroy(() => {
     clearInterval(windowPollTimer)
+    piDiscoveryController?.abort()
+    piDiscoveryGeneration++
     clearTimeout(resizeTimer)
     clearTimeout(focusedArtifactTimer)
     clearTimeout(keyboardProxyFlushTimer)
@@ -1356,6 +1491,14 @@
     onToggleStatus={() => { statusPanelOpen = !statusPanelOpen; if (statusPanelOpen) acknowledgeAttention() }}
   />
 
+  {#if piChat}
+    <div class="flex items-center gap-1 px-4 py-1.5 bg-[#0a0e1a] border-b border-white/[0.06] shrink-0 font-sans" role="group" aria-label="Workspace view">
+      <span class="text-[14px] text-gray-200 mr-auto font-semibold">Pi</span>
+      <button on:click={() => choosePresentation('chat')} aria-pressed={chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Chat</button>
+      <button on:click={() => choosePresentation('terminal')} aria-pressed={!chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {!chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Terminal</button>
+    </div>
+  {/if}
+
   <!-- Window bar: tmux window tabs + labeled workspace actions -->
   <div class="flex items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-9">
     <!-- Mobile back button; desktop keeps the persistent sidebar. -->
@@ -1374,7 +1517,7 @@
             aria-selected={win.active}
             on:click={() => switchWindow(win.index)}
             class="
-              text-[11px] font-mono py-1 px-2.5 shrink-0 whitespace-nowrap transition-colors
+              {chatActive ? 'text-[13px] font-sans' : 'text-[11px] font-mono'} py-1 px-2.5 shrink-0 whitespace-nowrap transition-colors
               {win.active
                 ? 'text-cyan-300 bg-cyan-950/50 border-b-2 border-cyan-500'
                 : 'text-gray-600 hover:text-gray-300 border-b-2 border-transparent'}
@@ -1473,6 +1616,11 @@
           for xterm, plus pointer-events:none and tabindex=-1 so they can't
           steal clicks or keyboard focus.
         -->
+        {#if chatActive}
+          {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
+            <ChatView onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
+          {/key}
+        {:else if !piDiscoveryPending}
         {#each pool as frame (frame.name + '::' + frame.key + '::' + frame.attempt)}
           {@const isActiveFrame = frame.name === session.name}
           <iframe
@@ -1492,6 +1640,9 @@
             }}
           ></iframe>
         {/each}
+        {:else}
+          <div class="m-auto text-sm text-gray-500" role="status">Opening workspace…</div>
+        {/if}
       </div>
     {/if}
 
@@ -1521,13 +1672,13 @@
   {/if}
 
   <!-- Desktop: transient composer overlay (Cmd/Ctrl+K) -->
-  {#if composerOpen}
+  {#if composerOpen && !chatActive && !piDiscoveryPending}
     <PromptComposer bind:this={composerComponent} variant="overlay" sessionName={session.name} on:sent={handleComposerSent} on:close={closeComposer} on:imagepaste={handleComposerImagePaste} on:desktopclipboardimage={handleDesktopClipboardPaste} />
   {/if}
 
   <!-- Mobile: docked composer is THE input; terminal is mostly a display surface.
        The soft keybar is collapsed behind the ⌨ toggle to save vertical space. -->
-  {#if terminalIsVisible}
+  {#if terminalIsVisible && !chatActive && !piDiscoveryPending}
     <div class="lg:hidden">
       <PromptComposer
         bind:this={dockedComposerComponent}

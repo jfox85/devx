@@ -21,5 +21,14 @@
     "tailwindcss": "^4.3.3",
     "vite": "^7.3.1",
     "vitest": "^2.1.9"
+  },
+  "dependencies": {
+    "prosemirror-commands": "^1.7.2",
+    "prosemirror-history": "^1.5.2",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.25.13",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-transform": "^1.12.7",
+    "prosemirror-view": "^1.44.0"
   }
 }

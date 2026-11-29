@@ -3,6 +3,8 @@
   // just the artifact pane), works the same in the browser, the desktop app and
   // mobile, and lets the user step through viewable artifacts.
   import { onMount, tick } from 'svelte'
+  import { trapTab } from '../focusTrap.js'
+  import ArtifactThumbnail from './ArtifactThumbnail.svelte'
   import { renderKind, isViewable, neighborIndex, indexOfID } from './artifactKinds.js'
   import { openArtifactExternally, downloadArtifactFile } from './artifactActions.js'
 
@@ -30,6 +32,8 @@
   let statusTimer
   let root
   let touchStart = null
+  let failedURL = ''
+  $: failed = current?.url === failedURL
 
   $: current = items[index] || null
   $: kind = renderKind(current)
@@ -53,9 +57,15 @@
   function go(step) {
     const next = neighborIndex(items, index, step)
     if (next === -1) return
-    index = next
-    currentID = items[next].id
+    pick(items[next])
+  }
+
+  function pick(item) {
+    index = items.findIndex(a => a.id === item.id)
+    currentID = item.id
     actualSize = false
+    failedURL = ''
+    tick().then(() => root?.querySelector('[aria-current="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'}))
   }
 
   function flash(message) {
@@ -71,6 +81,7 @@
 
   function handleKeydown(e) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose() }
+    else if (trapTab(e, root)) return
     else if (e.key === 'ArrowLeft' && kind !== 'video') { e.preventDefault(); go(-1) }
     else if (e.key === 'ArrowRight' && kind !== 'video') { e.preventDefault(); go(1) }
   }
@@ -78,7 +89,7 @@
   // Horizontal swipe on images steps between artifacts (videos keep their
   // native scrubbing gestures; iframes swallow touches anyway).
   function touchstart(e) {
-    if (e.touches.length !== 1 || actualSize) { touchStart = null; return }
+    if (kind !== 'image' || e.target?.closest?.('[data-filmstrip]') || e.touches.length !== 1 || actualSize) { touchStart = null; return }
     touchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY }
   }
   function touchend(e) {
@@ -91,16 +102,9 @@
   }
 
   onMount(() => {
-    // If the starting artifact is not viewable, jump to the nearest one that is.
-    if (current && !isViewable(current)) {
-      const n = neighborIndex(items, index, 1)
-      if (n !== -1) {
-        index = n
-        currentID = items[n].id
-      }
-    }
-    tick().then(() => root?.focus())
-    return () => clearTimeout(statusTimer)
+    const previousFocus = document.activeElement
+    tick().then(() => { root?.focus(); root?.querySelector('[aria-current="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'}) })
+    return () => { clearTimeout(statusTimer); if(previousFocus?.isConnected) previousFocus.focus({preventScroll:true}) }
   })
 </script>
 
@@ -120,7 +124,7 @@
   <div class="shrink-0 flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 border-b border-white/10 bg-black/60">
     <div class="flex-1 min-w-0">
       <div class="text-sm truncate" data-testid="artifact-viewer-title">{current?.title || ''}</div>
-      <div class="text-[10px] font-mono text-gray-500 truncate">{current?.file || ''}{hasNeighbors ? ` · ${index + 1}/${items.length}` : ''}</div>
+      <div class="text-[11px] text-gray-400 truncate">{current?.file || ''}{hasNeighbors ? ` · ${index + 1}/${items.length}` : ''}</div>
     </div>
     {#if kind === 'image'}
       <button class="viewer-btn" title={actualSize ? 'fit to screen' : 'show actual size'} on:click={() => actualSize = !actualSize}>{actualSize ? 'Fit' : '1:1'}</button>
@@ -137,11 +141,14 @@
   <div class="relative flex-1 min-h-0">
     {#if !current || !isViewable(current)}
       <div class="h-full flex items-center justify-center p-6 text-sm text-gray-400">No fullscreen preview for this artifact. Use Open or Download.</div>
+    {:else if failed && (kind === 'image' || kind === 'video')}
+      <div class="h-full flex flex-col items-center justify-center gap-3 p-8 text-center text-gray-400" role="status"><p>Preview couldn’t be loaded.</p><button class="viewer-btn" on:click={() => run(openArtifactExternally)}>Open original file</button></div>
     {:else if kind === 'image'}
       {#key current.id}
         <div class="absolute inset-0 {actualSize ? 'overflow-auto' : 'flex items-center justify-center overflow-hidden'}">
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
           <img
+            on:error={() => failedURL=current.url}
             src={current.url}
             alt={current.title}
             class={actualSize ? 'max-w-none cursor-zoom-out' : 'max-w-full max-h-full object-contain cursor-zoom-in'}
@@ -153,7 +160,7 @@
       {#key current.id}
         <div class="absolute inset-0 flex items-center justify-center">
           <!-- svelte-ignore a11y_media_has_caption -->
-          <video src={current.url} controls autoplay playsinline class="max-w-full max-h-full"></video>
+          <video on:error={() => failedURL=current.url} src={current.url} controls playsinline class="max-w-full max-h-full"></video>
         </div>
       {/key}
     {:else if kind === 'html' || kind === 'iframe'}
@@ -168,21 +175,27 @@
     {/if}
   </div>
 
-  {#if hasNeighbors && kind === 'video'}
-    <div class="shrink-0 flex justify-center gap-6 py-2 border-t border-white/10">
-      <button class="viewer-btn" aria-label="previous artifact" on:click={() => go(-1)}>‹ Prev</button>
-      <button class="viewer-btn" aria-label="next artifact" on:click={() => go(1)}>Next ›</button>
+  {#if items.length > 1}
+    <div class="gallery-footer">
+      <button class="viewer-btn gallery-step" aria-label={kind === 'video' ? 'previous artifact' : 'previous gallery item'} disabled={!hasNeighbors} on:click={() => go(-1)}>‹</button>
+      <div class="filmstrip" data-filmstrip aria-label="Artifact thumbnails">
+        {#each items as item (item.id)}
+          <button class="filmstrip-item" aria-label="View {item.title}" aria-current={current?.id === item.id ? 'true' : undefined} title={item.title} on:click={() => pick(item)}><ArtifactThumbnail artifact={item} compact /></button>
+        {/each}
+      </div>
+      <button class="viewer-btn gallery-step" aria-label={kind === 'video' ? 'next artifact' : 'next gallery item'} disabled={!hasNeighbors} on:click={() => go(1)}>›</button>
     </div>
   {/if}
 </div>
 
 <style>
   .viewer-btn {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: inherit;
     font-size: 12px;
     padding: 6px 10px;
-    min-height: 32px;
-    border-radius: 4px;
+    min-height: 44px;
+    min-width:44px;
+    border-radius: 10px;
     color: #d1d5db;
     border: 1px solid rgba(255, 255, 255, 0.12);
     background: rgba(255, 255, 255, 0.04);
@@ -193,7 +206,7 @@
     position: absolute;
     top: 50%;
     transform: translateY(-50%);
-    width: 40px;
+    width: 44px;
     height: 56px;
     font-size: 28px;
     line-height: 1;
@@ -203,4 +216,13 @@
     border: 1px solid rgba(255, 255, 255, 0.1);
   }
   .nav-btn:hover { color: #67e8f9; }
+  button:focus-visible { outline:2px solid #67e8f9; outline-offset:2px; }
+  .gallery-footer { flex-shrink:0; display:flex; align-items:center; gap:8px; padding:8px; border-top:1px solid #ffffff16; background:#0b0e14; }
+  .gallery-step { flex-shrink:0; font-size:24px; padding:0; }
+  .filmstrip { display:flex; flex:1; min-width:0; gap:8px; overflow-x:auto; padding:3px; scrollbar-width:thin; }
+  .filmstrip-item { width:76px; padding:2px; border:2px solid transparent; border-radius:10px; flex-shrink:0; }
+  .filmstrip-item[aria-current="true"] { border-color:#67e8f9; background:#67e8f91a; }
+  .filmstrip-item:hover { border-color:#64748b; }
+  @media(max-width:480px) { .gallery-footer { gap:4px; padding:5px; } .filmstrip-item { width:64px; } }
+
 </style>

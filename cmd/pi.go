@@ -1,0 +1,152 @@
+package cmd
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"time"
+
+	"github.com/jfox85/devx/piagent"
+	"github.com/jfox85/devx/pichat"
+	"github.com/jfox85/devx/session"
+	"github.com/jfox85/devx/web"
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+)
+
+var piChatPane = regexp.MustCompile(`^%[0-9]+$`)
+
+func validatePiChatLaunch(sess *session.Session, pane, managed string) error {
+	if !piChatPane.MatchString(pane) {
+		return fmt.Errorf("run devx pi in a DevX tmux pane")
+	}
+	if managed != "" || sess.ManagedAgent != "" || sess.LocalOnly != nil {
+		return fmt.Errorf("Pi Chat currently supports human-owned sessions; managed agents keep their existing TUI")
+	}
+	if sess.Target.Type != "" && sess.Target.Type != "host" && sess.Target.Type != "docker" && sess.Target.Type != "gatepost" {
+		return fmt.Errorf("Pi Chat does not support target %q", sess.Target.Type)
+	}
+	if sess.IsContainerized() && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(sess.Target.ContainerID) {
+		return fmt.Errorf("container Pi Chat needs the recorded full container ID")
+	}
+	return nil
+}
+func piChatArgs(defaults, args []string, extension string) []string {
+	// Explicit extensions still load with --no-extensions. Put the bridge before
+	// user options so a Pi option terminator cannot turn it into prompt text.
+	out := []string{"-e", extension}
+	out = append(out, defaults...)
+	return append(out, args...)
+}
+
+var piCmd = &cobra.Command{
+	Use:   "pi [Pi options...]",
+	Short: "Run interactive Pi with the optional web Chat/Terminal view",
+	Long: `Run Pi in the current human-owned DevX tmux pane, with a structured
+web conversation view of the same process. Other tabs and TUIs are unchanged.
+All arguments are passed to Pi, for example:
+
+  devx pi --model anthropic-cli/claude-opus-5-5
+  devx pi --continue
+
+Open this session in DevX Web and choose Chat or Terminal. Chat supports native
+commands, attachments and standard questions; Terminal handles custom widgets
+and commands marked Terminal-only. Send requires an empty terminal editor;
+while Pi works, explicitly choose Queue follow-up or Redirect now.
+Existing Pi processes need to be
+resumed through this command to opt in. Human-owned host connections then
+apply routine Chat bridge updates automatically when idle, without restarting Pi.
+Updates wait for queued input, dialogs, terminal drafts and pending requests.
+Managed/container connections retain manual bridge updates.
+For Docker/Gatepost targets, run this host wrapper in a dedicated host tmux
+pane of the session. It executes Pi inside the verified container without
+restarting another pane or publishing a port. Pi must be installed in the image.
+The configured pi_mcp.pi_command and pi_mcp.pi_args are honored.`,
+	DisableFlagParsing: true,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+			return cmd.Help()
+		}
+		name := session.GetCurrentSessionName()
+		if name == "" {
+			return fmt.Errorf("run devx pi inside an existing DevX session worktree")
+		}
+		store, err := session.LoadSessions()
+		if err != nil {
+			return err
+		}
+		sess := store.Sessions[name]
+		if sess == nil {
+			return fmt.Errorf("session not found")
+		}
+		pane := os.Getenv("TMUX_PANE")
+		if err := validatePiChatLaunch(sess, pane, os.Getenv("DEVX_PI_AGENT_ID")); err != nil {
+			return err
+		}
+		p := (piagent.Tmux{}).Pane(pane)
+		if !p.Exists || p.Dead || !p.InSession(name) {
+			return fmt.Errorf("current tmux pane does not belong to DevX session %q", name)
+		}
+		// Recreated sessions are fenced by both instance and creation time. A legacy
+		// record without creation time cannot safely advertise a capability.
+		if sess.CreatedAt.IsZero() {
+			return fmt.Errorf("session has no creation time; repair its metadata before enabling Chat")
+		}
+		if err := pichat.IgnoreRuntimeFiles(sess.Path); err != nil {
+			return err
+		}
+		if sess.IsContainerized() {
+			return runContainerPiChat(cmd, sess, pane, args)
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		extension, err := pichat.WriteExtension(filepath.Join(home, ".config", "devx", "pi-chat"))
+		if err != nil {
+			return err
+		}
+		defer os.Remove(extension)
+		bin := viper.GetString("pi_mcp.pi_command")
+		if bin == "" {
+			bin = "pi"
+		}
+		child := exec.CommandContext(cmd.Context(), bin, piChatArgs(viper.GetStringSlice("pi_mcp.pi_args"), args, extension)...)
+		child.Env = append(os.Environ(), "DEVX_PI_CHAT_DIR="+filepath.Join(sess.Path, ".devx", "pi-chat"), "DEVX_PI_CHAT_WORKTREE="+sess.Path, "DEVX_PI_CHAT_SESSION_INSTANCE="+sess.InstanceID, "DEVX_PI_CHAT_SESSION_CREATED_AT="+sess.CreatedAt.Format(time.RFC3339Nano))
+		child.Stdin = cmd.InOrStdin()
+		child.Stdout = cmd.OutOrStdout()
+		child.Stderr = cmd.ErrOrStderr()
+		return child.Run()
+	},
+}
+
+func init() { rootCmd.AddCommand(piCmd) }
+
+func containerPiChatArgs(sess *session.Session, pane, id, bin string, defaults, args []string) []string {
+	out := []string{"exec", "-it", "--workdir", "/workspace"}
+	for _, value := range []string{"TMUX_PANE=" + pane, "DEVX_PI_CHAT_DIR=/tmp/devx-pi-chat-registry", "DEVX_PI_CHAT_WORKTREE=" + sess.Path, "DEVX_PI_CHAT_CONTAINER_ID=" + id, "DEVX_PI_CHAT_SESSION_INSTANCE=" + sess.InstanceID, "DEVX_PI_CHAT_SESSION_CREATED_AT=" + sess.CreatedAt.Format(time.RFC3339Nano)} {
+		out = append(out, "--env", value)
+	}
+	out = append(out, id, bin)
+	return append(out, piChatArgs(defaults, args, "/workspace/.devx/pi-chat/bridge-container.mjs")...)
+}
+func runContainerPiChat(cmd *cobra.Command, sess *session.Session, pane string, args []string) error {
+	id, err := web.VerifyPiChatContainer(cmd.Context(), sess)
+	if err != nil {
+		return fmt.Errorf("container identity or worktree mount could not be verified")
+	}
+	if err = installContainerPiChat(sess.Path); err != nil {
+		return fmt.Errorf("install container Chat source: %w", err)
+	}
+	bin := viper.GetString("pi_mcp.pi_command")
+	if bin == "" {
+		bin = "pi"
+	}
+	child := exec.CommandContext(cmd.Context(), "docker", containerPiChatArgs(sess, pane, id, bin, viper.GetStringSlice("pi_mcp.pi_args"), args)...)
+	child.Stdin = cmd.InOrStdin()
+	child.Stdout = cmd.OutOrStdout()
+	child.Stderr = cmd.ErrOrStderr()
+	return child.Run()
+}

@@ -8,6 +8,7 @@
 }
 
 :root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   /*
    * Keep the control-deck UI on a concrete mono face instead of the
    * `ui-monospace` generic. Chrome and macOS WKWebView resolve that generic

@@ -202,6 +202,7 @@ window.__DEVX_DESKTOP = { terminalBase: %q, terminalToken: %q };
 type Host struct {
 	ctx    context.Context
 	server *web.PrivateServer
+	piChat nativePiChatTransport
 }
 
 func (h *Host) startup(ctx context.Context) {
@@ -531,6 +532,7 @@ func (h *Host) UploadImage(name, sessionName, dataB64 string) (string, error) {
 }
 
 func (h *Host) shutdown(ctx context.Context) {
+	h.piChat.shutdown()
 	shutdownCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	_ = h.server.Shutdown(shutdownCtx)

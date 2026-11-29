@@ -1,4 +1,8 @@
 import { test, expect } from '@playwright/test'
+import { mkdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
+const listEvidence=fileURLToPath(new URL('../../../.artifacts/pi-chat/artifact-list',import.meta.url))
 
 // 1x1 PNG
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
@@ -56,6 +60,71 @@ async function openArtifacts(page) {
 for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['mobile', { width: 390, height: 844 }]]) {
   test.describe(`artifact actions — ${label}`, () => {
     test.use({ viewport })
+
+    test('artifact list is default, selection stays in the column and gallery remains available', async ({ page }) => {
+      await mockAPI(page)
+      await openArtifacts(page)
+      const pane=page.getByLabel('artifacts panel')
+      const thumbnailToggle=pane.getByRole('button',{name:'Show thumbnail view',exact:true})
+      await expect(thumbnailToggle).toBeVisible()
+      await expect(thumbnailToggle).toHaveAttribute('aria-pressed','false')
+      const row=pane.getByRole('button',{name:'Select Dashboard',exact:true})
+      await expect(row).toBeVisible()
+      await expect(row.locator('img,video')).toHaveCount(0)
+      await row.click()
+      await expect(page.getByRole('dialog',{name:'artifact viewer'})).toBeHidden()
+      await expect(pane.getByRole('button',{name:'view Dashboard fullscreen',exact:true})).toBeVisible()
+      mkdirSync(listEvidence,{recursive:true})
+      await pane.screenshot({path:resolve(listEvidence,`default-list-${label}.png`)})
+      await pane.getByRole('button',{name:'[view]',exact:true}).click()
+      const viewer=page.getByRole('dialog',{name:'artifact viewer'})
+      await expect(viewer.getByTestId('artifact-viewer-title')).toHaveText('Dashboard')
+      await viewer.getByRole('button',{name:'next artifact',exact:true}).click()
+      await expect(viewer.getByTestId('artifact-viewer-title')).toHaveText('Login screen')
+      await page.keyboard.press('Escape')
+      await expect(viewer).toBeHidden()
+      await expect(thumbnailToggle).toBeVisible()
+    })
+
+    test('artifact thumbnail choice persists and can return to the default list', async ({ page }) => {
+      await mockAPI(page)
+      await openArtifacts(page)
+      const pane=page.getByLabel('artifacts panel')
+      await pane.getByRole('button',{name:'Show thumbnail view',exact:true}).click()
+      const listToggle=pane.getByRole('button',{name:'Show list view',exact:true})
+      await expect(listToggle).toHaveAttribute('aria-pressed','true')
+      expect(await page.evaluate(()=>localStorage.getItem('devx:artifacts:view'))).toBe('thumbnails')
+      await expect(pane.getByRole('button',{name:'View Login screen',exact:true}).locator('img')).toBeVisible()
+      mkdirSync(listEvidence,{recursive:true})
+      await pane.screenshot({path:resolve(listEvidence,`thumbnails-${label}.png`)})
+      await openArtifacts(page)
+      await expect(listToggle).toBeVisible()
+      await pane.getByRole('button',{name:'View Dashboard',exact:true}).click()
+      const viewer=page.getByRole('dialog',{name:'artifact viewer'})
+      await expect(viewer.getByTestId('artifact-viewer-title')).toHaveText('Dashboard')
+      await page.keyboard.press('Escape')
+      await listToggle.click()
+      expect(await page.evaluate(()=>localStorage.getItem('devx:artifacts:view'))).toBe('list')
+      await openArtifacts(page)
+      await expect(pane.getByRole('button',{name:'Show thumbnail view',exact:true})).toBeVisible()
+      await expect(pane.getByRole('button',{name:'Select Dashboard',exact:true})).toBeVisible()
+    })
+
+    test('artifact view controls remain usable when preference storage is unavailable', async ({ page }) => {
+      await mockAPI(page)
+      await page.addInitScript(()=>{
+        const get=Storage.prototype.getItem,set=Storage.prototype.setItem
+        Storage.prototype.getItem=function(key){if(key==='devx:artifacts:view')throw new DOMException('Blocked','SecurityError');return get.call(this,key)}
+        Storage.prototype.setItem=function(key,value){if(key==='devx:artifacts:view')throw new DOMException('Blocked','SecurityError');return set.call(this,key,value)}
+      })
+      await openArtifacts(page)
+      const pane=page.getByLabel('artifacts panel')
+      await expect(pane.getByRole('button',{name:'Select Login screen',exact:true})).toBeVisible()
+      await pane.getByRole('button',{name:'Show thumbnail view',exact:true}).click()
+      await expect(pane.getByRole('button',{name:'View Login screen',exact:true})).toBeVisible()
+      await pane.getByRole('button',{name:'Show list view',exact:true}).click()
+      await expect(pane.getByRole('button',{name:'Select Dashboard',exact:true})).toBeVisible()
+    })
 
     test('view fullscreen, step through images, close with Escape and Back', async ({ page }) => {
       await mockAPI(page)

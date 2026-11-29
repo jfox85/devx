@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { listArtifacts, markArtifactsSeen, uploadArtifacts, createTextArtifact, renameArtifact, archiveArtifact, removeArtifact } from '../../api.js'
   import ArtifactViewer from './ArtifactViewer.svelte'
+  import ArtifactThumbnail from './ArtifactThumbnail.svelte'
   import { renderKind as artifactRenderKind, isViewable } from './artifactKinds.js'
   import { openArtifactExternally, downloadArtifactFile } from './artifactActions.js'
 
@@ -79,6 +80,11 @@
   let listHeight = 220
   let resizingList = false
   let artifactSort = 'newest'
+  let thumbnailView = false
+  function toggleArtifactView() {
+    thumbnailView = !thumbnailView
+    try { localStorage.setItem('devx:artifacts:view', thumbnailView ? 'thumbnails' : 'list') } catch {}
+  }
   let relativeNow = Date.now()
   let desktopMode = false
   let lastAppliedSelectedArtifactID = null
@@ -431,6 +437,7 @@
   }
 
   onMount(() => {
+    try { thumbnailView = localStorage.getItem('devx:artifacts:view') === 'thumbnails' } catch {}
     desktopMode = Boolean(window.__DEVX_DESKTOP)
     load()
     const timer = window.setInterval(() => { relativeNow = Date.now() }, 60_000)
@@ -441,8 +448,12 @@
 <svelte:window on:click={handleWindowClick} />
 
 <div class="h-full min-h-0 flex flex-col bg-[#0b1020] text-gray-200 relative outline-none border-l border-[#1e2d4a]" tabindex="0" role="application" aria-label="artifacts panel" on:paste={handlePaste} on:dragenter={(e) => { if (Array.from(e.dataTransfer?.items || []).some(i => i.kind === 'file')) dragOver = true }} on:dragover={(e) => e.preventDefault()} on:dragleave={() => { dragOver = false }} on:drop={handleDrop}>
-  <div class="h-9 shrink-0 flex items-center gap-2 border-b border-[#1e2d4a] px-2 bg-[#0a0e1a]">
+  <div class="min-h-[44px] shrink-0 flex items-center gap-2 border-b border-[#1e2d4a] px-2 bg-[#0a0e1a]">
     <div class="text-xs font-mono text-cyan-300 flex-1 truncate">artifacts {artifacts.length ? `(${artifacts.length})` : ''}</div>
+
+    <button type="button" class="artifact-view-toggle" aria-label={thumbnailView ? 'Show list view' : 'Show thumbnail view'} aria-pressed={thumbnailView} title={thumbnailView ? 'Show list view' : 'Show thumbnail view'} on:click={toggleArtifactView}>
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{#if thumbnailView}<path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/>{:else}<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>{/if}</svg>
+    </button>
 
     <!-- Desktop tool row -->
     <div class="hidden lg:flex items-center gap-2">
@@ -504,15 +515,23 @@
       {:else}
         {#each artifactGroups as group}
           <div class="sticky top-0 z-10 bg-[#0a0e1a] border-b border-[#1e2d4a] px-3 py-1 text-[10px] uppercase tracking-wide font-mono text-cyan-500 truncate">{group.name} ({group.items.length})</div>
+          <div class:artifact-grid={thumbnailView} class:artifact-list={!thumbnailView}>
           {#each group.items as a}
-            <button class="w-full text-left px-3 py-2 border-b border-[#111a2e] hover:bg-cyan-950/30 {selected?.id === a.id ? 'bg-cyan-950/40' : ''}" on:click={() => select(a)}>
-              <div class="flex items-center gap-2">
-                <div class="text-xs text-gray-100 truncate flex-1 min-w-0">{a.title}</div>
-                {#if relativeTime(a.created)}<div class="text-[10px] font-mono text-gray-600 shrink-0" title={absoluteTime(a.created)}>{relativeTime(a.created)}</div>{/if}
-              </div>
-              <div class="text-[10px] font-mono text-gray-500 truncate">{a.type} · {a.file}</div>
+            {#if thumbnailView}
+            <button class="artifact-card" class:selected={selected?.id === a.id} aria-label="{isViewable(a) ? 'View' : 'Select'} {a.title}" on:click={() => { select(a); if(isViewable(a)) openViewer(a) }}>
+              <ArtifactThumbnail artifact={a} />
+              <div class="artifact-card-title">{a.title}</div>
+              <div class="artifact-card-meta"><span>{a.type || 'file'}</span>{#if relativeTime(a.created)}<span title={absoluteTime(a.created)}>{relativeTime(a.created)}</span>{/if}</div>
             </button>
+            {:else}
+              <button type="button" class="artifact-list-row" class:selected={selected?.id === a.id} aria-label={'Select '+a.title} aria-pressed={selected?.id === a.id} on:click={()=>select(a)}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg>
+                <span class="min-w-0 flex-1"><span class="block truncate text-[12px] text-gray-200">{a.title}</span><span class="block truncate text-[10px] text-gray-500">{a.type || 'file'}{a.agent ? ' · '+a.agent : ''}</span></span>
+                {#if relativeTime(a.created)}<span class="shrink-0 text-[10px] text-gray-500" title={absoluteTime(a.created)}>{relativeTime(a.created)}</span>{/if}
+              </button>
+            {/if}
           {/each}
+          </div>
         {/each}
       {/if}
     </div>
@@ -597,3 +616,22 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .artifact-view-toggle { width:44px; height:44px; display:grid; place-items:center; flex-shrink:0; border-radius:8px; color:#9ca3af; }
+  .artifact-view-toggle svg { width:18px; height:18px; }
+  .artifact-view-toggle:hover { background:#ffffff0a; color:#67e8f9; }
+  .artifact-view-toggle:focus-visible,.artifact-list-row:focus-visible { outline:2px solid #67e8f9; outline-offset:-2px; }
+  .artifact-list-row { display:flex; align-items:center; gap:9px; width:100%; min-height:44px; padding:5px 12px; text-align:left; border-bottom:1px solid #ffffff06; }
+  .artifact-list-row > svg { width:16px; height:16px; flex-shrink:0; color:#64748b; }
+  .artifact-list-row:hover { background:#182238; }
+  .artifact-list-row.selected { background:#0e2838; box-shadow:inset 2px 0 #67e8f9; }
+
+  .artifact-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(132px,1fr)); gap:10px; padding:10px; }
+  .artifact-card { min-width:0; padding:5px; text-align:left; border:1px solid transparent; border-radius:14px; background:#101726; }
+  .artifact-card:hover { background:#182238; border-color:#3b4c65; }
+  .artifact-card.selected { border-color:#4b7392; }
+  .artifact-card:focus-visible { outline:2px solid #67e8f9; outline-offset:2px; }
+  .artifact-card-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:#e5e7eb; padding:7px 3px 2px; }
+  .artifact-card-meta { display:flex; justify-content:space-between; gap:4px; overflow:hidden; white-space:nowrap; color:#8693a8; font-size:10px; padding:0 3px 3px; }
+</style>

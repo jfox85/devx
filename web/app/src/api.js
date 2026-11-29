@@ -1,5 +1,6 @@
 // web/app/src/api.js
 const base = '/api'
+import { piChatFetch } from './lib/piChatTransport.js'
 
 // handle401 clears the auth marker and reloads so the login form reappears.
 function handle401() {
@@ -12,7 +13,7 @@ function handle401() {
 // in script-readable localStorage would expose it to XSS. The server's auth
 // middleware checks the cookie that was set at login time.
 async function apiFetch(path, options = {}) {
-  const res = await fetch(base + path, {
+  const res = await piChatFetch(base + path, {
     ...options,
     credentials: 'same-origin',
     headers: {
@@ -174,8 +175,8 @@ export async function login(token) {
   localStorage.setItem('devx_authed', '1')
 }
 
-export async function listWindows(sessionName) {
-  const res = await apiFetch('/windows?name=' + encodeURIComponent(sessionName))
+export async function listWindows(sessionName, { signal } = {}) {
+  const res = await apiFetch('/windows?name=' + encodeURIComponent(sessionName), { signal })
   const data = await res.json()
   return data.windows || []
 }
@@ -461,4 +462,12 @@ export function subscribeToEvents(handlers) {
     })
   }
   return () => es.close()
+}
+
+
+export async function getPiChat(sessionName, windowIndex, { signal } = {}) {
+  const params = new URLSearchParams({ name: sessionName, window: String(windowIndex) })
+  const res = await apiFetch('/pi-chat?' + params, { signal })
+  await requireOK(res, 'Could not discover Pi Chat')
+  return res.json()
 }

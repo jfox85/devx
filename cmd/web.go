@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/web"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -73,6 +74,9 @@ func runWeb(cmd *cobra.Command, args []string) error {
 	srv, err := web.NewWithBind(token, port, bind, trustedGatepostRuntimeConfig())
 	if err != nil {
 		return err
+	}
+	if dir, runtimeErr := pichat.DefaultRuntimeDir(); runtimeErr == nil {
+		srv.EnablePiChatRuntimeUpdates(dir)
 	}
 	// A misconfigured Redline URL (non-loopback without allow_remote) must not
 	// stop devx web from starting: log it and serve with usage disabled.

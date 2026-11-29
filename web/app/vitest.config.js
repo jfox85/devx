@@ -9,6 +9,7 @@ export default defineConfig({
     include: ['src/**/*.test.js'],
     exclude: [
       'src/api.test.js',
+      'src/lib/piChatTransport.test.js',
       'src/lib/sessionOrdering.test.js',
       'src/lib/terminalActivity.test.js',
       'src/lib/usage/usageFormat.test.js',
@@ -16,6 +17,7 @@ export default defineConfig({
       'src/lib/composer/composerFormat.test.js',
       'src/lib/stores/sessionUiState.test.js',
       'src/lib/artifacts/artifactKinds.test.js',
+      'src/lib/artifacts/artifactLinks.test.js',
     ],
   },
 })
