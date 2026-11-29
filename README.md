@@ -140,11 +140,14 @@ uncommitted edits never reach the installed binary. It verifies that
 `devx version` reports the commit it built and keeps the previous binary
 as `devx.previous`. Restart any running `devx web` afterwards.
 
-If macOS asks DevX.app for folder access (e.g. Documents) again after every
-rebuild, set `DEVX_CODESIGN_IDENTITY` to a code-signing identity from your
-keychain (`security find-identity -v -p codesigning`) before running
-`--app`. The bundle is then signed with a stable identity, so permissions you
-grant once survive rebuilds.
+`--app` signs DevX.app with a stable identity so that folder-access
+permissions you grant once (e.g. Documents) survive rebuilds. By default it
+reuses the identity that signed the currently installed app, if that identity
+is in your keychain. To choose one explicitly, set `DEVX_CODESIGN_IDENTITY` to
+a code-signing identity (`security find-identity -v -p codesigning`). With no
+identity available, the app is ad-hoc signed and macOS may ask again after
+each rebuild. If the app swap fails, the previous `DevX.app` is restored
+automatically; it is also kept as `DevX.app.previous`.
 
 ## Quick Start
 
