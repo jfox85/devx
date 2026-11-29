@@ -503,7 +503,7 @@
 <svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
 {#snippet artifactCard(artifact)}
-  <button type="button" class="chat-artifact-card" aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
+  <button type="button" class="chat-artifact-card" title={new URL(artifact.url,artifactOrigin).href} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
     <ArtifactThumbnail {artifact} compact />
     <span class="chat-artifact-caption"><span class="truncate font-medium">{artifact.title}</span><span class="text-[11px] text-gray-400 truncate">{artifact.file?.split('/').pop() || artifact.type}</span></span>
   </button>
@@ -518,7 +518,7 @@
   {@const link=presentedLink(token)}
   {@const artifact=artifactForHref(token.href,artifacts,artifactOrigin)}
   {#if artifact}
-    <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title="Open artifact preview" on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
+    <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title={new URL(token.href,artifactOrigin).href} on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
   {:else if link.href}
     <a href={link.href} title={link.href} target="_blank" rel="noopener noreferrer nofollow" class="chat-link">
       <span class="chat-link-icon" aria-hidden="true">
