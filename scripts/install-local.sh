@@ -157,6 +157,15 @@ if [[ "$WITH_APP" == 1 ]]; then
 		echo "    DevX.app is running; quit it before installing" >&2
 		exit 1
 	fi
+	# Serialize the swap: concurrent --app runs share the .new/.previous paths,
+	# and an overlapping restore could otherwise delete the other run's app.
+	# mkdir is atomic; macOS ships no flock(1).
+	APP_LOCK="${TMPDIR:-/tmp}/devx-install-app.lock"
+	if ! mkdir "$APP_LOCK" 2>/dev/null; then
+		echo "    another install-local.sh --app is running (lock: $APP_LOCK); remove the lock if it is stale" >&2
+		exit 1
+	fi
+	trap 'rm -rf "$APP_LOCK"; cleanup' EXIT
 	# Stage next to the destination first so the swap is two renames on one
 	# volume, then restore the previous app if anything after the swap fails.
 	rm -rf "$APP_DEST.new"
@@ -167,16 +176,21 @@ if [[ "$WITH_APP" == 1 ]]; then
 		mv "$APP_DEST" "$APP_DEST.previous"
 		had_previous=1
 	fi
+	swapped=0
 	restore_app() {
 		echo "    $1; restoring the previous DevX.app" >&2
-		rm -rf "$APP_DEST"
-		if [[ "$had_previous" == 1 ]]; then
+		# Only remove an app this run put in place.
+		if [[ "$swapped" == 1 ]]; then
+			rm -rf "$APP_DEST"
+		fi
+		if [[ "$had_previous" == 1 && ! -e "$APP_DEST" ]]; then
 			mv "$APP_DEST.previous" "$APP_DEST"
 		fi
 		rm -rf "$APP_DEST.new"
 		exit 1
 	}
 	mv "$APP_DEST.new" "$APP_DEST" || restore_app "could not move the new app into place"
+	swapped=1
 	installed_reported="$("$APP_DEST/Contents/MacOS/devx" version 2>/dev/null || true)"
 	[[ "$installed_reported" == *"($SHORT)"* ]] || restore_app "installed app reports '$installed_reported', expected commit $SHORT"
 	if [[ -n "${DEVX_CODESIGN_IDENTITY:-}" ]]; then
