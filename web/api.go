@@ -354,6 +354,11 @@ type sessionResponse struct {
 }
 
 func buildSessionResponse(sess *session.Session) sessionResponse {
+	count, focused, unseen := artifactCountAndFocus(sess)
+	return buildSessionResponseWithArtifacts(sess, count, focused, unseen)
+}
+
+func buildSessionResponseWithArtifacts(sess *session.Session, artifactCount int, focusedArtifactID string, unseenArtifactCount int) sessionResponse {
 	externalDomain := viper.GetString("external_domain")
 	externalRoutes := make(map[string]string)
 	if externalDomain != "" && !sess.IsLocalOnly() {
@@ -373,7 +378,6 @@ func buildSessionResponse(sess *session.Session) sessionResponse {
 			}
 		}
 	}
-	artifactCount, focusedArtifactID, unseenArtifactCount := artifactCountAndFocus(sess)
 	var activityAt *time.Time
 	if activity, ok := sess.ActivityAt(); ok {
 		activityAt = &activity
@@ -461,9 +465,14 @@ func handleListSessions(w http.ResponseWriter, r *http.Request) {
 		staleByName[status.SessionName] = status
 	}
 
+	// Read all artifact manifests concurrently under one shared deadline, so a
+	// few unreadable worktrees cost at most listManifestTimeout in total.
+	reads := prefetchManifests(store.Sessions)
+	deadline := time.Now().Add(listManifestTimeout)
 	sessions := make([]sessionResponse, 0, len(store.Sessions))
-	for _, sess := range store.Sessions {
-		resp := buildSessionResponse(sess)
+	for name, sess := range store.Sessions {
+		count, focused, unseen := artifactCountAndFocusFrom(sess, reads[name], deadline)
+		resp := buildSessionResponseWithArtifacts(sess, count, focused, unseen)
 		resp.Stale = staleByName[sess.Name]
 		resp.Status = session.DeriveSessionStatus(sess, resp.Stale, resp.ArtifactCount, resp.UnseenArtifactCount)
 		sessions = append(sessions, resp)
