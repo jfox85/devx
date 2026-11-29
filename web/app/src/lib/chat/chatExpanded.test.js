@@ -211,3 +211,69 @@ it('ordinary unknown sends remain uncertain after a replacement session on the s
  expect(remounted.state.pending?.status).toBe('unknown');expect(remounted.state.canSend).toBe(false)
  remounted.controller.destroy()
 })
+
+for(const hasMore of [false,true])it(`retains the loaded history prefix as the live window advances (has_more=${hasMore})`,async()=>{
+ const message=(id,text=id)=>({id,role:'assistant',text})
+ const f=fixture(req=>json(req.path.endsWith('capabilities')?catalog:{...BINDING,history_generation:1,messages:[message('a')],before:'a',has_more:hasMore}),{
+  history_generation:1,history_cursor:'b',history_has_more:true,messages:[message('b'),message('c','streaming')],
+ })
+ await flush();expect(await f.controller.loadOlder()).toBe(true)
+ expect(f.state.messages.map(m=>m.id)).toEqual(['a','b','c'])
+ const advance=snapshot({revision:3,capabilities:flags,history_generation:1,history_cursor:'c',history_has_more:true,messages:[message('c','complete'),message('d')]})
+ f.ES.instances[0].emit('snapshot',advance)
+ expect(f.state.messages.map(m=>m.id)).toEqual(['a','b','c','d'])
+ expect(f.state.messages.find(m=>m.id==='c').text).toBe('complete')
+ expect(f.state.historyBefore).toBe('a');expect(f.state.historyHasMore).toBe(hasMore)
+ f.ES.instances[0].emit('snapshot',advance)
+ expect(f.state.messages.map(m=>m.id)).toEqual(['a','b','c','d'])
+ // Several messages may arrive between snapshots. A versioned history still
+ // belongs to the same branch even when its bounded windows no longer overlap.
+ f.ES.instances[0].emit('snapshot',snapshot({revision:4,capabilities:flags,history_generation:1,history_cursor:'e',history_has_more:true,messages:[message('e'),message('f')]}))
+ expect(f.state.messages.map(m=>m.id)).toEqual(['a','b','c','d','e','f'])
+ expect(f.state.messages.find(m=>m.id==='c').text).toBe('complete')
+ expect(f.state.historyBefore).toBe('a');expect(f.state.historyHasMore).toBe(hasMore)
+ f.controller.destroy()
+})
+
+it('discards retained live prefixes on generation or same-instance Pi session changes',async()=>{
+ const message=id=>({id,role:'user',text:id})
+ for(const changed of ['generation','session']){
+  const f=fixture(req=>json(req.path.endsWith('capabilities')?catalog:{...BINDING,history_generation:1,messages:[message('a')],before:'a',has_more:false}),{history_generation:1,history_cursor:'b',history_has_more:true,messages:[message('b'),message('c')]})
+  await flush();await f.controller.loadOlder()
+  f.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities:flags,history_generation:1,history_cursor:'c',history_has_more:true,messages:[message('c'),message('d')]}))
+  const replacement=snapshot({revision:4,capabilities:flags,history_generation:changed==='generation'?2:1,session_id:changed==='session'?'pi-new':BINDING.session_id,history_cursor:'fresh',history_has_more:true,messages:[message('fresh')]})
+  f.ES.instances[0].emit('snapshot',replacement)
+  expect(f.state.messages.map(m=>m.id)).toEqual(['fresh'])
+  expect(f.state.historyBefore).toBe('fresh');expect(f.state.historyHasMore).toBe(true)
+  f.controller.destroy()
+ }
+})
+
+it('keeps unopened history bounded to the authoritative live snapshot',async()=>{
+ const f=fixture(undefined,{history_generation:1,history_cursor:'b',history_has_more:true,messages:[{id:'b',role:'user',text:'b'},{id:'c',role:'assistant',text:'c'}]})
+ await flush()
+ f.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities:flags,history_generation:1,history_cursor:'c',history_has_more:true,messages:[{id:'c',role:'assistant',text:'complete'},{id:'d',role:'user',text:'d'}]}))
+ expect(f.state.messages.map(m=>m.id)).toEqual(['c','d'])
+ expect(f.state.historyBefore).toBe('c');f.controller.destroy()
+})
+
+it('preserves streaming prefixes during an in-flight history page and later pagination order',async()=>{
+ const message=(id,text=id)=>({id,role:'assistant',text})
+ let finishPage,historyCalls=0
+ const f=fixture(req=>{
+  if(req.path.endsWith('capabilities'))return json(catalog)
+  historyCalls++
+  if(historyCalls===1)return new Promise(resolve=>finishPage=()=>resolve(json({...BINDING,history_generation:1,messages:[message('a')],before:'a',has_more:true})))
+  expect(req.query.before).toBe('a')
+  return json({...BINDING,history_generation:1,messages:[message('z'),message('a')],has_more:false})
+ },{history_generation:1,history_cursor:'b',history_has_more:true,messages:[message('b'),message('c','streaming')]})
+ await flush();const pending=f.controller.loadOlder()
+ f.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities:flags,history_generation:1,history_cursor:'c',history_has_more:true,messages:[message('c','complete'),message('d')]}))
+ f.ES.instances[0].emit('snapshot',snapshot({revision:4,capabilities:flags,history_generation:1,history_cursor:'e',history_has_more:true,messages:[message('e'),message('f')]}))
+ finishPage();await pending
+ expect(f.state.messages.map(m=>m.id)).toEqual(['a','b','c','d','e','f'])
+ expect(f.state.messages.find(m=>m.id==='c').text).toBe('complete')
+ expect(await f.controller.loadOlder()).toBe(true)
+ expect(f.state.messages.map(m=>m.id)).toEqual(['z','a','b','c','d','e','f'])
+ expect(f.state.historyHasMore).toBe(false);f.controller.destroy()
+})

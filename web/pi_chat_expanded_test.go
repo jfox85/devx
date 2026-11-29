@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -83,5 +84,21 @@ func TestPiChatAgentVersionSurvivesTypedCatalogProxy(t *testing.T) {
 	empty, _ := json.Marshal(unknown)
 	if strings.Contains(string(empty), `agent_version`) {
 		t.Fatalf("unknown version must be omitted: %s", empty)
+	}
+}
+
+func TestPiChatHistoryAcceptsProjectedToolCursors(t *testing.T) {
+	f := setupPiChat(t)
+	for _, before := range []string{"entry-a", "tool:call_123", "tool:call:provider-123", "tool:call_123|fc_456.1"} {
+		w := piChatRequest(t, "GET", f.target("/api/pi-chat/history")+"&instance=launch-a&before="+url.QueryEscape(before), "")
+		if w.Code != 200 {
+			t.Fatalf("valid cursor %q: %d %s", before, w.Code, w.Body)
+		}
+	}
+	for _, before := range []string{"../other", "tool:../other", "tool:call?limit=100", "tool:call&limit=100", "tool:call#fragment", "tool:call%2Fother", "tool:call\nother", strings.Repeat("x", 257)} {
+		w := piChatRequest(t, "GET", f.target("/api/pi-chat/history")+"&instance=launch-a&before="+url.QueryEscape(before), "")
+		if w.Code != 400 {
+			t.Fatalf("unsafe cursor %q: %d %s", before, w.Code, w.Body)
+		}
 	}
 }

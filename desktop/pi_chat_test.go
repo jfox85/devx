@@ -246,3 +246,24 @@ func TestNativePiChatImagesUseOnlyPinnedFixedReadRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestNativePiChatHistoryToolCursorIsEncodedAndBounded(t *testing.T) {
+	for _, before := range []string{"entry-a", "tool:call_123", "tool:call:provider-123", "tool:call_123|fc_456.1"} {
+		endpoint, _, err := nativePiChatURL("127.0.0.1:43210", NativePiChatRequest{Operation: "history", Session: "work", Window: 1, Instance: "launch", Before: before})
+		if err != nil {
+			t.Fatalf("valid cursor %q: %v", before, err)
+		}
+		parsed, err := url.Parse(endpoint)
+		if err != nil || parsed.Query().Get("before") != before || len(parsed.Query()) != 5 {
+			t.Fatalf("cursor lost or escaped query fields: %s (%v)", endpoint, err)
+		}
+		if strings.Contains(before, ":") && !strings.Contains(parsed.RawQuery, "%3A") {
+			t.Fatalf("tool cursor was not query-encoded: %s", endpoint)
+		}
+	}
+	for _, before := range []string{"../other", "tool:../other", "tool:call?limit=100", "tool:call&limit=100", "tool:call#fragment", "tool:call%2Fother", "tool:call\nother", strings.Repeat("x", 257)} {
+		if _, _, err := nativePiChatURL("127.0.0.1:43210", NativePiChatRequest{Operation: "history", Session: "work", Instance: "launch", Before: before}); err == nil {
+			t.Fatalf("accepted unsafe cursor %q", before)
+		}
+	}
+}

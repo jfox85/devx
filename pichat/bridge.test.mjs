@@ -486,7 +486,7 @@ test('admitted followup handled without a turn pauses the rest with explicit res
  assert.equal(f.chat.command(queueAction(62,'queue_resume',{})).state,'accepted');f.chat.drainQueue();assert.equal(f.calls.length,2);assert.equal(f.calls[1].content,'next');
 });
 test('branch changes and compaction pause owned followups and storage is private',t=>{
- const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command(queuedSend(70));assert.equal(statSync(f.chat.queuePath).mode&0o777,0o600);
+ const f=richFixture(t);f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command(queuedSend(70));if(process.platform!=='win32')assert.equal(statSync(f.chat.queuePath).mode&0o777,0o600);
  f.chat.event('session_tree',{},f.ctx);assert.equal(f.chat.snapshot().queue_paused,true);f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);f.chat.drainQueue();assert.equal(f.calls.length,0);
 });
 test('recovered queue IDs cannot be admitted twice or reused for a different payload',t=>{
@@ -533,7 +533,7 @@ test('catalog passes through a bounded actual Pi version and omits unknown value
  assert.equal(create('1.6.1-dev+build.7').agent_version,'1.6.1-dev+build.7');
  for(const unknown of [undefined,null,42,'','  ','x'.repeat(129),'1.6.1\nsecret'])assert.equal(create(unknown).agent_version,undefined);
 });
-test('factory reports the actual CLI public package version over a competing runtime package',async t=>{
+test('factory reports the actual CLI public package version over a competing runtime package',{skip:process.platform==='win32'?'factory integration requires a Unix-domain socket':false},async t=>{
  const f=fixture(t),runtime=join(f.dir,'runtime'),host=join(f.dir,'host','node_modules','@earendil-works','pi-coding-agent');mkdirSync(runtime,{recursive:true});mkdirSync(host,{recursive:true});
  const writePackage=(directory,version)=>{mkdirSync(directory,{recursive:true});writeFileSync(join(directory,'package.json'),JSON.stringify({name:'@earendil-works/pi-coding-agent',type:'module',exports:{'.':{import:'./index.mjs',default:'./index.mjs'}}}));writeFileSync(join(directory,'index.mjs'),`export const VERSION=${JSON.stringify(version)};`)};
  writePackage(host,'9.8.7-host');writeFileSync(join(host,'cli.mjs'),'// actual process entry fixture');writePackage(join(runtime,'node_modules','@earendil-works','pi-coding-agent'),'0.0.0-wrong');
@@ -619,4 +619,17 @@ test('single result preview follows only verified producer slots and never metad
  const raw='Background task completed: **reviewer**\nWorkflow receipt: /PRIVATE/receipt\n\nScheduled run from **Nightly check** (schedule nightly).\n\nUseful final result.\n\nChild outputs:\nPRIVATE output paths\n\nParent action: PRIVATE';
  const n=f.chat.message(resultNotice([run],raw),'single').subagent_notice;assert.equal(n.runs[0].summary,'Useful final result.');assert.ok(!JSON.stringify(n).includes('PRIVATE'));
  for(const content of [raw.replace('**reviewer**','**different**'),raw.replace('Nightly check','Other schedule'),'Background task completed: **reviewer**\n\n<think>PRIVATE reasoning</think>'])assert.equal(f.chat.message(resultNotice([run],content),'mismatch').subagent_notice.runs[0].summary,undefined);
+});
+test('a tool result can anchor pagination at the 200-message snapshot boundary',t=>{
+ const f=richFixture(t);
+ f.setEntries(Array.from({length:201},(_,index)=>({type:'message',id:'entry-'+index,message:index===1?{role:'toolResult',toolCallId:'call_123|fc_456.1',toolName:'bash',content:[{type:'text',text:'tool output'}]}:{role:'assistant',content:'answer '+index}})));
+ f.chat.event('session_tree',{},f.ctx);
+ const snapshot=f.chat.snapshot();
+ assert.equal(snapshot.messages.length,200);
+ assert.equal(snapshot.messages[0].id,'tool:call_123|fc_456.1');
+ assert.equal(snapshot.history_cursor,'tool:call_123|fc_456.1');
+ assert.equal(snapshot.history_has_more,true);
+ const page=f.chat.historyPage({before:snapshot.history_cursor,limit:50});
+ assert.deepEqual(page.messages.map(message=>message.id),['entry-0']);
+ assert.equal(page.has_more,false);
 });

@@ -27,6 +27,9 @@ const nativePiChatCommandLimit = 5 << 20
 const nativePiChatEventName = "devx:pi-chat"
 
 var nativePiChatID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// Match the web history cursor contract without widening launch identities.
+var nativePiChatHistoryCursor = regexp.MustCompile(`^[A-Za-z0-9_:|.\-]{1,256}$`)
 var nativePiChatRequestID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // NativePiChatRequest selects a fixed operation, never an arbitrary URL.
@@ -80,7 +83,7 @@ func nativePiChatURL(addr string, arg NativePiChatRequest) (string, string, erro
 			if limit == 0 {
 				limit = 50
 			}
-			if limit < 1 || limit > 100 || (arg.Before != "" && !nativePiChatID.MatchString(arg.Before)) {
+			if limit < 1 || limit > 100 || (arg.Before != "" && !nativePiChatHistoryCursor.MatchString(arg.Before)) {
 				return "", "", fmt.Errorf("invalid Pi history cursor")
 			}
 			query.Set("limit", strconv.Itoa(limit))

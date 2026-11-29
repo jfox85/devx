@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,6 +33,9 @@ type piChatFixture struct {
 
 func setupPiChat(t *testing.T) *piChatFixture {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("private Pi bridge fixture requires Unix-domain sockets and POSIX registry ownership")
+	}
 	sess := setupArtifactAPITest(t)
 	sess.InstanceID = "test-instance"
 	sess.CreatedAt = time.Now().UTC()

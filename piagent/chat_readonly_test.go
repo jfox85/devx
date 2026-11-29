@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,9 @@ func TestManagedReadOnlyChatBroker(t *testing.T) {
 // choose the new compiled bridge for new launches without changing the private
 // selection still used by an existing read-only observer.
 func TestManagedReadOnlyChatLaunchIgnoresPreviousRuntimeSelection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("managed observer upgrade fixture requires a POSIX-private runtime publisher")
+	}
 	m, _ := newTestManager(t)
 	m.Config.ChatReadOnly = true
 	m.Creator = chatLaunchCreator{SessionCreator: m.Creator}

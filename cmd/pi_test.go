@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -52,13 +53,19 @@ func TestPiChatHelpOutsideSession(t *testing.T) {
 
 func TestPiChatContainerSourcesConfineAndArgumentsPinIdentity(t *testing.T) {
 	dir := t.TempDir()
-	if err := installContainerPiChat(dir); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"bridge-container.mjs", "container-proxy.mjs"} {
-		data, err := os.ReadFile(filepath.Join(dir, ".devx", "pi-chat", name))
-		if err != nil || len(data) == 0 {
-			t.Fatalf("missing source %s: %v", name, err)
+	if runtime.GOOS == "windows" {
+		if err := installContainerPiChat(dir); err == nil || !strings.Contains(err.Error(), "Unix host") {
+			t.Fatalf("Windows container installation must fail closed: %v", err)
+		}
+	} else {
+		if err := installContainerPiChat(dir); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"bridge-container.mjs", "container-proxy.mjs"} {
+			data, err := os.ReadFile(filepath.Join(dir, ".devx", "pi-chat", name))
+			if err != nil || len(data) == 0 {
+				t.Fatalf("missing source %s: %v", name, err)
+			}
 		}
 	}
 	sess := &session.Session{Name: "work", Path: dir, InstanceID: "instance", CreatedAt: time.Now(), Target: session.TargetMeta{Type: "docker", ContainerID: strings.Repeat("a", 64)}}
@@ -74,6 +81,9 @@ func TestPiChatContainerSourcesConfineAndArgumentsPinIdentity(t *testing.T) {
 	}
 }
 func TestPiChatContainerSourcesRejectSymlinkDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("descriptor-confined container installation requires a Unix host")
+	}
 	dir, outside := t.TempDir(), t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(dir, ".devx")); err != nil {
 		t.Fatal(err)

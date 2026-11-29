@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,9 @@ import (
 // cached image. The real shipped ChatSession, Unix HTTP service and stdio proxy
 // run inside Linux; Pi's provider/input API is deterministic and local.
 func TestPiChatContainerE2E(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux container fixture requires a Unix host, Unix paths and bind mounts")
+	}
 	if os.Getenv("DEVX_CONTAINER_E2E") == "0" {
 		t.Skip("DEVX_CONTAINER_E2E=0")
 	}
@@ -155,6 +159,9 @@ server.listen(socket,()=>{chmodSync(socket,0o600);writeFileSync(root+'/77.json',
 }
 
 func TestVerifyPiChatContainerBindings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Docker inspect fixture executes a POSIX /bin/sh stub")
+	}
 	workspace := t.TempDir()
 	bin := t.TempDir()
 	fixture := filepath.Join(t.TempDir(), "inspect.json")

@@ -10,7 +10,7 @@ test('proxy allows only fixed operations/routes and identity',()=>{
  for(const change of [{path:'http://evil/snapshot'},{path:'/../../secret'},{path:'/snapshot?token=secret'},{method:'DELETE',path:'/snapshot'},{path:'/history?limit=1000'},{pane_id:'../../secret'}])assert.throws(()=>validateContainerRequest({...base,operation:'request',instance:'launch',session_id:'pi-one',method:'GET',path:'/snapshot',...change}));
 });
 test('identity never exposes socket credentials',()=>{const value=publicIdentity({...base,instance:'launch',session_id:'pi-one',protocol:1,pid:123,socket:'/tmp/private.sock',token:'secret'});assert.ok(!JSON.stringify(value).includes('secret'));assert.ok(!JSON.stringify(value).includes('sock'));assert.equal(value.pane_id,'%1')});
-test('registry components must be private regular files, never symlinks',t=>{
+test('registry components must be private regular files, never symlinks',{skip:process.platform==='win32'?'Linux-container registry fixture requires POSIX ownership, permissions and symlinks':false},t=>{
  const dir=realpathSync(mkdtempSync(join(tmpdir(),'dx-container-proxy-')));t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const registry={...base,instance:'launch',session_id:'pi-one',protocol:1,pid:process.pid,socket:'/tmp/devx-pi-chat-abc.sock',token:'x'.repeat(64)};
  writeFileSync(join(dir,'1.json'),JSON.stringify(registry),{mode:0o600});assert.equal(readPrivateRegistry(dir,'%1').instance,'launch');
@@ -21,4 +21,9 @@ test('registry components must be private regular files, never symlinks',t=>{
 test('image reads are limited to exact current identity and safe image metadata',()=>{
  const request={...base,operation:'request',instance:'launch',session_id:'pi-one',method:'GET',path:'/image?instance=launch&session_id=pi-one&history_generation=0&message_id=live%3A1&index=0'};assert.doesNotThrow(()=>validateContainerRequest(request));
  for(const path of [request.path+'&index=1',request.path+'&path=/etc/passwd',request.path.replace('index=0','index=8'),request.path.replace('instance=launch','instance=other'),request.path.replace('history_generation=0','history_generation=-1'),request.path.replace('message_id=live%3A1','message_id=../../secret')])assert.throws(()=>validateContainerRequest({...request,path}));
+});
+test('history permits encoded projected tool cursors without admitting query or path injection',()=>{
+ const request={...base,operation:'request',instance:'launch',session_id:'pi-one',method:'GET'};
+ for(const before of ['entry-a','tool:call_123','tool:call:provider-123','tool:call_123|fc_456.1'])assert.doesNotThrow(()=>validateContainerRequest({...request,path:'/history?limit=50&before='+encodeURIComponent(before)}));
+ for(const before of ['../other','tool:../other','tool:call?limit=100','tool:call&limit=100','tool:call#fragment','tool:call%2Fother','tool:call\nother','x'.repeat(257)])assert.throws(()=>validateContainerRequest({...request,path:'/history?limit=50&before='+encodeURIComponent(before)}));
 });

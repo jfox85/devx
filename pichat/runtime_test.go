@@ -4,11 +4,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestRuntimeLauncherSeedsButNeverReplacesSelectedVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runtime publication requires POSIX private ownership, permissions and publisher locking")
+	}
 	dir := t.TempDir()
 	bootstrap, err := WriteExtension(dir)
 	if err != nil {
@@ -36,6 +40,9 @@ func TestRuntimeLauncherSeedsButNeverReplacesSelectedVersion(t *testing.T) {
 	}
 }
 func TestRuntimePublisherLeasePreventsConcurrentDowngrade(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runtime publication requires POSIX private ownership, permissions and publisher locking")
+	}
 	dir := t.TempDir()
 	release, err := ActivateRuntime(dir)
 	if err != nil {
@@ -76,6 +83,9 @@ func TestRuntimePublisherLeasePreventsConcurrentDowngrade(t *testing.T) {
 	}
 }
 func TestRuntimeInstallerRejectsUntrustedPathsAndTampering(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runtime publication requires POSIX private ownership, permissions and publisher locking")
+	}
 	root := t.TempDir()
 	real := filepath.Join(root, "real")
 	if err := os.Mkdir(real, 0700); err != nil {
@@ -110,15 +120,41 @@ func TestRuntimeBundlesSubagentObserver(t *testing.T) {
 	if strings.Contains(text, "from './subagents.mjs'") || !strings.Contains(text, "class SubagentObserver") {
 		t.Fatal("published runtime must contain its observer without relative dependencies")
 	}
-	dir := t.TempDir()
-	if _, err := WriteExtension(dir); err != nil {
-		t.Fatal(err)
+	t.Run("published source", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("private runtime publication requires POSIX ownership and permissions")
+		}
+		dir := t.TempDir()
+		if _, err := WriteExtension(dir); err != nil {
+			t.Fatal(err)
+		}
+		published, err := os.ReadFile(filepath.Join(dir, "versions", RuntimeVersion()+".mjs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(published) != text {
+			t.Fatal("published runtime differs from bundled source")
+		}
+	})
+}
+
+// Windows cannot establish the POSIX privacy contract; it must refuse instead
+// of publishing a runtime that looks private only through Unix mode bits.
+func TestRuntimeWindowsRefusesPrivatePublication(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only fail-closed runtime contract")
 	}
-	published, err := os.ReadFile(filepath.Join(dir, "versions", RuntimeVersion()+".mjs"))
-	if err != nil {
-		t.Fatal(err)
+	dir := filepath.Join(t.TempDir(), "runtime")
+	if _, err := WriteExtension(dir); err == nil {
+		t.Fatal("Windows unexpectedly installed a POSIX-private runtime")
 	}
-	if string(published) != text {
-		t.Fatal("published runtime differs from bundled source")
+	if release, err := ActivateRuntime(dir); err == nil {
+		if release != nil {
+			release()
+		}
+		t.Fatal("Windows unexpectedly activated a POSIX-private runtime")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "current.json")); !os.IsNotExist(err) {
+		t.Fatalf("refused runtime must not publish a selection: %v", err)
 	}
 }

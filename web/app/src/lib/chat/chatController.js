@@ -248,9 +248,20 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if (landed) { echo = null; echoBaseline = null }
     }
     if (stopRequestedFor && snap.run_id !== stopRequestedFor) stopRequestedFor = null
-    if (current && (current.history_generation !== snap.history_generation || (olderMessages.length && current.history_cursor !== snap.history_cursor && !current.messages?.some(old => snap.messages.some(message => message.id === old.id))))) {
+    const historyChanged = current && (!sameBinding(current, snap) || current.history_generation !== snap.history_generation)
+    // Older bridges lack a generation fence, so retain their conservative
+    // disjoint-window reset. Versioned windows can advance without overlap.
+    const legacyReplacement = current && current.history_generation == null && snap.history_generation == null
+      && olderMessages.length && current.history_cursor !== snap.history_cursor
+      && !current.messages.some(old => snap.messages.some(message => message.id === old.id))
+    if (historyChanged || legacyReplacement) {
       olderMessages = []; historyGeneration++; historyAbort?.abort(); historyAbort = null
       set({ historyBefore: null, historyHasMore: !!snap.history_has_more, historyLoading: false })
+    } else if (olderMessages.length && current) {
+      // Once earlier history is requested, keep the previous live window too:
+      // the next bounded snapshot may evict its leading messages. Incoming
+      // snapshots still replace matching IDs with the latest streaming text.
+      olderMessages = [...new Map([...olderMessages, ...current.messages].map(message => [message.id, message])).values()]
     }
     const merged = new Map([...olderMessages, ...snap.messages].map(message => [message.id, message]))
     set({ snapshot: snap, messages: [...merged.values()], echo,
@@ -638,6 +649,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   async function loadOlder() {
     if(destroyed||!state.connected||!state.binding||!state.historyHasMore||historyAbort)return false
     const binding={...state.binding},generation=historyGeneration,controller=new AbortController();historyAbort=controller
+    // Start retaining the visible prefix before awaiting the page; streaming
+    // may evict it while the request is in flight, or before a failed-page retry.
+    olderMessages=[...new Map([...olderMessages,...state.snapshot.messages].map(message=>[message.id,message])).values()]
     const q=baseQuery();q.set('instance',binding.instance);q.set('limit','50');if(state.historyBefore)q.set('before',state.historyBefore)
     set({historyLoading:true,historyError:''});const deadline=setTimeout(()=>controller.abort(),8000)
     try {

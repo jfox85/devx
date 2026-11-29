@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
+
+// History cursors are projected message IDs, including tool:<provider call ID>.
+// They are opaque lookup keys, never paths; provider IDs can contain | or dots.
+var piChatHistoryCursor = regexp.MustCompile(`^[A-Za-z0-9_:|.\-]{1,256}$`)
 
 type piChatImage struct {
 	Type     string `json:"type"`
@@ -206,7 +211,7 @@ func handlePiChatHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = value
 	}
-	if before != "" && !piChatStableID.MatchString(before) {
+	if before != "" && !piChatHistoryCursor.MatchString(before) {
 		writeJSON(w, 400, map[string]string{"error": "invalid history cursor"})
 		return
 	}

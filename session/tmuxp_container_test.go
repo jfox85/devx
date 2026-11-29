@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -218,14 +219,16 @@ func TestContainerProcessLegacyAndGuardClassification(t *testing.T) {
 			t.Fatalf("unsafe command accepted: %s", command)
 		}
 	}
-	dir := "/private/guard"
-	if !isContainerGuard("/bin/bash /private/guard/w0-p0.sh", dir) {
+	dir := filepath.Join(t.TempDir(), "guard")
+	guard := filepath.Join(dir, "w0-p0.sh")
+	if !isContainerGuard("bash "+guard, dir) {
 		t.Fatal("real guard rejected")
 	}
-	if !isContainerGuard("/bin/bash /private/guard with spaces/w0-p0.sh", "/private/guard with spaces") {
+	spacedDir := dir + " with spaces"
+	if !isContainerGuard("bash "+filepath.Join(spacedDir, "w0-p0.sh"), spacedDir) {
 		t.Fatal("guard path with spaces rejected")
 	}
-	for _, command := range []string{"echo /private/guard/w0-p0.sh", "bash -c echo /private/guard/w0-p0.sh", "bash /private/guard-other/w0-p0.sh"} {
+	for _, command := range []string{"echo " + guard, "bash -c echo " + guard, "bash " + filepath.Join(dir+"-other", "w0-p0.sh")} {
 		if isContainerGuard(command, dir) {
 			t.Fatalf("guard substring accepted: %s", command)
 		}
@@ -233,6 +236,9 @@ func TestContainerProcessLegacyAndGuardClassification(t *testing.T) {
 }
 
 func TestEnsurePinnedNativePiDoesNotRecreateExistingContainerSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture executes POSIX shell stubs for docker, tmux, ps and pgrep")
+	}
 	dir := t.TempDir()
 	sess := &Session{Path: "/host/worktree", InstanceID: "instance-a", CreatedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Target: TargetMeta{ContainerID: strings.Repeat("a", 64)}}
 	canonical := "docker exec -it --workdir /workspace --env TMUX_PANE=%42 --env DEVX_PI_CHAT_DIR=/tmp/devx-pi-chat-registry --env DEVX_PI_CHAT_WORKTREE=" + sess.Path + " --env DEVX_PI_CHAT_CONTAINER_ID=" + sess.Target.ContainerID + " --env DEVX_PI_CHAT_SESSION_INSTANCE=" + sess.InstanceID + " --env DEVX_PI_CHAT_SESSION_CREATED_AT=" + sess.CreatedAt.Format(time.RFC3339Nano) + " " + sess.Target.ContainerID + " pi -e /workspace/.devx/pi-chat/bridge-container.mjs --continue"

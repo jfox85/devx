@@ -4,6 +4,8 @@ import {constants,openSync,closeSync,fstatSync,lstatSync,readSync} from 'node:fs
 import {request as httpRequest} from 'node:http';
 import {fileURLToPath} from 'node:url';
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
+// Same opaque projected-message cursor contract as the web/native transports.
+const HISTORY_CURSOR=/^[A-Za-z0-9_:|.\-]{1,256}$/;
 const UUID=/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const SOCKET=/^\/tmp\/devx-pi-chat-[A-Za-z0-9_-]+\.sock$/;
 const ROOT='/tmp/devx-pi-chat-registry';
@@ -18,7 +20,7 @@ export function validateContainerRequest(r){
   if(u.pathname!=='/commands'||u.search||typeof r.body!=='string'||Buffer.byteLength(r.body)>5*1024*1024)throw Error('Invalid command');
   JSON.parse(r.body);
  }else if(u.pathname==='/snapshot'||u.pathname==='/capabilities')keys=[];
- else if(u.pathname==='/history'){keys=['before','limit'];const limit=u.searchParams.get('limit');if(limit!==null&&(!/^\d+$/.test(limit)||Number(limit)<1||Number(limit)>100))throw Error('Invalid history limit');const before=u.searchParams.get('before');if(before!==null&&!ID.test(before))throw Error('Invalid history cursor')}
+ else if(u.pathname==='/history'){keys=['before','limit'];const limit=u.searchParams.get('limit');if(limit!==null&&(!/^\d+$/.test(limit)||Number(limit)<1||Number(limit)>100))throw Error('Invalid history limit');const before=u.searchParams.get('before');if(before!==null&&!HISTORY_CURSOR.test(before))throw Error('Invalid history cursor')}
  else if(u.pathname==='/image'){
   keys=['instance','session_id','history_generation','message_id','index'];
   if(u.searchParams.get('instance')!==r.instance||u.searchParams.get('session_id')!==r.session_id||!/^[A-Za-z0-9:._-]{1,256}$/.test(u.searchParams.get('message_id')??'')||!/^\d+$/.test(u.searchParams.get('history_generation')??'')||!Number.isSafeInteger(Number(u.searchParams.get('history_generation')))||! /^[0-7]$/.test(u.searchParams.get('index')??''))throw Error('Invalid image target');
