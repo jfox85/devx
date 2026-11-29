@@ -43,3 +43,22 @@ a {
   color: inherit;
   text-decoration: none;
 }
+
+/* Compact horizontal strips in the session header (see lib/edgeFade.js):
+   scroll sideways with no visible scrollbar, and fade the edge that has more
+   content beyond it. */
+.edge-fade-strip {
+  scrollbar-width: none;
+}
+.edge-fade-strip::-webkit-scrollbar {
+  display: none;
+}
+.edge-fade-strip[data-fade='right'] {
+  mask-image: linear-gradient(to right, black calc(100% - 28px), transparent);
+}
+.edge-fade-strip[data-fade='left'] {
+  mask-image: linear-gradient(to left, black calc(100% - 28px), transparent);
+}
+.edge-fade-strip[data-fade='both'] {
+  mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent);
+}

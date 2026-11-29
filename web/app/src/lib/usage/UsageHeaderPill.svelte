@@ -21,6 +21,7 @@
     tone, percent, toneTextClass, toneBarClass, toneRingClass, stripAriaLabel,
     headerLayout, accountName, shortAccountName, windowLabelWords,
   } from './usageFormat.js'
+  import { edgeFade } from '../edgeFade.js'
 
   export let usage = null       // Usage shape from GET /api/usage, or null while unfetched
 
@@ -40,24 +41,8 @@
   const RING_C = 2 * Math.PI * RING_R
 
   // Fade the strip's edge(s) while more accounts are scrolled out of view, so
-  // a hidden scrollbar never silently hides accounts.
-  let scrollEl
-  let fadeRight = false
-  let fadeLeft = false
-  function updateFade() {
-    if (!scrollEl) return
-    const { scrollLeft, scrollWidth, clientWidth } = scrollEl
-    fadeLeft = scrollLeft > 1
-    fadeRight = scrollLeft + clientWidth < scrollWidth - 1
-  }
-  function observe(node) {
-    const ro = new ResizeObserver(updateFade)
-    ro.observe(node)
-    if (node.firstElementChild) ro.observe(node.firstElementChild)
-    updateFade()
-    return { destroy: () => ro.disconnect() }
-  }
-  $: providers, layout, queueMicrotask(updateFade)
+  // a hidden scrollbar never silently hides accounts (see lib/edgeFade.js).
+  let overflowing = false
 
   function handleClick() {
     window.dispatchEvent(new CustomEvent('devx:showUsage'))
@@ -81,15 +66,10 @@
   <!-- Bounded, horizontally scrollable wrapper: however many accounts Redline
        reports, the strip shrinks/scrolls instead of overflowing the header. -->
   <div
-    bind:this={scrollEl}
-    use:observe
-    on:scroll={updateFade}
-    class="usage-scroll min-w-0 max-w-[60%] h-full overflow-x-auto overflow-y-hidden"
-    class:fade-right={fadeRight && !fadeLeft}
-    class:fade-left={fadeLeft && !fadeRight}
-    class:fade-both={fadeLeft && fadeRight}
+    use:edgeFade={(o) => (overflowing = o)}
+    class="usage-scroll edge-fade-strip min-w-0 max-w-[60%] h-full overflow-x-auto overflow-y-hidden"
     data-layout={layout}
-    data-overflowing={fadeLeft || fadeRight}
+    data-overflowing={overflowing}
   >
     <button
       type="button"
@@ -138,11 +118,3 @@
     </button>
   </div>
 {/if}
-
-<style>
-  .usage-scroll { scrollbar-width: none; }
-  .usage-scroll::-webkit-scrollbar { display: none; }
-  .fade-right { mask-image: linear-gradient(to right, black calc(100% - 28px), transparent); }
-  .fade-left { mask-image: linear-gradient(to left, black calc(100% - 28px), transparent); }
-  .fade-both { mask-image: linear-gradient(to right, transparent, black 28px, black calc(100% - 28px), transparent); }
-</style>
