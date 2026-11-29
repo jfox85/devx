@@ -82,5 +82,25 @@ PLIST
 
 chmod +x "$BIN"
 
+# Optional stable code signature. Without one the bundle keeps the linker's
+# ad-hoc signature (identifier "a.out"), so macOS privacy (TCC) treats every
+# rebuild as a new app and re-prompts for folder access (e.g. Documents) each
+# install. Set DEVX_CODESIGN_IDENTITY to a keychain signing identity — e.g.
+# "Developer ID Application: Example, Inc. (TEAMID)" or its SHA-1 — to sign the
+# whole bundle with a stable identity so granted permissions survive rebuilds.
+# Unset (CI, contributors without a cert) keeps the previous unsigned behavior.
+if [[ -n "${DEVX_CODESIGN_IDENTITY:-}" ]]; then
+  # Sign nested code first, then the bundle (whose main executable is
+  # devx-desktop). No hardened runtime: this is a stable local identity for
+  # TCC, not a notarized distribution build.
+  codesign --force --timestamp=none \
+    --sign "$DEVX_CODESIGN_IDENTITY" --identifier works.earendil.devx.cli \
+    "$APP/Contents/MacOS/devx"
+  codesign --force --timestamp=none \
+    --sign "$DEVX_CODESIGN_IDENTITY" "$APP"
+  codesign --verify --strict --deep "$APP"
+  echo "Signed $APP with: $DEVX_CODESIGN_IDENTITY"
+fi
+
 echo "Built $APP"
 echo "Run: open '$APP'"

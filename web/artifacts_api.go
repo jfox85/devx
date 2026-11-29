@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	artifactpkg "github.com/jfox85/devx/artifact"
@@ -486,9 +487,94 @@ func latestArtifactCreatedAt(manifest *artifactpkg.Manifest) time.Time {
 	return latest
 }
 
+// listManifestTimeout bounds how long the session list waits for one
+// session's artifact manifest. Reading a worktree can block indefinitely: a
+// macOS privacy (TCC) prompt for ~/Documents, a stalled network mount or a
+// sleeping external disk. Without a bound, one such session hangs the whole
+// sidebar on "loading...". The list shows that session with no artifact counts
+// rather than waiting.
+var listManifestTimeout = 750 * time.Millisecond
+
+// loadManifestForList is the manifest loader used by the list path; tests swap it.
+var loadManifestForList = artifactpkg.LoadManifest
+
+// manifestReads deduplicates in-flight manifest reads per session and path. A
+// blocked read can't be cancelled, only abandoned, so without this every list
+// poll would start another goroutine stuck behind the same prompt. Later
+// callers wait on the existing read (bounded by their own deadline) instead.
+// The key includes the session name because LoadManifest validates the
+// manifest against the caller's session, and two sessions can share a path.
+var manifestReads = struct {
+	sync.Mutex
+	inflight map[string]*manifestRead
+}{inflight: map[string]*manifestRead{}}
+
+type manifestRead struct {
+	done     chan struct{}
+	manifest *artifactpkg.Manifest
+	err      error
+}
+
+// startManifestRead begins (or joins) the background read of sess's manifest.
+func startManifestRead(sess *session.Session) *manifestRead {
+	key := sess.Name + "\x00" + artifactpkg.ManifestPath(sess)
+	manifestReads.Lock()
+	defer manifestReads.Unlock()
+	if read, running := manifestReads.inflight[key]; running {
+		return read
+	}
+	read := &manifestRead{done: make(chan struct{})}
+	manifestReads.inflight[key] = read
+	load := loadManifestForList
+	go func() {
+		read.manifest, read.err = load(sess)
+		manifestReads.Lock()
+		delete(manifestReads.inflight, key)
+		manifestReads.Unlock()
+		close(read.done)
+	}()
+	return read
+}
+
+// awaitManifest waits for read until deadline. ok is false when the read
+// failed or did not finish in time.
+func awaitManifest(sess *session.Session, read *manifestRead, deadline time.Time) (*artifactpkg.Manifest, bool) {
+	// A read that already finished wins even if the shared deadline has
+	// passed (select would otherwise pick randomly between the two).
+	select {
+	case <-read.done:
+		return read.manifest, read.err == nil
+	default:
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case <-read.done:
+		return read.manifest, read.err == nil
+	case <-timer.C:
+		log.Printf("sessions: artifact manifest for %q still unreadable; listing it without artifact counts", sess.Name)
+		return nil, false
+	}
+}
+
+// prefetchManifests starts every session's manifest read at once so a list
+// request waits at most one listManifestTimeout in total, not one per
+// blocked session.
+func prefetchManifests(sessions map[string]*session.Session) map[string]*manifestRead {
+	reads := make(map[string]*manifestRead, len(sessions))
+	for name, sess := range sessions {
+		reads[name] = startManifestRead(sess)
+	}
+	return reads
+}
+
 func artifactCountAndFocus(sess *session.Session) (int, string, int) {
-	manifest, err := artifactpkg.LoadManifest(sess)
-	if err != nil {
+	return artifactCountAndFocusFrom(sess, startManifestRead(sess), time.Now().Add(listManifestTimeout))
+}
+
+func artifactCountAndFocusFrom(sess *session.Session, read *manifestRead, deadline time.Time) (int, string, int) {
+	manifest, ok := awaitManifest(sess, read, deadline)
+	if !ok {
 		return 0, "", 0
 	}
 	focused := ""
