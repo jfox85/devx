@@ -14,6 +14,8 @@
   export let onToggleStatus = () => {}
   export let usage = null            // provider usage state, owned by App
   export let usageEnabled = false    // resolved usage_enabled setting, owned by App
+  export let onTogglePin = () => {}
+  export let pinPending = false
 
   const pillColor = {
     green: 'text-green-400',
@@ -57,6 +59,14 @@
       </div>
     {/if}
     <div class="flex items-center gap-2 min-w-0">
+      <button
+        on:click={onTogglePin}
+        disabled={pinPending}
+        aria-pressed={!!session.pinned}
+        aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${title}`}
+        title={session.pinned ? 'unpin session' : 'pin session'}
+        class="font-mono text-[11px] shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500 {session.pinned ? 'text-cyan-300' : 'text-gray-600 hover:text-cyan-400'}"
+      ><span aria-hidden="true">{pinPending ? '…' : session.pinned ? '●' : '○'}</span></button>
       <span class="text-sm font-mono font-bold text-gray-100 truncate" title={title}>{title}</span>
       {#if status?.label}
         <span class="text-[10px] font-mono shrink-0 {pillColor[status.color] || 'text-gray-500'}" title={[status.label, ...(status.reasons || [])].filter(Boolean).join(': ')}>

@@ -1,7 +1,7 @@
 <!-- web/app/src/App.svelte -->
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { isLoggedIn, subscribeToEvents, unflagSession, getUsage, getSettings } from './api.js'
+  import { isLoggedIn, subscribeToEvents, unflagSession, getUsage, getSettings, pinSession, unpinSession } from './api.js'
   import { requestNotificationPermission, notifyFlag } from './lib/notifications.js'
   import Login from './lib/Login.svelte'
   import SessionList from './lib/SessionList.svelte'
@@ -190,7 +190,31 @@
   function handleSessionsLoaded(list) {
     if (!activeSession) return
     const match = list.find(s => s.name === activeSession.name)
-    if (match) activeSession = match
+    if (!match) return
+    // A poll that started before an in-flight pin toggle would carry the old
+    // value; keep the optimistic state until the write settles.
+    activeSession = pinPendingFor === match.name ? { ...match, pinned: activeSession.pinned } : match
+  }
+
+  // Pin/unpin the open session from the terminal chrome (mainly for mobile,
+  // where the sidebar and its per-row pin buttons are hidden).
+  let pinPendingFor = null
+  async function toggleActivePin() {
+    if (!activeSession || pinPendingFor) return
+    const name = activeSession.name
+    const nextPinned = !activeSession.pinned
+    pinPendingFor = name
+    activeSession = { ...activeSession, pinned: nextPinned }
+    try {
+      if (nextPinned) await pinSession(name)
+      else await unpinSession(name)
+    } catch (e) {
+      if (activeSession?.name === name) activeSession = { ...activeSession, pinned: !nextPinned }
+      terminalComponent?.showUploadError?.(e.message || `Couldn't ${nextPinned ? 'pin' : 'unpin'} session`)
+    } finally {
+      pinPendingFor = null
+      sessionRefreshTrigger++
+    }
   }
 
   function openTerminal(session) {
@@ -321,7 +345,7 @@
     <!-- Terminal / empty state -->
     <div class="flex-1 flex flex-col min-w-0 {view === 'sessions' ? 'hidden lg:flex' : 'flex'}">
       {#if activeSession}
-        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} {usage} usageEnabled={!!usageEnabled} />
+        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} {usage} usageEnabled={!!usageEnabled} />
       {:else}
         <!-- Desktop: no session selected yet -->
         <div class="flex-1 flex flex-col items-center justify-center text-gray-700 select-none">

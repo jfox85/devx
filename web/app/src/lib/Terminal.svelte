@@ -21,6 +21,8 @@
   export let session
   export let artifactEvent = null
   export let onBack
+  export let onTogglePin = () => {}
+  export let pinPending = false
   export let usageEnabled = false  // resolved usage_enabled setting, owned by App.svelte
   export let usage = null          // provider usage state, owned by App.svelte
 
@@ -1487,6 +1489,8 @@
     {session}
     {usage}
     {usageEnabled}
+    {onTogglePin}
+    {pinPending}
     statusOpen={statusPanelOpen}
     onToggleStatus={() => { statusPanelOpen = !statusPanelOpen; if (statusPanelOpen) acknowledgeAttention() }}
   />
@@ -1508,6 +1512,16 @@
       aria-label="Back to session list"
       title="back to session list"
     >←</button>
+    <!-- Mobile pin toggle: the sidebar's per-row pin is hidden while a session is open. -->
+    <button
+      on:click={onTogglePin}
+      disabled={pinPending}
+      aria-pressed={!!session.pinned}
+      aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${session.display_name || session.name}`}
+      title={session.pinned ? 'unpin session' : 'pin session'}
+      class="lg:hidden px-3 min-w-11 text-sm font-mono shrink-0 border-r border-[#1e2d4a] flex items-center justify-center transition-colors
+        {session.pinned ? 'text-cyan-300' : 'text-gray-500 hover:text-cyan-400'}"
+    ><span aria-hidden="true">{pinPending ? '…' : session.pinned ? '●' : '○'}</span></button>
 
     {#if windows.length > 0}
       <div role="tablist" aria-label="tmux windows" class="flex items-center gap-1 px-2 overflow-x-auto flex-1 min-w-0">
