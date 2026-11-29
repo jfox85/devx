@@ -4,6 +4,10 @@ import {randomUUID} from 'node:crypto';
 import {SubagentObserver} from './subagents.mjs';
 
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function waitFor(predicate){
+ const deadline=Date.now()+2000;
+ while(!predicate()){assert.ok(Date.now()<deadline,'timed out waiting for observer state');await sleep(5)}
+}
 function fixture(t){
  const listeners=new Map(),requests=[],changes=[];let session='parent-one',provider;
  const events={on(name,callback){const set=listeners.get(name)??new Set();set.add(callback);listeners.set(name,set);return()=>{set.delete(callback);if(!set.size)listeners.delete(name)}},emit(name,value){for(const callback of [...(listeners.get(name)??[])])callback(value)}};
@@ -25,7 +29,7 @@ test('public ping/status snapshots expose only bounded display data and no contr
 });
 test('timeouts preserve stale running evidence and late previous-session replies cannot apply',async t=>{
  const f=fixture(t);f.setData(asyncData());f.observer.start(f.ctx);await sleep(10);
- f.setProvider(request=>{if(request.method==='ping')f.reply(request,f.ping)});f.events.emit('subagent:jobs-changed',{});await sleep(40);
+ f.setProvider(request=>{if(request.method==='ping')f.reply(request,f.ping)});f.events.emit('subagent:jobs-changed',{});await waitFor(()=>f.observer.snapshot().state==='stale');
  assert.equal(f.observer.snapshot().state,'stale');assert.equal(f.observer.snapshot().items[0].status,'running');
  let held;f.setProvider(request=>{held=request});f.observer.refresh();await sleep(1);f.setSession('other-parent');f.reply(held,f.ping);await sleep(30);assert.deepEqual(f.observer.snapshot().items,[]);assert.equal(f.observer.snapshot().state,'unavailable');
 });

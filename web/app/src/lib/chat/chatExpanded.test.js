@@ -277,3 +277,49 @@ it('preserves streaming prefixes during an in-flight history page and later pagi
  expect(f.state.messages.map(m=>m.id)).toEqual(['z','a','b','c','d','e','f'])
  expect(f.state.historyHasMore).toBe(false);f.controller.destroy()
 })
+
+for(const startDuringLive of [false,true])for(const failedPage of [false,true])it(`drops replaced transient IDs from expanded history (started live=${startDuringLive}, retry=${failedPage})`,async()=>{
+ const persisted={id:'b',role:'user',text:'Persisted question'}
+ const live={id:'live:1',role:'assistant',text:'Partial response',streaming:true}
+ const tool={id:'tool:call-1',role:'tool',name:'bash',text:'running',streaming:true}
+ let pages=0
+ const f=fixture(req=>{
+  if(req.path.endsWith('capabilities'))return json(catalog)
+  if(failedPage&&++pages===1)return Promise.reject(new Error('Disconnected while loading history'))
+  return json({...BINDING,history_generation:1,messages:[{id:'a',role:'user',text:'Earlier question'}],before:'a',has_more:false})
+ },{history_generation:1,history_cursor:'b',history_has_more:true,messages:[persisted,...(startDuringLive?[live,tool]:[])]})
+ await flush();expect(await f.controller.loadOlder()).toBe(!failedPage)
+ f.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities:flags,history_generation:1,state:'running',run_id:'run-1',history_cursor:'b',history_has_more:true,messages:[persisted,{...live,text:'Latest partial response'},tool]}))
+ // The current authoritative window must continue to display live text.
+ expect(f.state.messages.find(message=>message.id==='live:1')).toMatchObject({text:'Latest partial response',streaming:true})
+ if(failedPage)expect(await f.controller.loadOlder()).toBe(true)
+ f.ES.instances[0].emit('snapshot',snapshot({revision:4,capabilities:flags,history_generation:1,state:'running',run_id:'run-1',history_cursor:'b',history_has_more:true,messages:[persisted,{...live,text:'Completed live response',streaming:false},{...tool,text:'tool complete',streaming:false}]}))
+ expect(f.state.messages.find(message=>message.id==='live:1')).toMatchObject({text:'Completed live response',streaming:false})
+ // bridge.syncHistory clears this.live at turn_end and projects persisted IDs
+ // without changing history_generation. tool:<callId> remains the same ID.
+ const completed={id:'assistant-entry',role:'assistant',text:'Completed response'}
+ f.ES.instances[0].emit('snapshot',snapshot({revision:5,capabilities:flags,history_generation:1,history_cursor:'b',history_has_more:true,messages:[persisted,completed,{...tool,text:'tool complete',streaming:false}]}))
+ expect(f.state.messages.map(message=>message.id)).toEqual(['a','b','assistant-entry','tool:call-1'])
+ expect(f.state.messages.some(message=>message.streaming)).toBe(false)
+ f.ES.instances[0].emit('snapshot',snapshot({revision:6,capabilities:flags,history_generation:1,history_cursor:'d',history_has_more:true,messages:[{id:'d',role:'user',text:'Next question'},{id:'e',role:'assistant',text:'Next answer'}]}))
+ expect(f.state.messages.map(message=>message.id)).toEqual(['a','b','assistant-entry','tool:call-1','d','e'])
+ expect(f.state.messages.find(message=>message.id==='tool:call-1')).toMatchObject({text:'tool complete',streaming:false})
+ expect(f.state.messages.some(message=>message.id==='live:1')).toBe(false)
+ expect(f.state.historyHasMore).toBe(false)
+ f.controller.destroy()
+})
+
+it('does not retain an evicted in-progress tool row after the turn settles',async()=>{
+ const tool={id:'tool:evicted-call',role:'tool',name:'bash',text:'partial output',streaming:true}
+ const f=fixture(req=>json(req.path.endsWith('capabilities')?catalog:{...BINDING,history_generation:1,messages:[{id:'a',role:'user',text:'Earlier question'}],before:'a',has_more:false}),{
+  history_generation:1,history_cursor:'b',history_has_more:true,state:'running',run_id:'run-1',messages:[{id:'b',role:'user',text:'Question'},{id:'live:1',role:'assistant',text:'Working',streaming:true},tool],
+ })
+ await flush();await f.controller.loadOlder()
+ expect(f.state.messages.find(message=>message.id===tool.id)).toMatchObject({streaming:true})
+ // A long turn can evict the running tool from the bounded suffix before its
+ // completed persisted result is observed. Its partial row is not history.
+ f.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities:flags,history_generation:1,state:'idle',history_cursor:'finished',history_has_more:true,messages:[{id:'finished',role:'assistant',text:'Done'}]}))
+ expect(f.state.messages.map(message=>message.id)).toEqual(['a','b','finished'])
+ expect(f.state.messages.some(message=>message.streaming)).toBe(false)
+ f.controller.destroy()
+})

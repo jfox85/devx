@@ -57,6 +57,20 @@ function isSnapshot(s) {
   return !!s && typeof s === 'object' && typeof s.instance === 'string' && Array.isArray(s.messages)
 }
 
+// The bridge replaces live:<sequence> user/assistant projections with persisted
+// entry IDs at turn_end. Completed tool:<callId> rows keep their stable IDs,
+// but an evicted in-progress tool row is only a partial projection too.
+function persistedPrefix(messages) {
+  return messages.filter(message => !message.streaming && !/^live:\d+$/.test(message.id))
+}
+
+function mergeHistory(prefix, current) {
+  const currentIDs = new Set(current.map(message => message.id))
+  // Matching IDs belong in the authoritative window's order, not their old
+  // prefix positions (e.g. a tool beside a newly persisted assistant entry).
+  return [...new Map([...prefix.filter(message => !currentIDs.has(message.id)), ...current].map(message => [message.id, message])).values()]
+}
+
 export function createPiChatController({ sessionName, windowIndex, initial = null, onBindingChange = null, deps = {} } = {}) {
   const fetchFn = deps.fetch || piChatFetch
   const EventSourceImpl = deps.EventSource || PiChatEventSource
@@ -261,10 +275,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // Once earlier history is requested, keep the previous live window too:
       // the next bounded snapshot may evict its leading messages. Incoming
       // snapshots still replace matching IDs with the latest streaming text.
-      olderMessages = [...new Map([...olderMessages, ...current.messages].map(message => [message.id, message])).values()]
+      olderMessages = persistedPrefix(mergeHistory(olderMessages, current.messages))
     }
-    const merged = new Map([...olderMessages, ...snap.messages].map(message => [message.id, message]))
-    set({ snapshot: snap, messages: [...merged.values()], echo,
+    set({ snapshot: snap, messages: mergeHistory(olderMessages, snap.messages), echo,
       ...(!olderMessages.length ? { historyBefore: snap.history_cursor || null, historyHasMore: !!snap.history_has_more } : {}),
     })
     seedPrompts(snap.session_id,state.messages,snap.history_generation)
@@ -651,7 +664,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const binding={...state.binding},generation=historyGeneration,controller=new AbortController();historyAbort=controller
     // Start retaining the visible prefix before awaiting the page; streaming
     // may evict it while the request is in flight, or before a failed-page retry.
-    olderMessages=[...new Map([...olderMessages,...state.snapshot.messages].map(message=>[message.id,message])).values()]
+    olderMessages=persistedPrefix(mergeHistory(olderMessages,state.snapshot.messages))
     const q=baseQuery();q.set('instance',binding.instance);q.set('limit','50');if(state.historyBefore)q.set('before',state.historyBefore)
     set({historyLoading:true,historyError:''});const deadline=setTimeout(()=>controller.abort(),8000)
     try {
@@ -660,8 +673,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       const data=await response.json()
       if(destroyed||historyAbort!==controller||!sameBinding(binding,state.binding)||historyGeneration!==generation)return false
       if(data.instance!==binding.instance||data.session_id!==binding.session_id||!Array.isArray(data.messages)||data.history_generation!==state.snapshot?.history_generation)throw new Error('Pi changed. Reconnect before loading history.')
-      olderMessages=[...new Map([...data.messages,...olderMessages].map(message=>[message.id,message])).values()]
-      const messages=[...new Map([...olderMessages,...state.snapshot.messages].map(message=>[message.id,message])).values()]
+      olderMessages=persistedPrefix(mergeHistory(data.messages,olderMessages))
+      const messages=mergeHistory(olderMessages,state.snapshot.messages)
       set({messages,historyBefore:data.before||null,historyHasMore:!!data.has_more});seedPrompts(binding.session_id,messages,data.history_generation);return true
     }catch(error){if(!destroyed&&historyAbort===controller)set({historyError:error.message||'Could not load earlier messages.'});return false}
     finally{clearTimeout(deadline);if(historyAbort===controller){historyAbort=null;if(!destroyed)set({historyLoading:false})}}
