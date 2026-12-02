@@ -146,3 +146,20 @@ describe('Agent Library report links',()=>{
    expect(parseUserText(source).map(t=>t.text).join('')).toBe(source)
   }
  })
+
+ describe('standalone inline preview URLs',()=>{
+  it('links normal and escaped standalone inline-code URLs with full local destinations',()=>{
+   const href='http://127.0.0.1:57714/claudini'
+   for(const raw of [href,href.replace('http:','http\\:')]){
+    const token=parseInline('`'+raw+'`')[0]
+    expect(token).toEqual({type:'link',text:raw,href})
+    expect(linkPresentation(token)).toEqual({href,label:'127.0.0.1:57714 / claudini'})
+   }
+  })
+  it('keeps commands, fences, multiple backticks and unsafe destinations literal',()=>{
+   for(const raw of ['curl http://127.0.0.1:57714/claudini','javascript:alert(1)','http://user:password@127.0.0.1/','http://127.0.0.1/ a'])expect(parseInline('`'+raw+'`')[0].type).toBe('code')
+   expect(parseInline('``http://127.0.0.1:57714/claudini``')[0].type).toBe('code')
+   expect(parseMarkdown('```\nhttp://127.0.0.1:57714/claudini\n```')[0].type).toBe('code')
+   expect(links(parseUserText('`http://127.0.0.1:57714/claudini`'))).toEqual([])
+  })
+ })

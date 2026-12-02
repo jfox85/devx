@@ -171,7 +171,10 @@ export function parseInline(text,depth=0) {
     tokens.push(...parseInlineText(text.slice(start,index),true,depth))
     let code=text.slice(index+length,end).replace(/\r\n?|\n/g,' ')
     if(code.startsWith(' ')&&code.endsWith(' ')&&!/^ *$/.test(code))code=code.slice(1,-1)
-    tokens.push({type:'code',text:code})
+    // A standalone preview address is actionable even when an agent formats
+    // it as inline code. Commands, code fences and multi-backtick spans stay literal.
+    const href=length===1?webLinkHref(unescapeLinkURL(code)):null
+    tokens.push(href?{type:'link',text:code,href}:{type:'code',text:code})
     index=end+length;start=index
   }
   tokens.push(...parseInlineText(text.slice(start),true,depth))
