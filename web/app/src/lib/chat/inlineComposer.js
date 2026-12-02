@@ -54,12 +54,12 @@ export function createInlineComposer(host,initial={}){
   if(options.readOnly)return false
   const node=view.state.doc.nodeAt(pos);if(node?.type.name!=='url')return false
   const tr=closeHistory(view.state.tr.replaceWith(pos,pos+1,schema.text(node.attrs.raw)).setMeta('inlineExpand',true))
-  tr.setSelection(TextSelection.create(tr.doc,pos,pos+node.attrs.raw.length));view.dispatch(tr);editing={from:pos,to:pos+node.attrs.raw.length,original:node.attrs.raw};return true
+  tr.setSelection(TextSelection.create(tr.doc,pos,pos+node.attrs.raw.length));view.dispatch(tr);editing={from:pos,to:pos+node.attrs.raw.length,original:node.attrs.raw,href:node.attrs.href};return true
  }
  function finishEditing(restore=false){
   if(!editing||options.readOnly)return false
-  const {from,to,original}=editing;editing=null
-  const raw=restore?original:serializeFragment(view.state.doc.slice(from,to).content),href=webLinkHref(raw)
+  const {from,to,original,href:originalHref}=editing;editing=null
+  const raw=restore?original:serializeFragment(view.state.doc.slice(from,to).content),href=restore?originalHref:webLinkHref(raw)
   if(href){const tr=view.state.tr.replaceWith(from,to,schema.nodes.url.create({raw,href})).setMeta('inlineExpand',true);tr.setSelection(TextSelection.near(tr.doc.resolve(from+1)));view.dispatch(tr)}
   return true
  }
@@ -97,7 +97,7 @@ export function createInlineComposer(host,initial={}){
   handleDoubleClickOn(editor,pos,node,nodePos,event,direct){if(node.type.name!=='url'||!direct)return false;event.preventDefault();return expand(nodePos)},
   handleDOMEvents:{keydown(editor,event){return editor.composing||event.isComposing||event.keyCode===229},paste:(editor,event)=>paste(event),drop(editor,event){event.preventDefault();return true},blur(){if(!options.readOnly&&!view.composing){finishEditing();const tr=convert(view.state,true);if(tr)view.dispatch(tr)}return false}},
   nodeViews:{url(node,editor,getPos){
-   const dom=document.createElement('span'),presentation=linkPresentation({href:node.attrs.href,text:node.attrs.raw});dom.className='inline-composer-link';dom.contentEditable='false';dom.setAttribute('data-inline-url','');dom.setAttribute('title',node.attrs.raw);dom.setAttribute('aria-label',node.attrs.raw+'; press Enter to edit')
+   const dom=document.createElement('span'),presentation=linkPresentation({href:node.attrs.href,text:node.attrs.raw});dom.className='inline-composer-link';dom.contentEditable='false';dom.setAttribute('data-inline-url','');dom.setAttribute('title',node.attrs.href);dom.setAttribute('aria-label',node.attrs.raw+'; press Enter to edit')
    const fallback=genericIcon();dom.append(fallback)
    if(presentation?.iconURL){const icon=document.createElement('img');icon.loading='lazy';icon.decoding='async';icon.style.display='none';icon.alt='';icon.className='inline-composer-link-icon';icon.referrerPolicy='no-referrer';icon.crossOrigin='anonymous';icon.addEventListener('load',()=>{fallback.style.display='none';icon.style.display=''},{once:true});icon.addEventListener('error',()=>{icon.remove();fallback.style.display=''},{once:true});icon.src=presentation.iconURL;dom.append(icon)}
    const label=document.createElement('span');label.textContent=presentation?.label||node.attrs.raw;dom.append(label)

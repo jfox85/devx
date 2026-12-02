@@ -18,12 +18,17 @@ export function webLinkHref(raw) {
   try {const url=new URL(raw);return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password?url.href:null}catch{return null}
 }
 
+// Decode Markdown punctuation only; URL validation remains strict after decoding.
+export function unescapeLinkURL(raw) {
+  return typeof raw==='string'?raw.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g,'$1'):raw
+}
+
 export function linkPresentation(tokenOrHref,label) {
   const raw=typeof tokenOrHref==='string'?tokenOrHref:tokenOrHref?.href
   const href=webLinkHref(raw)
   if(!href)return null
   const url=new URL(href),service=(['github.com','www.github.com'].includes(url.hostname)&&url.port)?undefined:KNOWN_SERVICES.get(url.hostname),text=label??(typeof tokenOrHref==='object'?tokenOrHref.text:undefined)
-  const custom=typeof text==='string'&&text!==raw&&text!==href&&webLinkHref(text)!==href
+  const custom=typeof text==='string'&&text!==raw&&text!==href&&webLinkHref(unescapeLinkURL(text))!==href
   let compact=service?.label
   if(service?.label==='GitHub'){
     const parts=url.pathname.split('/').filter(Boolean).map(part=>{try{return decodeURIComponent(part)}catch{return part}})
@@ -38,7 +43,7 @@ export function linkPresentation(tokenOrHref,label) {
     }
     if(compact.length>64)compact=compact.slice(0,63)+'…'
   } else if(service){
-    const artifact=url.hostname==='agentlibrary.croutonhq.com'&&/^#\/p\/[^/?#]+\/a\/art_([^/?#]+)/.exec(url.hash)
+    const artifact=url.hostname==='agentlibrary.croutonhq.com'&&(/^#\/p\/[^/?#]+\/a\/art_([^/?#]+)/.exec(url.hash)||/^\/[^/?#]+\/[^/?#]+\/a\/art_([^/?#]+)\/?$/.exec(url.pathname))
     let tail=artifact?artifact[1].slice(0,6)+(artifact[1].length>6?'…':''):url.pathname.split('/').filter(Boolean).pop()||''
     if(!artifact){try{tail=decodeURIComponent(tail)}catch{}}
     if(tail){compact+=' · '+tail;if(compact.length>40)compact=compact.slice(0,39)+'…'}

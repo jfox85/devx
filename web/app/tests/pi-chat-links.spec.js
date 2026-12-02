@@ -80,3 +80,43 @@ test('GitHub repository, PR and issue links use the official icon in messages an
  await page.screenshot({path:resolve(process.cwd(),'../../.artifacts/pi-chat/artifact-gallery/github-links-390.png')})
  await page.getByRole('button',{name:'Send',exact:true}).click();await expect.poll(()=>requests.commandPosts.length).toBe(1);expect(requests.commandPosts[0].text).toBe(source);expect(requests.external).toEqual([])
 })
+
+const auditLabel='Agent Library hosted onboarding audit, 2026-12-02 (first run, production)'
+const auditDestination='https://agentlibrary.croutonhq.com/crouton-creations/redline/a/art_xyHdmI1L-NEUTrQD'
+const auditEvidence=resolve(process.cwd(),'../../.artifacts/pi-chat/agent-library-links')
+for(const escaped of [false,true])test(`Agent Library audit report ${escaped?'escaped':'normal bold'} Markdown is a branded link`,async({page})=>{
+ const target=auditDestination+(escaped?'':'?view=full&path=a%2Fb#findings')
+ const source=escaped?String.raw`I've copied the audit: \*\*[Agent Library hosted onboarding audit, 2026-12-02 (first run, production)]\(https\://agentlibrary.croutonhq.com/crouton-creations/redline/a/art_xyHdmI1L-NEUTrQD)\*\*`:'I\'ve copied the audit: **['+auditLabel+']('+target+')**'
+ const data={...conversation,messages:[{id:'a-audit',role:'assistant',text:source}]},requests=await start(page,{data}),body=page.locator('[data-message-id="a-audit"]'),link=body.getByRole('link',{name:auditLabel,exact:true})
+ await expect(body.getByRole('link')).toHaveCount(1)
+ await expect(link).toBeVisible();await expect(link).toHaveAttribute('href',target);await link.hover();await expect(link).toHaveAttribute('title',target)
+ await expect(link).toHaveAttribute('target','_blank');await expect(link).toHaveAttribute('rel',/noopener/)
+ await expect(link.locator('img')).toHaveAttribute('src','/service-icons/agent-library.png');await expect.poll(()=>link.locator('img').evaluateAll(images=>images[0]?.naturalWidth||0)).toBeGreaterThan(0)
+ await expect(body.locator('[data-message-text]')).not.toContainText('**');await expect(body.locator('[data-message-text]')).not.toContainText('https\\:')
+ await body.getByRole('button',{name:'Copy response',exact:true}).click();expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(source)
+ mkdirSync(auditEvidence,{recursive:true});await body.screenshot({path:resolve(auditEvidence,escaped?'escaped-audit-390.png':'bold-audit-390.png')})
+ expect(requests.commandPosts).toHaveLength(0);expect(requests.external).toEqual([])
+})
+
+test('escaped Agent Library URL pasted in the composer compacts without rewriting its raw source',async({page})=>{
+ const requests=await start(page,{data:{...conversation,messages:[{id:'a-audit',role:'assistant',text:'Reference: '+auditDestination}]}}),input=page.getByRole('combobox',{name:'Message Pi',exact:true})
+ const raw=String.raw`Review https\://agentlibrary.croutonhq.com/crouton-creations/redline/a/art_xyHdmI1L-NEUTrQD?view=full&path=a%2Fb#findings please.`
+ await input.focus();await input.evaluate((element,text)=>{const clipboardData=new DataTransfer();clipboardData.setData('text/plain',text);element.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}))},raw);await input.blur()
+ const token=input.locator('[data-inline-url]');await expect(token).toHaveCount(1);await expect(token).toHaveText('Agent Library · xyHdmI…')
+ await expect(token).toHaveAttribute('title',auditDestination+'?view=full&path=a%2Fb#findings');await expect(token).toHaveAttribute('aria-label',raw.slice('Review '.length,-' please.'.length)+'; press Enter to edit');await expect(token.locator('img')).toHaveAttribute('src','/service-icons/agent-library.png');await expect.poll(()=>token.locator('img').evaluateAll(images=>images[0]?.naturalWidth||0)).toBeGreaterThan(0)
+ await expectComposerValue(input,raw)
+ await token.click();await page.getByRole('button',{name:'Edit URL',exact:true}).click()
+ await input.evaluate((element,end)=>element.setSelectionRange('Review '.length,end),raw.length-' please.'.length)
+ await page.keyboard.insertText('https://example.com/unsaved')
+ await input.press('Escape');await expectComposerValue(input,raw)
+ await expect(input.locator('[data-inline-url]')).toHaveCount(1);await expect(input.locator('[data-inline-url]')).toHaveText('Agent Library · xyHdmI…')
+ expect(requests.commandPosts).toHaveLength(0);expect(requests.external).toEqual([])
+ mkdirSync(auditEvidence,{recursive:true});await page.screenshot({path:resolve(auditEvidence,'escaped-url-draft-390.png')})
+})
+
+test('Agent Library normal and escaped URLs inside code stay literal and noninteractive',async({page})=>{
+ const escaped=String.raw`https\://agentlibrary.croutonhq.com/crouton-creations/redline/a/art_xyHdmI1L-NEUTrQD`
+ const source='Inline: `'+auditDestination+'` and `'+escaped+'`\n\n```markdown\n**['+auditLabel+']('+auditDestination+')**\n'+escaped+'\n```'
+ const requests=await start(page,{data:{...conversation,messages:[{id:'a-audit-code',role:'assistant',text:source}]}}),body=page.locator('[data-message-id="a-audit-code"]')
+ await expect(body.getByRole('link')).toHaveCount(0);await expect(body.locator('code')).toHaveCount(3);await expect(body.locator('pre')).toContainText(escaped);await expect(body.locator('pre')).toContainText(auditDestination);await expect(body.locator('img')).toHaveCount(0);expect(requests.commandPosts).toHaveLength(0)
+})

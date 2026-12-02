@@ -104,3 +104,45 @@ describe('GitHub link presentation',()=>{
   expect(linkPresentation('https://github.com:8443/org/repo').label).toContain('github.com:8443')
  })
 })
+
+
+describe('Agent Library report links',()=>{
+ const href='https://agentlibrary.croutonhq.com/crouton-creations/redline/a/art_xyHdmI1L-NEUTrQD'
+ it('shortens path artifact IDs and keeps custom report titles',()=>{
+  expect(linkPresentation(href).label).toBe('Agent Library · xyHdmI…')
+  expect(linkPresentation({href,text:'First report'}).label).toBe('First report')
+ })
+ it('parses formatted and escaped Markdown report destinations',()=>{
+  expect(parseInline('**[First report]('+href+')**')[0].inline).toEqual([{type:'link',text:'First report',href}])
+  const source=String.raw`\*\*[First report]\(https\://agentlibrary.croutonhq.com/crouton-creations/redline/a/art_xyHdmI1L-NEUTrQD)\*\*`
+  expect(parseInline(source)[0].inline).toEqual([{type:'link',text:'First report',href}])
+  expect(parseUserText(source).map(t=>t.type==='br'?'\n':t.text).join('')).toBe(source)
+  expect(links(parseUserText(source))[0].href).toBe(href)
+ })
+ it('preserves escaped bare source while presenting its normalized URL',()=>{
+  const raw=href.replace('https:','https\\:')
+  const token=links(parseUserText(raw))[0]
+  expect(token).toEqual({type:'link',text:raw,href})
+  expect(linkPresentation(token).label).toBe('Agent Library · xyHdmI…')
+  expect(webLinkHref(raw)).toBeNull()
+ })
+})
+
+ it('keeps stars inside formatted Markdown destinations',()=>{
+  const href='https://example.com/a*b?x=c*d'
+  expect(parseInline('**[Report]('+href+')**')[0].inline).toEqual([{type:'link',text:'Report',href}])
+ })
+
+ it('bounds a long message of unmatched label openings',()=>{
+  const source='['.repeat(65536),start=performance.now()
+  expect(parseInline(source)).toEqual([{type:'text',text:source}])
+  expect(performance.now()-start).toBeLessThan(250)
+ })
+
+ it('balances escaped destination parentheses in escaped link wrappers',()=>{
+  for(const close of [')',String.raw`\)`]){
+   const source=String.raw`[Report]\(https\://example.com/a\(b\)c`+close
+   expect(parseInline(source)).toEqual([{type:'link',text:'Report',href:'https://example.com/a(b)c'}])
+   expect(parseUserText(source).map(t=>t.text).join('')).toBe(source)
+  }
+ })

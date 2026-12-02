@@ -535,7 +535,7 @@
 
 {#snippet inline(tokens)}
   {#each tokens as t}
-    {#if t.type === 'text'}{t.text}{:else if t.type === 'br'}<br />{:else if t.type === 'code'}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words">{t.text}</code>{:else if t.type === 'strong'}<strong class="font-semibold text-gray-100">{t.text}</strong>{:else if t.type === 'em'}<em>{t.text}</em>{:else if t.type === 'link'}{@render compactLink(t)}{/if}
+    {#if t.type === 'text'}{t.text}{:else if t.type === 'br'}<br />{:else if t.type === 'code'}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words">{t.text}</code>{:else if t.type === 'strong'}<strong class="font-semibold text-gray-100">{@render inline(t.inline || [{type: 'text', text: t.text}])}</strong>{:else if t.type === 'em'}<em>{@render inline(t.inline || [{type: 'text', text: t.text}])}</em>{:else if t.type === 'link'}{@render compactLink(t)}{/if}
   {/each}
 {/snippet}
 

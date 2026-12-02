@@ -19,7 +19,7 @@ const BULLET = /^ {0,3}([-*+])\s+(.*)$/
 const ORDERED = /^ {0,3}(\d{1,9})[.)]\s+(.*)$/
 const CONTINUATION = /^ {2,}\S/
 
-import { webLinkHref } from './chatLinks.js'
+import { webLinkHref, unescapeLinkURL } from './chatLinks.js'
 
 export function safeHref(raw) {
   if(typeof raw!=='string')return null
@@ -39,7 +39,7 @@ function pushText(tokens, text) {
   else tokens.push({ type: 'text', text })
 }
 function bareURL(text,index) {
-  const absolute=/^https?:\/\//i.test(text.slice(index,index+8)), artifact=/^\/sessions\/[^/\s]+\/artifacts\//.test(text.slice(index))
+  const absolute=/^https?\\?:\/\//i.test(text.slice(index,index+9)), artifact=/^\/sessions\/[^/\s]+\/artifacts\//.test(text.slice(index))
   if ((!absolute && !artifact) || index>0 && (absolute ? /[\w@]/ : /[\w@/]/).test(text[index-1])) return null
   const match=/^[^\s<>"'`]+/.exec(text.slice(index));if(!match)return null
   let raw=match[0]
@@ -50,33 +50,70 @@ function bareURL(text,index) {
     if(open&&(counts[close]||0)>(counts[open]||0)){counts[close]--;raw=raw.slice(0,-1);continue}
     break
   }
-  return raw?{raw,end:index+raw.length,href:safeHref(raw)}:null
+  return raw?{raw,end:index+raw.length,href:safeHref(unescapeLinkURL(raw))}:null
 }
-function markdownLink(text,index){
+function markdownLink(text,index,separator){
   if(text[index]!=='[')return null
-  const labelEnd=text.indexOf('](',index+1);if(labelEnd<0||text.slice(index,labelEnd).includes('\n'))return null
-  let depth=1,end=labelEnd+2
+  if(!separator)return null
+  const {labelEnd,opening}=separator
+  if(text.slice(index,labelEnd).includes('\n'))return null
+  const escaped=opening.startsWith('\\'),rawStart=labelEnd+1+opening.length
+  let depth=1,end=rawStart,rawEnd=end
   for(;end<text.length;end++){
-    if(text[end]==='\\'){end++;continue}
+    if(text[end]==='\\'){
+      if(escaped&&text[end+1]==='(')depth++
+      if(escaped&&text[end+1]===')'&&!--depth){rawEnd=end;end++;break}
+      end++;continue
+    }
     if(text[end]==='(')depth++
-    if(text[end]===')'&&!--depth)break
+    if(text[end]===')'&&!--depth){rawEnd=end;break}
     if(/\s/.test(text[end]))return {end}
   }
   if(depth)return {end:text.length}
-  const raw=text.slice(labelEnd+2,end).replace(/\\([()\\])/g,'$1')
-  return {end:end+1,text:text.slice(index+1,labelEnd),href:safeHref(raw)}
+  const raw=text.slice(rawStart,rawEnd)
+  return {end:end+1,rawStart,rawEnd,text:text.slice(index+1,labelEnd),href:safeHref(unescapeLinkURL(raw))}
 }
-function parseInlineText(text,format=true) {
+function parseInlineText(text,format=true,depth=0) {
   const tokens=[];if(typeof text!=='string')return tokens
+  // Cache the next separator so repeated unmatched '[' characters do not
+  // rescan the rest of a long streaming message on every character.
+  let separator=null,searchedThrough=-1
+  const linkAt=index=>{
+    if(text[index]!=='[')return null
+    if(index>searchedThrough){
+      const match=/\]((?:\\)?\()/.exec(text.slice(index+1))
+      separator=match?{labelEnd:index+1+match.index,opening:match[1]}:null
+      searchedThrough=separator?.labelEnd??text.length
+    }
+    return markdownLink(text,index,separator)
+  }
   for(let index=0;index<text.length;){
     if(text[index]==='\n'){tokens.push({type:'br'});index++;continue}
-    const link=format?markdownLink(text,index):null
-    if(link){if(link.href)tokens.push({type:'link',text:link.text,href:link.href});else pushText(tokens,text.slice(index,link.end));index=link.end;continue}
+    // Recognize link wrappers before looking for emphasis delimiters: URLs may
+    // themselves contain stars, and copied reports can escape the wrappers.
+    if(format){
+      const marker=text.startsWith('\\*\\*',index)?'\\*\\*':text.startsWith('**',index)?'**':text[index]==='*'?'*':null
+      const wrapped=marker&&linkAt(index+marker.length)
+      if(wrapped?.href&&text.startsWith(marker,wrapped.end)){
+        tokens.push({type:marker==='*'?'em':'strong',text:text.slice(index+marker.length,wrapped.end),inline:[{type:'link',text:wrapped.text,href:wrapped.href}]})
+        index=wrapped.end+marker.length;continue
+      }
+    }
+    const link=linkAt(index)
+    if(link){
+      if(link.href){
+        if(!format)pushText(tokens,text.slice(index,link.rawStart))
+        tokens.push({type:'link',text:format?link.text:text.slice(link.rawStart,link.rawEnd),href:link.href})
+        if(!format)pushText(tokens,text.slice(link.rawEnd,link.end))
+      }else pushText(tokens,text.slice(index,link.end))
+      index=link.end;continue
+    }
     const bare=bareURL(text,index)
     if(bare){if(bare.href)tokens.push({type:'link',text:bare.raw,href:bare.href});else pushText(tokens,bare.raw);index=bare.end;continue}
+    if(format&&text[index]==='\\'&&unescapeLinkURL(text.slice(index,index+2))!==text.slice(index,index+2)){pushText(tokens,text[index+1]);index+=2;continue}
     if(format&&text[index]==='*'){
       const strong=/^\*\*([^*\n]+?)\*\*/.exec(text.slice(index)),em=!strong&&/^\*([^*\s](?:[^*\n]*[^*\s])?)\*/.exec(text.slice(index))
-      if(strong||em){const match=strong||em;tokens.push({type:strong?'strong':'em',text:match[1]});index+=match[0].length;continue}
+      if(strong||em){const match=strong||em;const inline=depth<8?parseInline(match[1],depth+1):[];tokens.push({type:strong?'strong':'em',text:match[1],...(inline.some(t=>t.type!=='text')?{inline}:{})});index+=match[0].length;continue}
     }
     pushText(tokens,text[index++])
   }
@@ -121,7 +158,7 @@ function codeEnd(text,start,length) {
   return end
 }
 
-export function parseInline(text) {
+export function parseInline(text,depth=0) {
   if(typeof text!=='string'||!text)return []
   const tokens=[];let start=0,index=0
   while(index<text.length){
@@ -131,13 +168,13 @@ export function parseInline(text) {
     if(escapes%2){index+=length;continue}
     const end=codeEnd(text,index+length,length)
     if(end<0){index+=length;continue}
-    tokens.push(...parseInlineText(text.slice(start,index)))
+    tokens.push(...parseInlineText(text.slice(start,index),true,depth))
     let code=text.slice(index+length,end).replace(/\r\n?|\n/g,' ')
     if(code.startsWith(' ')&&code.endsWith(' ')&&!/^ *$/.test(code))code=code.slice(1,-1)
     tokens.push({type:'code',text:code})
     index=end+length;start=index
   }
-  tokens.push(...parseInlineText(text.slice(start)))
+  tokens.push(...parseInlineText(text.slice(start),true,depth))
   return tokens
 }
 
@@ -179,7 +216,7 @@ function pipeTable(lines,start) {
   }
   if(head.header.length>64||extra)return {end,blocks:[{type:'preformatted',text:lines.slice(start,end).join('\n')}]}
   const rowLimit=Math.min(512,Math.floor(4096/head.header.length))
-  const table={type:'table',headers:head.header.map(parseInline),align:head.align,rows:rows.slice(0,rowLimit).map(row=>Array.from({length:head.header.length},(_,index)=>parseInline(row[index]??'')))}
+  const table={type:'table',headers:head.header.map(text=>parseInline(text)),align:head.align,rows:rows.slice(0,rowLimit).map(row=>Array.from({length:head.header.length},(_,index)=>parseInline(row[index]??'')))}
   return {end,blocks:[table,...(rows.length>rowLimit?[{type:'preformatted',text:raw.slice(rowLimit).join('\n')}]:[])]}
 }
 function boxBorder(line) {

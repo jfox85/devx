@@ -107,3 +107,12 @@ describe('real inline composer',()=>{
   editor.removeSelectedLink();expect(editor.value).toBe('');expect(callback).toHaveBeenLastCalledWith(null)
  })
 })
+
+ it('restores escaped URL chips on Escape without changing their source',()=>{
+  const raw=String.raw`https\://agentlibrary.croutonhq.com/crouton-creations/redline/a/art_xyHdmI1L-NEUTrQD`,href=raw.replace('\\:',':')
+  const {host,editor}=setup({value:raw})
+  expect(host.querySelector('[data-inline-url]').title).toBe(href)
+  editor.view.dispatch(editor.view.state.tr.setSelection(NodeSelection.create(editor.view.state.doc,1)));editor.editSelectedLink()
+  editor.view.dispatch(editor.view.state.tr.insertText('https://nibit.app'));key(host,'Escape')
+  expect(editor.value).toBe(raw);expect(host.querySelector('[data-inline-url]').title).toBe(href)
+ })
