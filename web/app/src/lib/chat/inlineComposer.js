@@ -5,7 +5,7 @@ import { history, undo, redo, closeHistory } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { baseKeymap, splitBlock } from 'prosemirror-commands'
 import { parseUserText } from './chatMarkdown.js'
-import { linkPresentation, webLinkHref } from './chatLinks.js'
+import { linkPresentation, webLinkHref, unescapeLinkURL } from './chatLinks.js'
 
 function genericIcon(){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 16 16');svg.setAttribute('aria-hidden','true');svg.classList.add('inline-composer-link-icon');const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d','M6 10l4-4M5 11l-1 1a3 3 0 01-4-4l3-3a3 3 0 014 0M11 5l1-1a3 3 0 014 4l-3 3a3 3 0 01-4 0');path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');svg.append(path);return svg}
 const schema=new Schema({nodes:{
@@ -59,7 +59,7 @@ export function createInlineComposer(host,initial={}){
  function finishEditing(restore=false){
   if(!editing||options.readOnly)return false
   const {from,to,original,href:originalHref}=editing;editing=null
-  const raw=restore?original:serializeFragment(view.state.doc.slice(from,to).content),href=restore?originalHref:webLinkHref(raw)
+  const raw=restore?original:serializeFragment(view.state.doc.slice(from,to).content),href=restore?originalHref:webLinkHref(unescapeLinkURL(raw))
   if(href){const tr=view.state.tr.replaceWith(from,to,schema.nodes.url.create({raw,href})).setMeta('inlineExpand',true);tr.setSelection(TextSelection.near(tr.doc.resolve(from+1)));view.dispatch(tr)}
   return true
  }

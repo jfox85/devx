@@ -137,3 +137,16 @@ test('standalone localhost inline-code URLs are clickable without favicon reques
  await body.getByRole('button',{name:'Copy response',exact:true}).click();expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(source)
  expect(requests.commandPosts).toHaveLength(0);expect(requests.external).toEqual([]);expect(requests.iconRequests).toEqual([])
 })
+
+
+test('committing an unchanged escaped URL restores its compact token and original source',async({page})=>{
+ const requests=await start(page,{data:{...conversation,messages:[]}}),input=page.getByRole('combobox',{name:'Message Pi',exact:true})
+ const raw=String.raw`Review https\://agentlibrary.croutonhq.com/crouton-creations/redline/a/art_xyHdmI1L-NEUTrQD?view=full&path=a%2Fb#findings please.`
+ await input.focus();await input.evaluate((element,text)=>{const clipboardData=new DataTransfer();clipboardData.setData('text/plain',text);element.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}))},raw);await input.blur()
+ const token=input.locator('[data-inline-url]');await expect(token).toHaveCount(1)
+ await token.click();await page.getByRole('button',{name:'Edit URL',exact:true}).click()
+ await input.press('Enter');await expectComposerValue(input,raw)
+ await expect(input.locator('[data-inline-url]')).toHaveCount(1);await expect(input.locator('[data-inline-url]')).toHaveText('Agent Library · xyHdmI…')
+ await expect(input.locator('[data-inline-url]')).toHaveAttribute('title',auditDestination+'?view=full&path=a%2Fb#findings')
+ expect(requests.commandPosts).toHaveLength(0);expect(requests.external).toEqual([])
+})

@@ -113,7 +113,7 @@ function parseInlineText(text,format=true,depth=0) {
     if(format&&text[index]==='\\'&&unescapeLinkURL(text.slice(index,index+2))!==text.slice(index,index+2)){pushText(tokens,text[index+1]);index+=2;continue}
     if(format&&text[index]==='*'){
       const strong=/^\*\*([^*\n]+?)\*\*/.exec(text.slice(index)),em=!strong&&/^\*([^*\s](?:[^*\n]*[^*\s])?)\*/.exec(text.slice(index))
-      if(strong||em){const match=strong||em;const inline=depth<8?parseInline(match[1],depth+1):[];tokens.push({type:strong?'strong':'em',text:match[1],...(inline.some(t=>t.type!=='text')?{inline}:{})});index+=match[0].length;continue}
+      if(strong||em){const match=strong||em;const inline=depth<8?parseInline(match[1],depth+1):[];tokens.push({type:strong?'strong':'em',text:match[1],...(inline.some(t=>t.type!=='text')||inline.length&&inline.map(t=>t.text).join('')!==match[1]?{inline}:{})});index+=match[0].length;continue}
     }
     pushText(tokens,text[index++])
   }

@@ -163,3 +163,8 @@ describe('Agent Library report links',()=>{
    expect(links(parseUserText('`http://127.0.0.1:57714/claudini`'))).toEqual([])
   })
  })
+
+ it('retains decoded text-only emphasis children',()=>{
+  expect(parseInline(String.raw`**a\!**`)[0].inline).toEqual([{type:'text',text:'a!'}])
+  expect(parseInline(String.raw`*a\!*`)[0].inline).toEqual([{type:'text',text:'a!'}])
+ })
