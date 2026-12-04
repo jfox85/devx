@@ -16,6 +16,15 @@ window_options:
   window-status-format: ' #{window_index}:#{window_name} '
   window-status-current-format: ' #[reverse]#{window_index}:#{window_name}#[default] '
 windows:
+  # Dedicated Chat pane: DevX runs this wrapper on the host for container targets.
+  - window_name: chat
+    layout: tiled
+    shell_command_before:
+      - cd {{.Path}}
+      - export SESSION_NAME={{.Name}}
+    panes:
+      - devx pi -c
+
   - window_name: editor
     layout: tiled
     shell_command_before:
