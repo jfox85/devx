@@ -203,7 +203,7 @@ export class ChatSession {
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
     this.receiptPath=receiptPath;this.queueOwner=queueOwner;this.queuePath=join(dirname(receiptPath),'owned-'+createHash('sha256').update(queueOwner+'\0'+this.sessionId).digest('hex').slice(0,32)+'.queue.json');this.settledReady=ctx.isIdle();this.followups=[];this.queuePaused=false;this.disposed=false;this.queueTimer=null; this.receipts={}; this.revision=1; this.live=[];
     this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];this.imageSources=new Map();
-    this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
+    this.commandRequests=new Set();this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
     this.syncHistory();if(!this.readOnly){this.restoreQueue();this.installQuestions(ctx);}
     this.subagentObserver=new SubagentObserver(pi,{getContext:()=>this.ctx,randomId:randomUUID,onChange:()=>{this.revision++;}});
     this.subagentObserver.hydrate(ctx.sessionManager.getBranch());this.subagentObserver.start(ctx);
@@ -324,7 +324,7 @@ export class ChatSession {
     const truncated=this.history.length+this.live.length>MAX_MESSAGES||messages.some(m=>m.truncated);
     const snapshot = {instance:this.instance,session_id:this.sessionId,revision:this.revision,state:this.waiting?'waiting':this.runId||this.pending||!this.ctx.isIdle()?'running':'idle',run_id:this.runId,model:this.ctx.model ? `${this.ctx.model.provider}/${this.ctx.model.id}` : '',messages,...(this.waiting?{waiting:{...this.waiting}}:{}),...(truncated?{truncated:true}:{})};
     if(snapshot.state==='running')snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
-    snapshot.capabilities={commands:true,questions:this.questionWrappers.length>0,queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true,queue_edit:true,runtime_updates:false};
+    snapshot.capabilities={commands:true,questions:this.questionWrappers.some(wrapper=>wrapper.kind!=='notify'),queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true,queue_edit:true,runtime_updates:false};
     if(this.readOnly){snapshot.read_only=true;snapshot.capabilities={commands:false,questions:false,queue:false,models:false,thinking:false,history:true,images:false,text_attachments:false,queue_edit:false};if(this.managedState)snapshot.managed={agent_id:this.managedState.agent_id,lease:this.managedState.lease};}
     snapshot.queued_followups=this.followups.map(({id,version,text,status,error,command})=>({id,version,text,status,...(error?{error}:{}),image_count:command.images?.length??0,text_attachment_count:command.attachments?.length??0}));snapshot.queue_paused=this.queuePaused;snapshot.native_pending=!!this.ctx.hasPendingMessages();if(this.queueError)snapshot.queue_error=this.queueError;
     if(this.runtimeVersion&&!this.readOnly&&!process.env.DEVX_PI_AGENT_ID&&!process.env.DEVX_PI_CHAT_CONTAINER_ID){snapshot.capabilities.runtime_updates=true;snapshot.bridge_update=this.runtimeUpdate;}
@@ -445,7 +445,7 @@ export class ChatSession {
     const names=new Set(builtins.map(c=>c.name));
     for(const command of this.pi.getCommands?.()??[]) {
       if(!command||!COMMAND_NAME.test(command.name??'')||command.name===DISPATCH_COMMAND||names.has(command.name)) continue;
-      names.add(command.name);builtins.push({name:command.name,description:String(command.description??'').slice(0,600),source:['extension','prompt','skill'].includes(command.source)?command.source:'extension',native:true});
+      names.add(command.name);builtins.push({name:command.name,description:String(command.description??'').slice(0,600),source:['extension','prompt','skill'].includes(command.source)?command.source:'extension',native:true,...(command.name==='mcp'?{usage:'/mcp [reconnect|login|logout] [server]',argument_hint:'[reconnect|login|logout] [server]'}:{})});
     }
     return builtins;
   }
@@ -479,6 +479,26 @@ export class ChatSession {
   }
   installQuestions(ctx) {
     const ui=ctx.ui;
+    // Pi's built-in MCP extension reports results through notify(), not chat
+    // messages. Mirror only notifications causally owned by a Chat command;
+    // Terminal and background notifications keep their existing behavior.
+    if(typeof ui?.notify==='function'&&!this.questionWrappers.some(w=>w.ui===ui&&w.kind==='notify')) {
+      const original=ui.notify;
+      const wrapper=(message,type)=>{
+        const id=this.origin.getStore(),entry=id&&this.receipts[id];
+        if(!this.disposed&&entry&&this.commandRequests.has(id)&&typeof message==='string') {
+          const text=noticeString(message,8192);
+          if(text){
+            if(type==='error')this.complete(id,'rejected',text);
+            const content=`${type==='error'?'Error':type==='warning'?'Notice':'Command result'}: ${text}`;
+            try{this.pi.sendMessage?.({customType:'devx-command-result',content,display:true,details:{request_id:id}},{triggerTurn:false});}catch{this.complete(id,'unknown','Command output could not be shown in Chat. Check Terminal before retrying.');}
+            this.revision++;
+          }
+        }
+        return original.call(ui,message,type);
+      };
+      ui.notify=wrapper;this.questionWrappers.push({ui,kind:'notify',original,wrapper});
+    }
     for(const kind of ['confirm','select','input']) {
       if(typeof ui?.[kind]!=='function'||this.questionWrappers.some(w=>w.ui===ui&&w.kind===kind)) continue;
       const original=ui[kind];
@@ -577,7 +597,11 @@ export class ChatSession {
       if(!known?.native)throw new Error('This command requires Terminal');
       // Expansion dispatches registered commands/skills/templates in Pi's own
       // input pipeline. Unrecognized builtins never reach this point.
-      this.origin.run(c.request_id,()=>this.pi.sendUserMessage(c.text,{expandPromptTemplates:true}));return;
+      this.origin.run(c.request_id,()=>this.pi.sendUserMessage(c.text,{expandPromptTemplates:true}));
+      // The public API is fire-and-forget. Acceptance confirms submission,
+      // never successful completion; later notifications retain their outcome.
+      if(this.receipt(c.request_id)?.state==='unknown')this.complete(c.request_id,'accepted',undefined,{text:`Submitted /${command.name}${command.args?' '+command.args:''}. Pi will show command results or questions in Chat.`});
+      return;
     }
     throw new Error('Unsupported native Pi operation');
   }
@@ -646,6 +670,7 @@ export class ChatSession {
       } else if(c.action==='stop'){if(this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. It remains paused in this connection.';}}this.ctx.abort();receipt.state='accepted';this.persist();}
       else if(c.action==='answer'){this.question.answer(c.value);receipt.state='accepted';this.persist();}
       else {
+        if(c.action==='command'){this.commandRequests.add(c.request_id);if(this.commandRequests.size>200)this.commandRequests.delete(this.commandRequests.values().next().value);}
         this.controlPending=c.request_id;this.jobs.set(c.request_id,{command:c,dispatched:false,sent_at:Date.now()});
         this.origin.run(c.request_id,()=>this.pi.sendUserMessage(`/${DISPATCH_COMMAND} ${c.request_id}`,{expandPromptTemplates:true}));
       }

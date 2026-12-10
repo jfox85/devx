@@ -65,14 +65,14 @@ try {
  progress('EXPANDED: real Pi catalog filtering, Tab/arrow/Enter completion and docs passed without submitting');
  const beforeHelp=(await snapshot()).messages.length;
  await submit('/help');
- await expect(page.getByRole('button',{name:'Dismiss result',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Dismiss command result',exact:true})).toBeVisible();
  expect((await snapshot()).messages.length).toBe(beforeHelp);
- await page.getByRole('button',{name:'Dismiss result',exact:true}).click();
+ await page.getByRole('button',{name:'Dismiss command result',exact:true}).click();
  await submit('/name Pixel preview');
  await submit('/session');
  await expect(page.locator('pre').filter({hasText:'Name: Pixel preview'})).toBeVisible();
  expect((await snapshot()).messages.length).toBe(beforeHelp);
- await page.getByRole('button',{name:'Dismiss result',exact:true}).click();
+ await page.getByRole('button',{name:'Dismiss command result',exact:true}).click();
  const beforeUnsupported=commandPosts.length;
  await submit('/settings');
  await expect(page.getByRole('button',{name:'Open in Terminal',exact:true})).toBeVisible();
@@ -106,6 +106,20 @@ try {
   await idle();
  }
  progress('EXPANDED: native commands and all inline question kinds passed');
+ const beforeMcp = (await snapshot()).messages.filter(message=>message.role==='user').length;
+ await submit('/mcp reconnect');
+ const mcpQuestion=page.getByRole('region',{name:'Pi question'});
+ await expect(mcpQuestion).toBeVisible();
+ await mcpQuestion.getByRole('radio',{name:'fixture',exact:true}).check();
+ await mcpQuestion.getByRole('button',{name:'Choose',exact:true}).click();
+ await expect(page.getByText('Command result: Reconnected to MCP server "fixture" (connected · 2 tools).',{exact:true})).toBeVisible();
+ await page.getByText('Command result: Reconnected to MCP server "fixture" (connected · 2 tools).',{exact:true}).screenshot({path:join(outputDir,'mcp-reconnect-mobile.png')});
+ await submit('/mcp reconnect unavailable');
+ await expect(page.getByText('Error: MCP fixture reconnect failed.',{exact:true})).toBeVisible();
+ await page.getByText('Error: MCP fixture reconnect failed.',{exact:true}).screenshot({path:join(outputDir,'mcp-reconnect-error-mobile.png')});
+ expect((await snapshot()).messages.filter(message=>message.role==='user')).toHaveLength(beforeMcp);
+ progress('EXPANDED: MCP reconnect selection, success and failure visible without a model prompt');
+
  // Apply model + thinking together; this catches admitted-vs-completed
  // receipts incorrectly chaining a second operation while the first is busy.
  const beforeSettingsPosts=commandPosts.length;

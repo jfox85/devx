@@ -81,6 +81,22 @@ directory; project files cannot select executable update code.
 - Answer standard Pi confirm, select and text-input questions inline. Browser
   and TUI share the same question; the first answer wins. Custom extension
   editors/widgets and authentication remain in Terminal.
+- Run `/mcp reconnect [server]` from Chat when Pi advertises the MCP command.
+  Omitting the server lets Pi choose a sole/preferred server or ask through the
+  shared selection prompt. Native command notifications appear as persistent
+  command-result messages, including reconnect failures. “Submitted” confirms
+  dispatch, not successful completion: Pi's public command API is asynchronous.
+  Notifications from unrelated Terminal commands and model turns are not copied.
+  The bare `/mcp` custom management screen and OAuth browser flows still use
+  Pi's native interfaces; Chat does not emulate arbitrary extension widgets.
+- Sent messages render Markdown, including tables, lists, headings and fenced code.
+  Copy retains the original source. Wide tables scroll within the message.
+- Agent Library file links in completed Pi responses appear in a per-response
+  gallery. Images, HTML, PDF and Markdown open in the fullscreen viewer with
+  arrows and a thumbnail strip. The DevX host must be signed in using the
+  default `al` CLI profile. Credentials stay on the host; previews are limited
+  to 32 MB and use pinned revisions. HTML scripts and external resources are
+  blocked, so interactive reports or remotely hosted images may be incomplete.
 - Select model and thinking level from session settings.
 - Add images and text files with the attachment picker or paste/drop. Images
   require a model supporting image input: PNG/JPEG/GIF/WebP, up to four images,
@@ -359,3 +375,9 @@ and commits show a short hash. These labels also appear in inline draft tokens;
 the full URL, query and fragment are preserved for opening, copying and sending.
 Explicit Markdown link titles are retained. Only canonical GitHub hosts receive
 this formatting; lookalike hosts and nonstandard ports stay visibly distinct.
+
+Agent Library file previews use the same gallery on web and desktop. On desktop,
+**Open** launches the original Agent Library page in your default browser.
+**Download** also opens that page and explains the handoff, because the native
+Save dialog currently supports local DevX artifacts only. Browser/PWA downloads
+continue to download the file directly through the authenticated DevX proxy.

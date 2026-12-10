@@ -633,3 +633,32 @@ test('a tool result can anchor pagination at the 200-message snapshot boundary',
  assert.deepEqual(page.messages.map(message=>message.id),['entry-0']);
  assert.equal(page.has_more,false);
 });
+
+test('web extension command notifications are visible without forwarding unrelated Terminal notifications',async t=>{
+ const f=fixture(t),shown=[],persisted=[];
+ f.ctx.ui.notify=(...args)=>shown.push(args);f.chat.pi.sendMessage=(message,options)=>persisted.push({message,options});
+ f.chat.pi.getCommands=()=>[{name:'mcp',description:'Manage MCP servers',source:'extension'}];
+ f.chat.installQuestions(f.ctx);
+ const c={...send(),action:'command',text:'/mcp reconnect local'};
+ f.chat.command(c);
+ f.chat.pi.sendUserMessage=(text)=>{assert.equal(text,c.text);setTimeout(()=>f.ctx.ui.notify('Reconnected to MCP server "local".','info'),0)};
+ await f.chat.dispatch(c.request_id,f.ctx);
+ await new Promise(resolve=>setTimeout(resolve,15));
+ assert.equal(persisted.length,1);assert.match(persisted[0].message.content,/Reconnected/);assert.equal(persisted[0].message.display,true);assert.equal(persisted[0].options?.triggerTurn,false);
+ f.ctx.ui.notify('Terminal-only notification','info');assert.equal(persisted.length,1);assert.equal(shown.length,2);
+ assert.match(f.chat.receipt(c.request_id).result.text,/Submitted/);
+ const catalog=f.chat.commands().find(c=>c.name==='mcp');assert.match(catalog.usage,/reconnect/);
+});
+
+test('web command notification errors remain observable and wrappers restore on dispose',async t=>{
+ const f=fixture(t),original=()=>{},messages=[];f.ctx.ui.notify=original;f.chat.pi.sendMessage=message=>messages.push(message);f.chat.pi.getCommands=()=>[{name:'mcp',source:'extension'}];f.chat.installQuestions(f.ctx);
+ const c={...send(),action:'command',text:'/mcp reconnect unavailable'};f.chat.command(c);
+ f.chat.pi.sendUserMessage=()=>f.ctx.ui.notify('Server unavailable','error');await f.chat.dispatch(c.request_id,f.ctx);
+ assert.equal(f.chat.receipt(c.request_id).state,'rejected');assert.match(f.chat.receipt(c.request_id).error,/Server unavailable/);assert.match(messages[0].content,/Error/);
+ f.chat.dispose();assert.equal(f.ctx.ui.notify,original);
+});
+
+test('ordinary web model turns do not mirror unrelated extension notifications',t=>{
+ const f=fixture(t),messages=[];f.ctx.ui.notify=()=>{};f.chat.pi.sendMessage=message=>messages.push(message);f.chat.installQuestions(f.ctx);
+ f.chat.pi.sendUserMessage=()=>f.ctx.ui.notify('Model turn notification','info');f.chat.command(send());assert.equal(messages.length,0);
+});

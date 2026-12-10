@@ -5,7 +5,7 @@
 //   - Browser / mobile PWA: open the artifact URL in a new tab, and download
 //     through a ?download=1 URL that the server sends as an attachment, which
 //     also works where the <a download> attribute is ignored (iOS Safari).
-import { openArtifact as desktopOpen, downloadArtifact as desktopDownload } from '../desktopBridge.js'
+import { openArtifact as desktopOpen, downloadArtifact as desktopDownload, openExternalResult } from '../desktopBridge.js'
 import { downloadName, downloadURL } from './artifactKinds.js'
 
 // openArtifactExternally resolves to a short status message, or '' when there
@@ -13,18 +13,22 @@ import { downloadName, downloadURL } from './artifactKinds.js'
 // not block the new tab.
 export async function openArtifactExternally(sessionName, a) {
   if (!a) return ''
-  const native = desktopOpen(sessionName, a.id)
+  const native = a.externalLibrary ? openExternalResult(a.originalURL) : desktopOpen(sessionName, a.id)
   if (native) {
     await native
     return ''
   }
-  window.open(a.url, '_blank', 'noopener,noreferrer')
+  window.open(a.originalURL || a.url, '_blank', 'noopener,noreferrer')
   return ''
 }
 
 export async function downloadArtifactFile(sessionName, a) {
   if (!a) return ''
-  const native = desktopDownload(sessionName, a.id)
+  if (a.externalLibrary) {
+    const opened = openExternalResult(a.originalURL)
+    if (opened) { await opened; return 'Opened Agent Library in your browser to download the file.' }
+  }
+  const native = !a.externalLibrary && desktopDownload(sessionName, a.id)
   if (native) {
     const saved = await native
     return saved ? `Saved to ${saved}` : ''

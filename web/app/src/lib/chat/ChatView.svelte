@@ -8,9 +8,10 @@
   import { listArtifacts, markArtifactsSeen } from '../../api.js'
   import ArtifactThumbnail from '../artifacts/ArtifactThumbnail.svelte'
   import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
+  import LibraryGallery from '../artifacts/LibraryGallery.svelte'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
-  import { parseMarkdown, groupMessages, parseUserText, safeHref } from './chatMarkdown.js'
+  import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
@@ -34,7 +35,7 @@
   export let deps = {}
   export let onViewerOpened = () => {}
   export let onViewerClosed = () => {}
-  let artifacts = [], artifactViewerID = null, artifactsLoading = false
+  let artifacts = [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
   let artifactOrigin = '', artifactTimer
   async function refreshArtifacts() {
     if (artifactsLoading || disposed || document.visibilityState === 'hidden') return
@@ -59,16 +60,18 @@
         Object.values(value).forEach(visit)
       }
     }
-    visit(user ? parseUserText(text) : parseMarkdown(text))
+    visit(parseMarkdown(text))
     return [...found.values()]
   }
+  function compactTableColumn(header) { return header.length===1 && header[0].type==='text' && /^(#|id|no\.?)$/i.test(header[0].text.trim()) }
+  function wideUserMessage(text) { return parseMarkdown(text).some(block => ['table','preformatted','code'].includes(block.type)) }
   function wakeArtifacts() { refreshArtifacts() }
   function openChatArtifact(artifact) {
     artifactViewerID = artifact.id
     onViewerOpened()
     markArtifactsSeen(sessionName).catch(() => {})
   }
-  export function closeViewer() { artifactViewerID = null }
+  export function closeViewer() { artifactViewerID = null; libraryCloseNonce++ }
   function closeChatArtifact() {
     if (!artifactViewerID) return
     artifactViewerID = null
@@ -509,7 +512,8 @@
   </button>
 {/snippet}
 
-{#snippet messageArtifactCards(text,user=false)}
+{#snippet messageArtifactCards(text,user=false,streaming=false)}
+  {#if !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
 {/snippet}
@@ -529,30 +533,27 @@
   {:else}{token.text}{/if}
 {/snippet}
 
-{#snippet userText(text)}
-  {#each parseUserText(text) as token}{#if token.type==='link'}{@render compactLink(token)}{:else if token.type==='br'}<br />{:else}{token.text}{/if}{/each}
-{/snippet}
-
 {#snippet inline(tokens)}
   {#each tokens as t}
     {#if t.type === 'text'}{t.text}{:else if t.type === 'br'}<br />{:else if t.type === 'code'}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words">{t.text}</code>{:else if t.type === 'strong'}<strong class="font-semibold text-gray-100">{@render inline(t.inline || [{type: 'text', text: t.text}])}</strong>{:else if t.type === 'em'}<em>{@render inline(t.inline || [{type: 'text', text: t.text}])}</em>{:else if t.type === 'link'}{@render compactLink(t)}{/if}
   {/each}
 {/snippet}
 
-{#snippet markdown(text, key)}
+{#snippet markdown(text, key, user = false)}
   {#each parseMarkdown(text) as block, bi}
     {#if block.type === 'table'}
       <div role="region" aria-label="Table" aria-description="Scroll horizontally to view additional columns" tabindex="0" class="my-4 max-w-full min-w-0 overflow-x-auto rounded-xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-cyan-400">
         <table class="w-max min-w-full border-collapse text-[14px] leading-6">
-          <thead class="bg-white/[0.035]"><tr>{#each block.headers as header,column}<th scope="col" style:text-align={block.align[column] || 'left'} class="min-w-[7rem] max-w-[28rem] whitespace-normal break-words px-3 py-2.5 border-b border-white/10 align-top font-medium text-gray-200">{@render inline(header)}</th>{/each}</tr></thead>
-          <tbody>{#each block.rows as row}<tr class="border-b border-white/[0.06] last:border-b-0 even:bg-white/[0.015]">{#each row as cell,column}<td style:text-align={block.align[column] || 'left'} class="min-w-[7rem] max-w-[28rem] whitespace-normal break-words px-3 py-2.5 align-top text-gray-300">{@render inline(cell)}</td>{/each}</tr>{/each}</tbody>
+          <caption class="caption-top text-left px-3 py-1.5 text-[12px] text-gray-400">Scroll sideways to see all columns</caption>
+          <thead class="bg-white/[0.035]"><tr>{#each block.headers as header,column}<th scope="col" style:text-align={block.align[column] || 'left'} class="{compactTableColumn(header) ? 'min-w-[2.5rem]' : 'min-w-[7rem]'} max-w-[28rem] whitespace-normal break-words px-3 py-2.5 border-b border-white/10 align-top font-medium text-gray-200">{@render inline(header)}</th>{/each}</tr></thead>
+          <tbody>{#each block.rows as row}<tr class="border-b border-white/[0.06] last:border-b-0 even:bg-white/[0.015]">{#each row as cell,column}<td style:text-align={block.align[column] || 'left'} class="{compactTableColumn(block.headers[column]) ? 'min-w-[2.5rem]' : 'min-w-[7rem]'} max-w-[28rem] whitespace-normal break-words px-3 py-2.5 align-top text-gray-300">{@render inline(cell)}</td>{/each}</tr>{/each}</tbody>
         </table>
       </div>
     {:else if block.type === 'preformatted'}
       <pre aria-label="Plain text table" tabindex="0" style="tab-size:8" class="my-4 max-w-full overflow-x-auto rounded-xl border border-white/10 bg-white/[0.025] p-3 font-mono text-[13px] leading-6 whitespace-pre">{block.text}</pre>
     {:else if block.type === 'code'}
       <div class="relative group my-4 rounded-xl border border-white/[0.06] bg-[#0d1220] overflow-hidden">
-        <div class="flex items-center justify-between px-3 py-1 border-b border-white/[0.06] text-[12px] text-gray-500">
+        <div class="flex items-center justify-between px-3 py-1 border-b border-white/[0.06] text-[12px] text-gray-400">
           <span>{block.lang || 'text'}</span>
           <button type="button" class="min-h-[44px] min-w-[44px] px-2 rounded-md text-gray-400 hover:text-gray-100 focus-visible:outline-2 focus-visible:outline-cyan-400" on:click={() => copyCode(`${key}:${bi}`, block.text)}>
             {copiedKey === `${key}:${bi}` ? 'Copied' : 'Copy'}
@@ -562,7 +563,7 @@
         {#if copyErrorKey === `${key}:${bi}`}<p class="px-3 pb-3 text-[13px] text-amber-200" role="alert">Couldn’t copy. Select the code text to copy manually.</p>{/if}
       </div>
     {:else if block.type === 'heading'}
-      <p class="mt-6 mb-2 font-semibold text-gray-50 {block.level <= 2 ? 'text-[18px]' : 'text-[16px]'}">{@render inline(block.inline)}</p>
+      <p class="mt-6 mb-2 font-semibold text-gray-50 {!user && block.level <= 2 ? 'text-[18px]' : 'text-[16px]'}">{@render inline(block.inline)}</p>
     {:else if block.type === 'list'}
       {#if block.ordered}
         <ol start={block.start} class="my-3 pl-6 list-decimal space-y-1.5 marker:text-gray-500">
@@ -756,7 +757,7 @@
             </details>
           {:else if item.message.role === 'user'}
             <article class="flex flex-col items-end" aria-label="Your message" data-message-id={item.message.id} tabindex="-1">
-              <div class="max-w-[85%] min-w-0 rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] break-words space-y-2">
+              <div class="{wideUserMessage(item.message.text) ? 'w-full max-w-full' : 'max-w-[85%]'} min-w-0 rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] break-words space-y-2">
                 {#if sentImages(item.message).length}
                   <div use:observeMessageImages={{message:item.message,owner:imageOwnerStamp}} role="group" aria-label="Attached images" class={'grid gap-2 max-w-full '+(sentImages(item.message).length>1?'grid-cols-2 w-72':'grid-cols-1 w-56')}>
                     {#each sentImages(item.message) as image (image.index)}
@@ -772,7 +773,7 @@
                     {/each}
                   </div>
                 {/if}
-                {#if item.message.text}<div class="whitespace-pre-wrap" data-message-text>{@render userText(item.message.text)}</div>{@render messageArtifactCards(item.message.text,true)}{/if}
+                {#if item.message.text}<div data-message-text>{@render markdown(item.message.text,item.id,true)}</div>{@render messageArtifactCards(item.message.text,true)}{/if}
               </div>
               {@render messageFooter(item.message, item.id, true)}
             </article>
@@ -818,7 +819,7 @@
             </article>
           {:else if item.message.text}
             <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="Pi response" data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
-              <div data-message-text>{@render markdown(item.message.text, item.id)}</div>{@render messageArtifactCards(item.message.text)}
+              <div data-message-text>{@render markdown(item.message.text, item.id)}</div>{@render messageArtifactCards(item.message.text,false,item.message.streaming)}
               {@render messageFooter(item.message, item.id, false)}
             </article>
           {/if}
@@ -847,9 +848,9 @@
         {#if s.echo}
           <!-- Optimistic echo until the snapshot shows the message. -->
           <div class="flex justify-end">
-            <div class="max-w-[85%] rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] opacity-70 text-gray-100 text-[16px] leading-[1.5] whitespace-pre-wrap break-words">
+            <div class="{wideUserMessage(s.echo.text) ? 'w-full max-w-full' : 'max-w-[85%]'} rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] opacity-70 text-gray-100 text-[16px] leading-[1.5] break-words min-w-0">
               {#if s.echo.images?.length}<div class="flex flex-wrap gap-2 mb-2">{#each s.echo.images as image,index}<img src={'data:'+image.mimeType+';base64,'+image.data} alt={'Sending image '+(index+1)} class="w-28 h-24 max-w-full object-contain rounded-lg bg-black/20" />{/each}</div>{/if}
-              {@render userText(s.echo.text)}
+              {@render markdown(s.echo.text,'sending',true)}
               <div class="mt-1 text-[12px] text-gray-400 text-right">
                 {s.pending?.status === 'unknown' ? 'delivery unknown' : s.pending ? 'sending…' : 'delivered'}
               </div>
@@ -903,7 +904,7 @@
     </div>
   {/if}
 
-  {#if s.commandResult}<div role="status" class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10 max-h-40 overflow-auto"><pre class="whitespace-pre-wrap break-words font-sans">{s.commandResult}</pre><button type="button" class="min-h-[44px] underline" on:click={()=>chat.clearCommandResult()}>Dismiss result</button></div>{/if}
+  {#if s.commandResult}<div role="status" class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10 max-h-40 overflow-auto"><pre class="whitespace-pre-wrap break-words font-sans">{s.commandResult}</pre><button type="button" aria-label="Dismiss command result" class="min-h-[44px] underline" on:click={()=>chat.clearCommandResult()}>Dismiss result</button></div>{/if}
   {#if s.commandHandoff}<div class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10"><p>This command needs Terminal: <code class="break-all">{s.commandHandoff}</code></p><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>onTerminal?.()}>Open in Terminal</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.clearCommandResult()}>Cancel</button></div>{/if}
   {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure Pi finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
   {#if flags.queue_edit && (followups.length || queueEdit)}

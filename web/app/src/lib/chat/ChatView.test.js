@@ -21,7 +21,10 @@ beforeAll(async () => {
   function compileComponent(filename) {
     const source = readFileSync(filename, 'utf8')
     const { js } = compile(source, { generate: 'client', filename, dev: false })
+    // This native-ESM harness bypasses Vite asset transforms. PDF worker
+    // loading/rendering is exercised by the real browser gallery tests.
     const code = js.code
+      .replace(/import (\w+) from ['"]([^'"]+\?url)['"];?/g, (_, name) => `const ${name} = '/unit-assets/pdf-worker.mjs';`)
       .replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(svelteClient)}`)
       .replace(/from ['"](\.\.?\/[^'"]+)['"]/g, (_, rel) => {
         const dependency = resolve(dirname(filename), rel)
