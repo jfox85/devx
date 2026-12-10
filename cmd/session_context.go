@@ -112,8 +112,8 @@ func buildSessionContextItem(name string, sess *session.Session) agentSessionCon
 	if sess == nil {
 		return agentSessionContextItem{Name: name, GitStatus: "unknown"}
 	}
-	gitStatus, changed := gitStatusSummary(sess.Path)
-	item := agentSessionContextItem{Name: name, Branch: sess.Branch, Path: sess.Path, ProjectAlias: sess.ProjectAlias, GitStatus: gitStatus, ChangedFiles: changed, LastChangedAt: latest(sess.UpdatedAt, sess.LastAttached, sess.CreatedAt), Attention: sess.AttentionFlag}
+	gitStatus, changed := gitStatusSummary(sess.WorkingDir())
+	item := agentSessionContextItem{Name: name, Branch: sess.Branch, Path: sess.WorkingDir(), ProjectAlias: sess.ProjectAlias, GitStatus: gitStatus, ChangedFiles: changed, LastChangedAt: latest(sess.UpdatedAt, sess.LastAttached, sess.CreatedAt), Attention: sess.AttentionFlag}
 	serviceNames := make(map[string]bool)
 	for svc := range sess.Ports {
 		serviceNames[svc] = true

@@ -52,6 +52,9 @@ var projectListCmd = &cobra.Command{
 			if desc == "" {
 				desc = "-"
 			}
+			if project.NoWorktree {
+				desc = "[no worktree] " + desc
+			}
 
 			// Check if path still exists
 			pathStatus := project.Path

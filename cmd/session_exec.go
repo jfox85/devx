@@ -67,7 +67,7 @@ func runSessionExec(cmd *cobra.Command, args []string) error {
 
 	// Host: run directly in the worktree
 	hostCmd := target.ExecInSession(sess.Target, execArgs, false)
-	hostCmd.Dir = sess.Path
+	hostCmd.Dir = sess.WorkingDir()
 	hostCmd.Stdin = os.Stdin
 	hostCmd.Stdout = os.Stdout
 	hostCmd.Stderr = os.Stderr
