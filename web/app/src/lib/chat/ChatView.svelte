@@ -9,6 +9,7 @@
   import ArtifactThumbnail from '../artifacts/ArtifactThumbnail.svelte'
   import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
   import LibraryGallery from '../artifacts/LibraryGallery.svelte'
+  import TableScroll from './TableScroll.svelte'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
@@ -542,13 +543,12 @@
 {#snippet markdown(text, key, user = false, blocks = parseMarkdown(text))}
   {#each blocks as block, bi}
     {#if block.type === 'table'}
-      <div role="region" aria-label="Table" aria-description="Scroll horizontally to view additional columns" tabindex="0" class="my-4 max-w-full min-w-0 overflow-x-auto rounded-xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-cyan-400">
+      <TableScroll>
         <table class="w-max min-w-full border-collapse text-[14px] leading-6">
-          <caption class="caption-top text-left px-3 py-1.5 text-[12px] text-gray-400">Scroll sideways to see all columns</caption>
           <thead class="bg-white/[0.035]"><tr>{#each block.headers as header,column}<th scope="col" style:text-align={block.align[column] || 'left'} class="{compactTableColumn(header) ? 'min-w-[2.5rem]' : 'min-w-[7rem]'} max-w-[28rem] whitespace-normal break-words px-3 py-2.5 border-b border-white/10 align-top font-medium text-gray-200">{@render inline(header)}</th>{/each}</tr></thead>
           <tbody>{#each block.rows as row}<tr class="border-b border-white/[0.06] last:border-b-0 even:bg-white/[0.015]">{#each row as cell,column}<td style:text-align={block.align[column] || 'left'} class="{compactTableColumn(block.headers[column]) ? 'min-w-[2.5rem]' : 'min-w-[7rem]'} max-w-[28rem] whitespace-normal break-words px-3 py-2.5 align-top text-gray-300">{@render inline(cell)}</td>{/each}</tr>{/each}</tbody>
         </table>
-      </div>
+      </TableScroll>
     {:else if block.type === 'preformatted'}
       <pre aria-label="Plain text table" tabindex="0" style="tab-size:8" class="my-4 max-w-full overflow-x-auto rounded-xl border border-white/10 bg-white/[0.025] p-3 font-mono text-[13px] leading-6 whitespace-pre">{block.text}</pre>
     {:else if block.type === 'code'}

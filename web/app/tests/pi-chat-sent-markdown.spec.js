@@ -77,3 +77,43 @@ test('sent prose preserves unfenced indentation and repeated spaces alongside Ma
  await expect(body.locator('strong')).toHaveText('Configuration');await expect(body.locator('p')).toHaveCSS('white-space','pre-wrap')
  const rendered=await body.innerText();expect(rendered).toContain('\n    a: 1\n      b: 2\nlabel:    spaced')
 })
+
+test('table scroll control stays visible and hint stays fixed while scrolling',async({page})=>{
+ await page.setViewportSize({width:390,height:900});const conversation={...snapshot,messages:[{id:'wide',role:'user',text:fixture.text}]}
+ await page.addInitScript(s=>{window.EventSource=class{addEventListener(t,cb){if(t==='snapshot')setTimeout(()=>cb({data:JSON.stringify(s)}),0)}close(){}}},conversation)
+ await setup(page,{conversation});const region=page.getByRole('region',{name:'Table',exact:true}),bar=page.getByRole('slider',{name:'Scroll table horizontally'}),hint=page.getByText('Scroll sideways to see all columns',{exact:true})
+ await expect(bar).toBeVisible();const before=await hint.boundingBox()
+ await bar.focus();await bar.press('ArrowRight');await expect.poll(()=>region.evaluate(el=>el.scrollLeft)).toBeGreaterThanOrEqual(24);await bar.press('End')
+ await expect.poll(()=>region.evaluate(el=>el.scrollLeft)).toBeGreaterThan(100)
+ expect((await hint.boundingBox()).x).toBe(before.x);await expect(hint).toBeVisible();await expect(bar).toBeVisible()
+ await region.evaluate(el=>el.scrollLeft=0);await expect.poll(()=>bar.inputValue()).toBe('0')
+ await bar.press('End');await page.screenshot({path:'.artifacts/table-persistent-scroll-mobile.png'})
+ await page.setViewportSize({width:1280,height:900});await expect(hint).toBeVisible();await expect(bar).toBeVisible()
+ await page.screenshot({path:'.artifacts/table-persistent-scroll-desktop.png'})
+})
+
+test('fitting tables omit scroll chrome and detect later content growth',async({page})=>{
+ await page.setViewportSize({width:390,height:900});const conversation={...snapshot,messages:[{id:'fits',role:'assistant',text:'| A | B |\n|---|---|\n| One | Two |'}]}
+ await page.addInitScript(s=>{window.EventSource=class{addEventListener(t,cb){if(t==='snapshot')setTimeout(()=>cb({data:JSON.stringify(s)}),0)}close(){}}},conversation)
+ await setup(page,{conversation});const region=page.getByRole('region',{name:'Table',exact:true}),bar=page.getByRole('slider',{name:'Scroll table horizontally'})
+ await expect(region).toBeVisible();await expect(bar).toHaveCount(0)
+ await region.locator('table').evaluate(el=>el.style.minWidth='900px')
+ await expect(bar).toBeVisible()
+ await bar.fill('200');await expect.poll(()=>region.evaluate(el=>el.scrollLeft)).toBe(200)
+ await region.locator('table').evaluate(el=>el.style.minWidth='')
+ await expect(bar).toHaveCount(0);await expect(page.getByText('Scroll sideways to see all columns',{exact:true})).toHaveCount(0)
+})
+
+test('touch table scroll control has a full-height target and percentage label',async({browser})=>{
+ const context=await browser.newContext({viewport:{width:390,height:900},hasTouch:true,isMobile:true});const page=await context.newPage()
+ try{
+  const conversation={...snapshot,messages:[{id:'touch',role:'user',text:fixture.text}]}
+  await page.addInitScript(s=>{window.EventSource=class{addEventListener(t,cb){if(t==='snapshot')setTimeout(()=>cb({data:JSON.stringify(s)}),0)}close(){}}},conversation)
+  await setup(page,{conversation});const bar=page.getByRole('slider',{name:'Scroll table horizontally'})
+  await expect(bar).toHaveCSS('height','44px');await expect(bar).toHaveAttribute('aria-valuetext','0% scrolled')
+  const box=await bar.boundingBox();await page.touchscreen.tap(box.x+box.width-10,box.y+box.height/2)
+  await expect.poll(async()=>Number(await bar.inputValue())).toBeGreaterThan(100)
+  await expect(bar).toHaveAttribute('aria-valuetext',/\d+% scrolled/)
+  await page.screenshot({path:'.artifacts/table-persistent-scroll-touch.png'})
+ }finally{await context.close()}
+})

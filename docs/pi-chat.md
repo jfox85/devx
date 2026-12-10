@@ -94,7 +94,10 @@ directory; project files cannot select executable update code.
   Bare `/mcp`, login/logout and unsupported MCP arguments are rejected in Chat
   with a Terminal instruction; Chat does not emulate arbitrary extension widgets.
 - Sent messages render Markdown, including tables, lists, headings and fenced code.
-  Copy retains the original source. Wide tables scroll within the message.
+  Copy retains the original source. Wide tables scroll within the message, with
+  a persistent horizontal control and a hint that stays in place. The same
+  control appears in Markdown artifact previews. It supports dragging, touch,
+  arrow/Page keys and Home/End; fitting tables omit the extra controls.
 - Agent Library file links in completed Pi responses appear in a per-response
   gallery. Images, HTML, PDF and Markdown open in the fullscreen viewer with
   arrows and a thumbnail strip. The DevX host must be signed in using the
