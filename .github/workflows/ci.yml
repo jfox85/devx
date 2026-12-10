@@ -70,17 +70,22 @@ jobs:
         sudo apt-get install -y tmux
         pip install --user tmuxp
     
+    - name: Set up Python (macOS)
+      if: matrix.os == 'macos-15-intel'
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.14'
+
     - name: Install dependencies (macOS)
       if: matrix.os == 'macos-15-intel'
       run: |
         brew install tmux
-        # Use pipx to install tmuxp in an isolated environment. Pin the
-        # interpreter: tmuxp's argparse help formatter crashes at startup
-        # under Python 3.15 (AttributeError: 'NoneType' object has no
-        # attribute 'reset'), which Homebrew's pipx picks up by default.
-        brew install pipx python@3.14
-        pipx install --python "$(brew --prefix python@3.14)/bin/python3.14" tmuxp
-        tmuxp --version
+        # Avoid Homebrew's Python/pipx upgrades and Python 3.15's
+        # incompatible argparse formatter. Keep tmuxp isolated.
+        python -m venv "$RUNNER_TEMP/devx-tmuxp"
+        "$RUNNER_TEMP/devx-tmuxp/bin/python" -m pip install tmuxp
+        echo "$RUNNER_TEMP/devx-tmuxp/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/devx-tmuxp/bin/tmuxp" --version
     
     # Node runs the Pi bridge's fault-injection suite (piagent); required so
     # a missing Node fails instead of silently skipping it.
