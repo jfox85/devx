@@ -18,6 +18,7 @@
     const direction = {ArrowLeft:-1, ArrowDown:-1, ArrowRight:1, ArrowUp:1, PageDown:1, PageUp:-1}[event.key]
     if (!direction) return
     event.preventDefault()
+    event.stopPropagation()
     viewport.scrollLeft = Math.max(0, Math.min(maximum, position + direction * Math.max(24, width * (event.key.startsWith('Page') ? 0.9 : 0.1))))
     measure()
   }
@@ -31,7 +32,7 @@
 </script>
 <div class="table-shell">
   {#if maximum > 1}<div class="scroll-hint">Scroll sideways to see all columns</div>{/if}
-  <div bind:this={viewport} role="region" aria-label="Table" aria-description="Scroll horizontally to view additional columns" tabindex="0" class="table-viewport" on:scroll={measure}>
+  <div bind:this={viewport} role="region" aria-label="Table" aria-description="Scroll horizontally to view additional columns" tabindex="0" class="table-viewport" on:scroll={measure} on:keydown={(event) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) event.stopPropagation() }}>
     {@render children()}
   </div>
   {#if maximum > 1}

@@ -138,3 +138,18 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
  mkdirSync('.artifacts',{recursive:true});await page.screenshot({path:'.artifacts/library-markdown-budget-390.png'})
  await page.keyboard.press('Escape');await expect(dialog).toBeHidden()
  })
+
+test('table keys scroll the table without switching gallery files',async({page})=>{
+ await page.setViewportSize({width:390,height:844})
+ const row='| '+Array.from({length:12},(_,i)=>'Column '+i).join(' | ')+' |', markdown=row+'\n|'+Array(12).fill('---').join('|')+'|\n'+row
+ await setup(page,{conversation:{...snapshot,messages:[{id:'a1',role:'assistant',text:'[Report](https://agentlibrary.croutonhq.com/team/demo/a/art_report) [Other](https://agentlibrary.croutonhq.com/team/demo/a/art_other)'}]},contentHandler:async(route,key)=>{if(key!=='report')return false;await route.fulfill({contentType:'text/markdown',body:markdown});return true}})
+ await page.getByRole('button',{name:'Preview Report',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'artifact viewer'}),bar=dialog.getByRole('slider',{name:'Scroll table horizontally'}),table=dialog.getByRole('region',{name:'Table',exact:true})
+ await expect(bar).toBeVisible();await bar.focus();await bar.press('ArrowRight')
+ await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Report')
+ await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0)
+ await bar.press('Home');await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBe(0)
+ await table.focus();await table.press('ArrowRight');await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0)
+ await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Report')
+ await dialog.focus();await dialog.press('ArrowRight');await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Other response')
+})

@@ -86,6 +86,7 @@
   }
 
   function handleKeydown(e) {
+    if (e.defaultPrevented) return
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose() }
     else if (trapTab(e, root)) return
     else if (e.key === 'ArrowLeft' && kind !== 'video') { e.preventDefault(); go(-1) }
