@@ -55,11 +55,13 @@ syncBuiltinESMExports();
 // ---- controllable clock (backoff) ----
 // Re-based per test (in withEnv) so offsets never leak between tests. It
 // still advances with real time: the bridge's lock deadline loop needs a
-// moving clock. Backoff windows are only asserted right after an attempt.
+// moving clock. Tests that assert a backoff window can freeze wall time
+// while still moving the clock explicitly with advance().
 const realNow = Date.now.bind(Date);
 let clockBase = 0;
 let clockOffset = 0;
-Date.now = () => realNow() + clockBase + clockOffset;
+let frozenNow;
+Date.now = () => (frozenNow ?? realNow()) + clockBase + clockOffset;
 const advance = (ms) => {
 	clockOffset += ms;
 };
@@ -202,8 +204,10 @@ function withEnv(name, fn) {
 		clearFaults();
 		clockBase = 0;
 		clockOffset = 0;
+		frozenNow = undefined;
 		const env = makeRoot();
 		t.after(() => {
+			frozenNow = undefined;
 			clearFaults();
 			fs.rmSync(env.root, { recursive: true, force: true });
 		});
@@ -358,6 +362,10 @@ for (const [label, arm] of publishFaults) {
 		const second = addTask(env.dir, 2, "second");
 		const b = await startBridge(env);
 		deliverAndAccept(b);
+		// These cases assert retry backoff before explicitly advancing it.
+		// Slow disk I/O on CI must not expire the delay between assertions.
+		// Lock faults here are EACCES (immediate), not EEXIST timeout loops.
+		frozenNow = realNow();
 		arm();
 		b.finishTurn("the answer");
 		// Whatever the fault, nothing else is dispatched and the task is not
