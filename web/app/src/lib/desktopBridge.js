@@ -91,3 +91,9 @@ export function notify(title, body, onError) {
   binding(title, body).catch(() => onError?.())
   return true
 }
+
+// Awaitable variant for artifact actions, which surface native failures inline.
+export function openExternalResult(url) {
+  const binding = host()?.OpenExternal
+  return typeof binding === 'function' ? Promise.resolve().then(() => binding(url)) : null
+}

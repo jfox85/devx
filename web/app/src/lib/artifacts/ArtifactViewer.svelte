@@ -5,6 +5,8 @@
   import { onMount, tick } from 'svelte'
   import { trapTab } from '../focusTrap.js'
   import ArtifactThumbnail from './ArtifactThumbnail.svelte'
+  import MarkdownPreview from './MarkdownPreview.svelte'
+  import PDFPreview from './PDFPreview.svelte'
   import { renderKind, isViewable, neighborIndex, indexOfID } from './artifactKinds.js'
   import { openArtifactExternally, downloadArtifactFile } from './artifactActions.js'
 
@@ -28,6 +30,8 @@
   let actualSize = false
   let text = ''
   let textFor = ''
+  let textRequest=0
+  let textError = ''
   let status = ''
   let statusTimer
   let root
@@ -40,17 +44,19 @@
   $: prevIndex = neighborIndex(items, index, -1)
   $: nextIndex = neighborIndex(items, index, 1)
   $: hasNeighbors = prevIndex !== -1 && prevIndex !== index
-  $: if (current && kind === 'text' && textFor !== current.id) loadText(current)
+  $: if (current && kind === 'text' && textFor !== current.id+'|'+current.url) loadText(current)
 
   async function loadText(a) {
-    textFor = a.id
-    text = 'loading…'
+    const request=++textRequest
+    textFor = a.id+'|'+a.url
+    text = 'loading…';textError=''
     try {
       const res = await fetch(a.url, { credentials: 'same-origin' })
-      const body = res.ok ? await res.text() : `Failed to load (${res.status}).`
-      if (textFor === a.id) text = body
+      if(!res.ok)throw new Error('Failed to load preview')
+      const body = await res.text()
+      if (request===textRequest && textFor===a.id+'|'+a.url) {text = body;textError=''}
     } catch {
-      if (textFor === a.id) text = 'Failed to load preview.'
+      if (request===textRequest && textFor===a.id+'|'+a.url) {text='';textError='Preview couldn’t be loaded.'}
     }
   }
 
@@ -65,7 +71,7 @@
     currentID = item.id
     actualSize = false
     failedURL = ''
-    tick().then(() => root?.querySelector('[aria-current="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'}))
+    tick().then(() => { root?.querySelector('[aria-current="true"]')?.scrollIntoView({block:'nearest',inline:'nearest'}); if(!root?.contains(document.activeElement)||!document.activeElement?.getClientRects().length)root?.focus({preventScroll:true}) })
   }
 
   function flash(message) {
@@ -80,6 +86,7 @@
   }
 
   function handleKeydown(e) {
+    if (e.defaultPrevented) return
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose() }
     else if (trapTab(e, root)) return
     else if (e.key === 'ArrowLeft' && kind !== 'video') { e.preventDefault(); go(-1) }
@@ -123,7 +130,7 @@
 >
   <div class="shrink-0 flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 border-b border-white/10 bg-black/60">
     <div class="flex-1 min-w-0">
-      <div class="text-sm truncate" data-testid="artifact-viewer-title">{current?.title || ''}</div>
+      <div class="text-sm truncate" aria-live="polite" aria-label={(current?.title||'')+' · '+(index+1)+' of '+items.length} data-testid="artifact-viewer-title">{current?.title || ''}</div>
       <div class="text-[11px] text-gray-400 truncate">{current?.file || ''}{hasNeighbors ? ` · ${index + 1}/${items.length}` : ''}</div>
     </div>
     {#if kind === 'image'}
@@ -163,15 +170,19 @@
           <video on:error={() => failedURL=current.url} src={current.url} controls playsinline class="max-w-full max-h-full"></video>
         </div>
       {/key}
+    {:else if current.externalLibrary && current.file?.toLowerCase().endsWith('.pdf')}
+      {#key current.id}<PDFPreview url={current.url}/>{/key}
     {:else if kind === 'html' || kind === 'iframe'}
-      <iframe title={current.title} src={current.url} sandbox="" class="absolute inset-0 w-full h-full border-0 bg-white"></iframe>
+      {#key current.id}<iframe title={current.title} src={current.url} sandbox="" class="absolute inset-0 w-full h-full border-0 bg-white"></iframe>{/key}
+    {:else if kind === 'text' && textError}
+      <div class="h-full flex flex-col items-center justify-center gap-3 p-6" role="status"><p>{textError}</p><button class="viewer-btn" on:click={()=>loadText(current)}>Retry preview</button><button class="viewer-btn" on:click={()=>run(openArtifactExternally)}>Open original file</button></div>
     {:else if kind === 'text'}
-      <pre class="absolute inset-0 overflow-auto text-xs sm:text-sm font-mono whitespace-pre-wrap p-4 text-gray-200">{text}</pre>
+      {#if current.type === 'markdown'}<div class="absolute inset-0 overflow-auto"><MarkdownPreview {text}/></div>{:else}<pre class="absolute inset-0 overflow-auto text-xs sm:text-sm font-mono whitespace-pre-wrap p-4 text-gray-200">{text}</pre>{/if}
     {/if}
 
     {#if hasNeighbors && kind !== 'video'}
-      <button class="nav-btn left-1 sm:left-3" aria-label="previous artifact" on:click={() => go(-1)}>‹</button>
-      <button class="nav-btn right-1 sm:right-3" aria-label="next artifact" on:click={() => go(1)}>›</button>
+      <button class="nav-btn left-1 sm:left-3" class:document-nav={kind!=='image'} aria-label="previous artifact" on:click={() => go(-1)}>‹</button>
+      <button class="nav-btn right-1 sm:right-3" class:document-nav={kind!=='image'} aria-label="next artifact" on:click={() => go(1)}>›</button>
     {/if}
   </div>
 
@@ -223,6 +234,7 @@
   .filmstrip-item { width:76px; padding:2px; border:2px solid transparent; border-radius:10px; flex-shrink:0; }
   .filmstrip-item[aria-current="true"] { border-color:#67e8f9; background:#67e8f91a; }
   .filmstrip-item:hover { border-color:#64748b; }
+  @media(max-width:639px) { .document-nav{display:none} }
   @media(max-width:480px) { .gallery-footer { gap:4px; padding:5px; } .filmstrip-item { width:64px; } }
 
 </style>

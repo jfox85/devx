@@ -59,6 +59,21 @@ export default function (pi: any) {
     tokensBefore: event.preparation.tokensBefore,
   }}));
   const show = (text: string) => pi.sendMessage({ customType: "expanded-e2e", content: text, display: true });
+  // Isolated stand-in for Pi's built-in MCP command: select + notify, no model turn.
+  pi.registerCommand("mcp", { description: "Manage isolated MCP fixture", handler: async (args: string, ctx: any) => {
+    const [action, name] = args.split(/\s+/);
+    if(action !== "reconnect") { ctx.ui.notify("Use /mcp reconnect [server]", "warning"); return; }
+    const selected = name || await ctx.ui.select("Choose an MCP server", ["fixture", "unavailable"]);
+    if(!selected) return;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    ctx.ui.notify(selected === "fixture" ? 'Reconnected to MCP server "fixture" (connected · 2 tools).' : 'MCP fixture reconnect failed.', selected === "fixture" ? "info" : "error");
+  }});
+  pi.registerCommand("notification-audit", { description: "Verify notification entries stay out of model context", handler: async (_args: string, ctx: any) => {
+    const { buildSessionContext } = await import("@earendil-works/pi-coding-agent");
+    const messages = buildSessionContext(ctx.sessionManager.getBranch()).messages;
+    if(JSON.stringify(messages).includes('Reconnected to MCP server') || JSON.stringify(messages).includes('MCP fixture reconnect failed.')) throw new Error('Command notification leaked into model context');
+    show('COMMAND_CONTEXT_EXCLUDED:true');
+  }});
   pi.registerCommand("e2e-confirm", { description: "Ask an inline confirmation", handler: async (_args: string, ctx: any) => {
     const answer = await ctx.ui.confirm("Approve the preview?", "This is an isolated test question, not a real permission grant.");
     show(`CONFIRM_RESULT:${answer}`);

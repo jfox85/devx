@@ -18,6 +18,7 @@ export default defineConfig({
       'src/lib/stores/sessionUiState.test.js',
       'src/lib/artifacts/artifactKinds.test.js',
       'src/lib/artifacts/artifactLinks.test.js',
+      'src/lib/artifacts/libraryLinks.test.js',
     ],
   },
 })

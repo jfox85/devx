@@ -1,0 +1,9 @@
+{
+  "provenance": {
+    "kind": "sanitized real Pi user message excerpt",
+    "session_date": "2026-04-27",
+    "message_id": "cd49306b",
+    "redactions": "Product identifiers and surrounding private plan omitted; table excerpt retains original Markdown structure. Surrounding examples shortened for deterministic coverage."
+  },
+  "text": "# Extension review\n\n**Status:** Draft\n\n| # | Decision | Choice | Rationale |\n|---|----------|--------|-----------|\n| 1 | Extension framework | **WXT** | Active maintenance, Vite, framework-agnostic, smaller bundles. Plasmo in maintenance mode. |\n| 2 | Push connection | **Polling + on-demand WebSocket** | Polling handles MV3 constraints. WebSocket for active 2FA flows. |\n| 3 | Content script | **All pages** | Required for snippet triggers. Standard for text expansion tools. |\n\n- Review the **framework** choice.\n- Keep `configuration` literal.\n\n> Review before implementation.\n\n```text\n| this | stays literal |\n```"
+}
