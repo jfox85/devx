@@ -118,6 +118,12 @@ try {
  await expect(page.getByText('Error: MCP fixture reconnect failed.',{exact:true})).toBeVisible();
  await page.getByText('Error: MCP fixture reconnect failed.',{exact:true}).screenshot({path:join(outputDir,'mcp-reconnect-error-mobile.png')});
  expect((await snapshot()).messages.filter(message=>message.role==='user')).toHaveLength(beforeMcp);
+ await page.reload();
+ await page.getByRole('button',{name:/^Pi chat live e2e/}).click();
+ await expect(page.getByText('Command result: Reconnected to MCP server "fixture" (connected · 2 tools).',{exact:true})).toBeVisible();
+ await expect(page.getByText('Error: MCP fixture reconnect failed.',{exact:true})).toBeVisible();
+ await submit('/notification-audit');
+ await expect(page.getByText('COMMAND_CONTEXT_EXCLUDED:true',{exact:true})).toBeVisible();
  progress('EXPANDED: MCP reconnect selection, success and failure visible without a model prompt');
 
  // Apply model + thinking together; this catches admitted-vs-completed

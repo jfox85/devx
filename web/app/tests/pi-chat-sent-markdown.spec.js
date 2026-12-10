@@ -69,3 +69,11 @@ test('optimistic sent message renders Markdown table while preserving send paylo
  await expect(page.getByRole('table')).toHaveCount(1);await expect(page.getByRole('columnheader')).toHaveCount(4)
  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
 })
+
+test('sent prose preserves unfenced indentation and repeated spaces alongside Markdown',async({page})=>{
+ const text='**Configuration**\nconfig:\n    a: 1\n      b: 2\nlabel:    spaced',conversation={...snapshot,messages:[{id:'user-indent',role:'user',text}]}
+ await page.addInitScript(snapshot=>{window.EventSource=class{addEventListener(type,callback){if(type==='snapshot')setTimeout(()=>callback({data:JSON.stringify(snapshot)}),0)}close(){}}},conversation)
+ await setup(page,{conversation});const body=page.locator('[data-message-id="user-indent"] [data-message-text]')
+ await expect(body.locator('strong')).toHaveText('Configuration');await expect(body.locator('p')).toHaveCSS('white-space','pre-wrap')
+ const rendered=await body.innerText();expect(rendered).toContain('\n    a: 1\n      b: 2\nlabel:    spaced')
+})

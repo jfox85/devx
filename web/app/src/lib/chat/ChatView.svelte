@@ -64,7 +64,7 @@
     return [...found.values()]
   }
   function compactTableColumn(header) { return header.length===1 && header[0].type==='text' && /^(#|id|no\.?)$/i.test(header[0].text.trim()) }
-  function wideUserMessage(text) { return parseMarkdown(text).some(block => ['table','preformatted','code'].includes(block.type)) }
+  function wideUserMessage(blocks) { return blocks.some(block => ['table','preformatted','code'].includes(block.type)) }
   function wakeArtifacts() { refreshArtifacts() }
   function openChatArtifact(artifact) {
     artifactViewerID = artifact.id
@@ -539,8 +539,8 @@
   {/each}
 {/snippet}
 
-{#snippet markdown(text, key, user = false)}
-  {#each parseMarkdown(text) as block, bi}
+{#snippet markdown(text, key, user = false, blocks = parseMarkdown(text))}
+  {#each blocks as block, bi}
     {#if block.type === 'table'}
       <div role="region" aria-label="Table" aria-description="Scroll horizontally to view additional columns" tabindex="0" class="my-4 max-w-full min-w-0 overflow-x-auto rounded-xl border border-white/10 bg-white/[0.02] focus-visible:outline-2 focus-visible:outline-cyan-400">
         <table class="w-max min-w-full border-collapse text-[14px] leading-6">
@@ -579,7 +579,7 @@
     {:else if block.type === 'hr'}
       <hr class="my-5 border-white/[0.06]" />
     {:else}
-      <p class="my-3 first:mt-0 last:mb-0">{@render inline(block.inline)}</p>
+      <p class="my-3 first:mt-0 last:mb-0" class:whitespace-pre-wrap={user}>{@render inline(block.inline)}</p>
     {/if}
   {/each}
 {/snippet}
@@ -756,8 +756,9 @@
               </div>
             </details>
           {:else if item.message.role === 'user'}
+            {@const userBlocks = parseMarkdown(item.message.text)}
             <article class="flex flex-col items-end" aria-label="Your message" data-message-id={item.message.id} tabindex="-1">
-              <div class="{wideUserMessage(item.message.text) ? 'w-full max-w-full' : 'max-w-[85%]'} min-w-0 rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] break-words space-y-2">
+              <div class="{wideUserMessage(userBlocks) ? 'w-full max-w-full' : 'max-w-[85%]'} min-w-0 rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] text-gray-50 text-[16px] leading-[1.5] break-words space-y-2">
                 {#if sentImages(item.message).length}
                   <div use:observeMessageImages={{message:item.message,owner:imageOwnerStamp}} role="group" aria-label="Attached images" class={'grid gap-2 max-w-full '+(sentImages(item.message).length>1?'grid-cols-2 w-72':'grid-cols-1 w-56')}>
                     {#each sentImages(item.message) as image (image.index)}
@@ -773,7 +774,7 @@
                     {/each}
                   </div>
                 {/if}
-                {#if item.message.text}<div data-message-text>{@render markdown(item.message.text,item.id,true)}</div>{@render messageArtifactCards(item.message.text,true)}{/if}
+                {#if item.message.text}<div data-message-text>{@render markdown(item.message.text,item.id,true,userBlocks)}</div>{@render messageArtifactCards(item.message.text,true)}{/if}
               </div>
               {@render messageFooter(item.message, item.id, true)}
             </article>
@@ -846,11 +847,12 @@
         {/if}
 
         {#if s.echo}
+          {@const echoBlocks = parseMarkdown(s.echo.text)}
           <!-- Optimistic echo until the snapshot shows the message. -->
           <div class="flex justify-end">
-            <div class="{wideUserMessage(s.echo.text) ? 'w-full max-w-full' : 'max-w-[85%]'} rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] opacity-70 text-gray-100 text-[16px] leading-[1.5] break-words min-w-0">
+            <div class="{wideUserMessage(echoBlocks) ? 'w-full max-w-full' : 'max-w-[85%]'} rounded-[20px] rounded-br-md px-4 py-2.5 bg-[#1c2638] opacity-70 text-gray-100 text-[16px] leading-[1.5] break-words min-w-0">
               {#if s.echo.images?.length}<div class="flex flex-wrap gap-2 mb-2">{#each s.echo.images as image,index}<img src={'data:'+image.mimeType+';base64,'+image.data} alt={'Sending image '+(index+1)} class="w-28 h-24 max-w-full object-contain rounded-lg bg-black/20" />{/each}</div>{/if}
-              {@render markdown(s.echo.text,'sending',true)}
+              {@render markdown(s.echo.text,'sending',true,echoBlocks)}
               <div class="mt-1 text-[12px] text-gray-400 text-right">
                 {s.pending?.status === 'unknown' ? 'delivery unknown' : s.pending ? 'sending…' : 'delivered'}
               </div>

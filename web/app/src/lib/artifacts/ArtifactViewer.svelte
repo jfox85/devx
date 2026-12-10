@@ -30,6 +30,7 @@
   let actualSize = false
   let text = ''
   let textFor = ''
+  let textRequest=0
   let textError = ''
   let status = ''
   let statusTimer
@@ -43,18 +44,19 @@
   $: prevIndex = neighborIndex(items, index, -1)
   $: nextIndex = neighborIndex(items, index, 1)
   $: hasNeighbors = prevIndex !== -1 && prevIndex !== index
-  $: if (current && kind === 'text' && textFor !== current.id) loadText(current)
+  $: if (current && kind === 'text' && textFor !== current.id+'|'+current.url) loadText(current)
 
   async function loadText(a) {
-    textFor = a.id
+    const request=++textRequest
+    textFor = a.id+'|'+a.url
     text = 'loading…';textError=''
     try {
       const res = await fetch(a.url, { credentials: 'same-origin' })
       if(!res.ok)throw new Error('Failed to load preview')
       const body = await res.text()
-      if (textFor === a.id) text = body
+      if (request===textRequest && textFor===a.id+'|'+a.url) {text = body;textError=''}
     } catch {
-      if (textFor === a.id) {text='';textError='Preview couldn’t be loaded.'}
+      if (request===textRequest && textFor===a.id+'|'+a.url) {text='';textError='Preview couldn’t be loaded.'}
     }
   }
 

@@ -203,7 +203,7 @@ export class ChatSession {
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
     this.receiptPath=receiptPath;this.queueOwner=queueOwner;this.queuePath=join(dirname(receiptPath),'owned-'+createHash('sha256').update(queueOwner+'\0'+this.sessionId).digest('hex').slice(0,32)+'.queue.json');this.settledReady=ctx.isIdle();this.followups=[];this.queuePaused=false;this.disposed=false;this.queueTimer=null; this.receipts={}; this.revision=1; this.live=[];
     this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];this.imageSources=new Map();
-    this.commandRequests=new Set();this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
+    this.commandRequests=new Map();this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
     this.syncHistory();if(!this.readOnly){this.restoreQueue();this.installQuestions(ctx);}
     this.subagentObserver=new SubagentObserver(pi,{getContext:()=>this.ctx,randomId:randomUUID,onChange:()=>{this.revision++;}});
     this.subagentObserver.hydrate(ctx.sessionManager.getBranch());this.subagentObserver.start(ctx);
@@ -269,6 +269,7 @@ export class ChatSession {
     this.imagePriorSources=this.imageSources;this.imageSources=new Map();
     this.history = this.ctx.sessionManager.getBranch().flatMap(entry => {
       const timestamp=timestampOf(undefined,entry.timestamp);
+      if(entry.type==='custom'&&entry.customType==='devx-command-result'&&typeof entry.data?.text==='string'&&typeof entry.data?.request_id==='string')return [{id:entry.id,role:'assistant',text:noticeString(entry.data.text,8192)||'',...(timestamp?{timestamp}:{})}];
       if (entry.type === 'message') return [this.message(entry.message, entry.id, entry.timestamp)];
       if (entry.type === 'custom_message' && entry.display) return [this.message({role:'custom',content:entry.content,customType:entry.customType,details:entry.details,display:entry.display},entry.id,entry.timestamp)];
       if (entry.type === 'compaction' || entry.type === 'branch_summary') return [{id:entry.id,role:'assistant',...(timestamp ? {timestamp} : {}),text:`[${entry.type === 'compaction' ? 'Context compacted' : 'Branch summary'}]\n${entry.summary ?? ''}`}];
@@ -445,7 +446,7 @@ export class ChatSession {
     const names=new Set(builtins.map(c=>c.name));
     for(const command of this.pi.getCommands?.()??[]) {
       if(!command||!COMMAND_NAME.test(command.name??'')||command.name===DISPATCH_COMMAND||names.has(command.name)) continue;
-      names.add(command.name);builtins.push({name:command.name,description:String(command.description??'').slice(0,600),source:['extension','prompt','skill'].includes(command.source)?command.source:'extension',native:true,...(command.name==='mcp'?{usage:'/mcp [reconnect|login|logout] [server]',argument_hint:'[reconnect|login|logout] [server]'}:{})});
+      names.add(command.name);builtins.push({name:command.name,description:String(command.description??'').slice(0,600),source:['extension','prompt','skill'].includes(command.source)?command.source:'extension',native:true,...(command.name==='mcp'?{usage:'/mcp reconnect [server]',argument_hint:'reconnect [server]'}:{})});
     }
     return builtins;
   }
@@ -486,12 +487,18 @@ export class ChatSession {
       const original=ui.notify;
       const wrapper=(message,type)=>{
         const id=this.origin.getStore(),entry=id&&this.receipts[id];
-        if(!this.disposed&&entry&&this.commandRequests.has(id)&&typeof message==='string') {
+        if(!this.disposed&&entry&&this.ctx.sessionManager.getSessionId()===this.sessionId&&(this.commandRequests.get(id)??0)>Date.now()&&typeof message==='string') {
           const text=noticeString(message,8192);
           if(text){
-            if(type==='error')this.complete(id,'rejected',text);
+            // Warnings may precede the final reconnect result. Stop attribution
+            // after the first informational/error result or the deadline.
+            if(type!=='warning')this.commandRequests.delete(id);
+            if(type==='error'&&entry.receipt.state==='unknown')this.complete(id,'rejected',text);
             const content=`${type==='error'?'Error':type==='warning'?'Notice':'Command result'}: ${text}`;
-            try{this.pi.sendMessage?.({customType:'devx-command-result',content,display:true,details:{request_id:id}},{triggerTurn:false});}catch{this.complete(id,'unknown','Command output could not be shown in Chat. Check Terminal before retrying.');}
+            try{
+              if(typeof this.pi.appendEntry!=='function')throw new Error('Custom entries unavailable');
+              this.pi.appendEntry('devx-command-result',{text:content,request_id:id});
+            }catch{if(entry.receipt.state==='unknown')this.complete(id,'unknown','Command output could not be shown in Chat. Check Terminal before retrying.');}
             this.revision++;
           }
         }
@@ -537,7 +544,7 @@ export class ChatSession {
   }
   dispose() {
     this.subagentObserver?.dispose();
-    this.disposed=true;if(this.queueTimer)clearInterval(this.queueTimer);this.queueTimer=null;if(!this.readOnly){try{this.ctx.ui?.setStatus?.('devx-chat-queue',undefined)}catch{}}
+    this.disposed=true;this.commandRequests.clear();if(this.queueTimer)clearInterval(this.queueTimer);this.queueTimer=null;if(!this.readOnly){try{this.ctx.ui?.setStatus?.('devx-chat-queue',undefined)}catch{}}
     this.question?.answer(null);
     for(const {ui,kind,original,wrapper} of this.questionWrappers) if(ui[kind]===wrapper)ui[kind]=original;
     this.questionWrappers=[];
@@ -593,6 +600,7 @@ export class ChatSession {
       this.pi.setThinkingLevel(level);return;
     }
     if(command) {
+      if(command.name==='mcp'&&!/^reconnect(?:\s+[^\s]+)?$/.test(command.args))throw new Error('This MCP action requires Terminal. Use /mcp reconnect [server] in Chat.');
       const known=this.commands().find(x=>x.name===command.name);
       if(!known?.native)throw new Error('This command requires Terminal');
       // Expansion dispatches registered commands/skills/templates in Pi's own
@@ -643,7 +651,7 @@ export class ChatSession {
         if(q.prompt.kind==='input'&&c.value!==null&&(typeof c.value!=='string'||Buffer.byteLength(c.value)>65536))return reject('Input must be at most 64 KiB');
       } else if(['command','set_model','set_thinking'].includes(c.action)) {
         if(!idle())return reject('Wait until Pi is idle and its editor is empty');
-        if(c.action==='command'){const parsed=parseCommand(c.text);if(this.followups.length&&['new','compact'].includes(parsed?.name))return reject('Send or remove the queued follow-ups before starting a new conversation or compacting.');if(!parsed||!this.commands().some(x=>x.name===parsed.name&&x.native))return reject('This slash command requires Terminal or is unknown');}
+        if(c.action==='command'){const parsed=parseCommand(c.text);if(parsed?.name==='mcp'&&!/^reconnect(?:\s+[^\s]+)?$/.test(parsed.args))return reject('Use /mcp reconnect [server] in Chat. The MCP manager, authentication and other actions require Terminal.');if(this.followups.length&&['new','compact'].includes(parsed?.name))return reject('Send or remove the queued follow-ups before starting a new conversation or compacting.');if(!parsed||!this.commands().some(x=>x.name===parsed.name&&x.native))return reject('This slash command requires Terminal or is unknown');}
         if(c.action==='set_model'&&!(this.ctx.modelRegistry?.getAvailable?.()??[]).some(x=>x.provider===c.provider&&x.id===c.model_id))return reject('Choose an available Pi model');
         if(c.action==='set_thinking'&&!THINKING_LEVELS.includes(c.level))return reject('Invalid thinking level');
       } else return reject('Unsupported command');
@@ -670,7 +678,13 @@ export class ChatSession {
       } else if(c.action==='stop'){if(this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. It remains paused in this connection.';}}this.ctx.abort();receipt.state='accepted';this.persist();}
       else if(c.action==='answer'){this.question.answer(c.value);receipt.state='accepted';this.persist();}
       else {
-        if(c.action==='command'){this.commandRequests.add(c.request_id);if(this.commandRequests.size>200)this.commandRequests.delete(this.commandRequests.values().next().value);}
+        if(c.action==='command'){
+          const now=Date.now();
+          for(const [id,expires] of this.commandRequests)if(expires<=now)this.commandRequests.delete(id);
+          // Every tracked command owns a journal entry, so the 2,000-entry
+          // admission limit bounds this map without evicting live requests.
+          this.commandRequests.set(c.request_id,now+120000);
+        }
         this.controlPending=c.request_id;this.jobs.set(c.request_id,{command:c,dispatched:false,sent_at:Date.now()});
         this.origin.run(c.request_id,()=>this.pi.sendUserMessage(`/${DISPATCH_COMMAND} ${c.request_id}`,{expandPromptTemplates:true}));
       }

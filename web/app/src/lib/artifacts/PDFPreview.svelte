@@ -1,8 +1,6 @@
 <script>
  import {onMount,onDestroy,tick} from 'svelte'
- import {getDocument,GlobalWorkerOptions} from 'pdfjs-dist'
- import workerURL from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
- GlobalWorkerOptions.workerSrc=workerURL
+
  export let url
  let canvas,host,documentPDF,task,renderTask,controller=new AbortController(),dead=false,page=1,pages=0,error='',busy=true
  async function render(){
@@ -21,20 +19,24 @@
  async function load(){
   busy=true;error=''
   try{
+   const [{getDocument,GlobalWorkerOptions},{default:workerURL}]=await Promise.all([import('pdfjs-dist'),import('pdfjs-dist/build/pdf.worker.min.mjs?url')])
+   if(dead)return
+   GlobalWorkerOptions.workerSrc=workerURL
    const response=await fetch(url,{credentials:'same-origin',signal:controller.signal});if(!response.ok)throw Error('load')
    const bytes=await response.arrayBuffer();if(bytes.byteLength>32*1024*1024)throw Error('size')
    task=getDocument({data:bytes,enableXfa:false,isEvalSupported:false,useWasm:false,useWorkerFetch:false,maxImageSize:4000000,canvasMaxAreaInBytes:16000000})
    task.onPassword=()=>{error='Password-protected PDF. Use Open or Download above.';busy=false;task.destroy()}
-   documentPDF=await task.promise;if(dead){await documentPDF.destroy();return}
-   pages=documentPDF.numPages;if(pages>1000)throw Error('pages');await render()
-  }catch(e){if(!dead&&!error)error='This PDF could not be rendered. Use Open or Download above.';busy=false}
+   const loaded=await task.promise;if(dead){await loaded.destroy();return}
+   if(loaded.numPages>1000){await loaded.destroy();throw Error('pages')}
+   documentPDF=loaded;pages=loaded.numPages;await render()
+  }catch(e){documentPDF=null;pages=0;if(!dead&&!error)error='This PDF could not be rendered. Use Open or Download above.';busy=false}
  }
- function go(step){page=Math.max(1,Math.min(pages,page+step));render()}
+ function go(step){if(!documentPDF||busy||error||!pages)return;page=Math.max(1,Math.min(pages,page+step));render()}
  onMount(load)
  onDestroy(()=>{dead=true;controller.abort();renderTask?.cancel();task?.destroy()})
 </script>
 <div bind:this={host} class="pdf-preview">
- <div class="pdf-controls"><button disabled={busy||page===1} on:click={()=>go(-1)} aria-label="Previous PDF page">‹</button><span role="status">{pages?`Page ${page} of ${pages}`:'Loading PDF…'}</span><button disabled={busy||page===pages||!pages} on:click={()=>go(1)} aria-label="Next PDF page">›</button></div>
+ <div class="pdf-controls"><button disabled={busy||!!error||!pages||page===1} on:click={()=>go(-1)} aria-label="Previous PDF page">‹</button><span role="status">{error?'PDF unavailable':pages?`Page ${page} of ${pages}`:'Loading PDF…'}</span><button disabled={busy||!!error||page===pages||!pages} on:click={()=>go(1)} aria-label="Next PDF page">›</button></div>
  {#if error}<div class="pdf-error" role="alert">{error}</div>{/if}
  <div class="pdf-page"><canvas bind:this={canvas} aria-label={'PDF page '+page} role="img" hidden={!!error}></canvas></div>
 </div>

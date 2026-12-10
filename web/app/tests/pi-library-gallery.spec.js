@@ -8,12 +8,12 @@ const snapshot = { ...binding, revision: 1, state: 'idle', model: 'devx-faux/fau
   { id: 'a1', role: 'assistant', text: 'The same conversation in Chat.' },
 ] }
 
-async function setup(page, { available = true, conversation = snapshot, catalog = null, failOnce = false } = {}) {
+async function setup(page, { available = true, conversation = snapshot, catalog = null, failOnce = false, contentHandler = null } = {}) {
   let active = 0, failedOnce=false
   const terminalRequests = []
   const commandPosts = []
   await page.addInitScript(() => localStorage.setItem('devx_authed', '1'))
-  await page.route('**/api/**', route => {
+  await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
     let json = {}
     if (url.pathname === '/api/agent-library/file') {
@@ -21,6 +21,7 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
       const item={image:{title:'Screenshot',kind:'image',mime:'image/png'},report:{title:'Report',kind:'markdown',mime:'text/markdown'},html:{title:'HTML report',kind:'html',mime:'text/html'},pdf:{title:'PDF report',kind:'pdf',mime:'application/pdf'},other:{title:'Other response',kind:'markdown',mime:'text/markdown'}}[key]
       if(failOnce&&!failedOnce&&!url.searchParams.has('content')){failedOnce=true;return route.fulfill({status:502,body:'Temporarily unavailable'})}
       if(url.searchParams.has('content')){
+        if(contentHandler&&await contentHandler(route,key))return
         expect(url.searchParams.get('revision')).toBe('1')
         const body=key==='image'?'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="teal"/></svg>':key==='html'?'<h1>Safe HTML report</h1><script>document.body.dataset.scriptRan="yes";parent.postMessage("unsafe-preview-script","*")</script>':key==='pdf'?previewPDF:'# Report\n\n| A | B |\n|---|---|\n| One | Two |'
         return route.fulfill({contentType:key==='image'?'image/svg+xml':item.mime,headers:{'Content-Security-Policy':"sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"},body})
@@ -101,4 +102,39 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
  await page.getByRole('button',{name:'Preview Report',exact:true}).click()
  await expect(page.getByRole('table')).toBeVisible()
  expect(requests.commandPosts).toHaveLength(0)
+ })
+
+ test('a rejected 1001-page PDF cannot be navigated back into rendering',async({page})=>{
+ const large=readFileSync(new URL('./fixtures/library-overlimit.pdf',import.meta.url))
+ await setup(page,{conversation:{...snapshot,messages:[{id:'a1',role:'assistant',text:'[PDF](https://agentlibrary.croutonhq.com/team/demo/a/art_pdf)'}]},contentHandler:async(route,key)=>{if(key!=='pdf')return false;await route.fulfill({contentType:'application/pdf',body:large});return true}})
+ await page.getByRole('button',{name:'Preview PDF report',exact:true}).click()
+ await expect(page.getByRole('alert')).toBeVisible()
+ await expect(page.getByRole('button',{name:'Next PDF page',exact:true})).toBeDisabled()
+ await expect(page.getByRole('button',{name:'Previous PDF page',exact:true})).toBeDisabled()
+ await expect(page.getByRole('img',{name:'PDF page 1',exact:true})).toBeHidden()
+ })
+ test('a stale text failure cannot replace a successful revisit',async({page})=>{
+ let first=null,calls=0
+ await setup(page,{conversation:{...snapshot,messages:[{id:'a1',role:'assistant',text:'[Report](https://agentlibrary.croutonhq.com/team/demo/a/art_report) [Other](https://agentlibrary.croutonhq.com/team/demo/a/art_other)'}]},contentHandler:async(route,key)=>{if(key!=='report')return false;calls++;if(calls===1){first=route;return true};await route.fulfill({contentType:'text/markdown',body:'# Current content'});return true}})
+ await page.getByRole('button',{name:'Preview Report',exact:true}).click()
+ await expect.poll(()=>!!first).toBe(true)
+ await page.getByRole('button',{name:'View Other response',exact:true}).click()
+ await page.getByRole('button',{name:'View Report',exact:true}).click()
+ await expect(page.getByRole('heading',{name:'Current content',exact:true})).toBeVisible()
+ await first.fulfill({status:502,body:'Old failure'})
+ await expect(page.getByRole('heading',{name:'Current content',exact:true})).toBeVisible()
+ await expect(page.getByText('Preview couldn’t be loaded.',{exact:true})).toHaveCount(0)
+ })
+ test('large Markdown stays responsive with a bounded plain-text excerpt',async({page})=>{
+ await page.setViewportSize({width:390,height:844})
+ const source='+--+\n'.repeat(100000)
+ await setup(page,{conversation:{...snapshot,messages:[{id:'a1',role:'assistant',text:'[Report](https://agentlibrary.croutonhq.com/team/demo/a/art_report)'}]},contentHandler:async(route,key)=>{if(key!=='report')return false;await route.fulfill({contentType:'text/markdown',body:source});return true}})
+ await page.getByRole('button',{name:'Preview Report',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'artifact viewer'})
+ await expect(dialog.getByText('Large document: showing a plain-text excerpt. Open or download the file to read it all.',{exact:true})).toBeVisible()
+ const preview=dialog.getByLabel('Plain text document preview')
+ expect((await preview.textContent()).length).toBeLessThanOrEqual(128*1024)
+ expect((await preview.textContent()).split('\n').length).toBeLessThanOrEqual(2000)
+ mkdirSync('.artifacts',{recursive:true});await page.screenshot({path:'.artifacts/library-markdown-budget-390.png'})
+ await page.keyboard.press('Escape');await expect(dialog).toBeHidden()
  })

@@ -84,11 +84,15 @@ directory; project files cannot select executable update code.
 - Run `/mcp reconnect [server]` from Chat when Pi advertises the MCP command.
   Omitting the server lets Pi choose a sole/preferred server or ask through the
   shared selection prompt. Native command notifications appear as persistent
-  command-result messages, including reconnect failures. “Submitted” confirms
+  command-result entries, including reconnect failures. These entries are shown
+  in Chat history but excluded from model context. “Submitted” confirms
   dispatch, not successful completion: Pi's public command API is asynchronous.
   Notifications from unrelated Terminal commands and model turns are not copied.
-  The bare `/mcp` custom management screen and OAuth browser flows still use
-  Pi's native interfaces; Chat does not emulate arbitrary extension widgets.
+  Notification attribution expires after two minutes or the first informational/
+  error result (intermediate warnings can precede it). Submission receipts remain
+  stable when a later result arrives.
+  Bare `/mcp`, login/logout and unsupported MCP arguments are rejected in Chat
+  with a Terminal instruction; Chat does not emulate arbitrary extension widgets.
 - Sent messages render Markdown, including tables, lists, headings and fenced code.
   Copy retains the original source. Wide tables scroll within the message.
 - Agent Library file links in completed Pi responses appear in a per-response
@@ -381,3 +385,8 @@ Agent Library file previews use the same gallery on web and desktop. On desktop,
 **Download** also opens that page and explains the handoff, because the native
 Save dialog currently supports local DevX artifacts only. Browser/PWA downloads
 continue to download the file directly through the authenticated DevX proxy.
+
+Agent Library credential-backed previews currently require a macOS or Linux DevX
+host. Windows hosts fail closed because the saved CLI credential file's privacy
+cannot be verified through Unix permission bits; Windows ACL validation is not
+implemented. The original Agent Library links remain available in the browser.

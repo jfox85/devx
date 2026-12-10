@@ -9,6 +9,7 @@
  $: if(closeNonce!==previousCloseNonce){previousCloseNonce=closeNonce;viewer=null}
  export let onViewerOpened=()=>{}
  export let onViewerClosed=()=>{}
+ const controller=new AbortController()
  let entries=[],files=[],errors={},loading={},viewer=null,destroyed=false
  $: entries=libraryLinks(text)
  $: resolve(entries)
@@ -16,7 +17,7 @@
   for(const item of list){
    if(loading[item.id]||files.some(f=>f.id===item.id)||errors[item.id])continue
    loading={...loading,[item.id]:true}
-   try{const res=await fetch('/api/agent-library/file?url='+encodeURIComponent(item.href));if(!res.ok)throw new Error(res.status===503?'Sign in with al auth login on the DevX host':'Preview unavailable');const meta=await res.json();if(!destroyed)files=[...files,libraryFile(item,meta)]}
+   try{const res=await fetch('/api/agent-library/file?url='+encodeURIComponent(item.href),{signal:controller.signal});if(!res.ok)throw new Error(res.status===503?'Sign in with al auth login on the DevX host':'Preview unavailable');const meta=await res.json();if(!destroyed)files=[...files,libraryFile(item,meta)]}
    catch(e){if(!destroyed)errors={...errors,[item.id]:e.message}}
   }
  }
@@ -24,7 +25,7 @@
  function close(){viewer=null;onViewerClosed()}
  function show(id){viewer=id;onViewerOpened()}
  function retry(id){delete errors[id];delete loading[id];errors={...errors};loading={...loading};resolve(entries)}
- onDestroy(()=>{destroyed=true;if(viewer)onViewerClosed()})
+ onDestroy(()=>{destroyed=true;controller.abort();if(viewer)onViewerClosed()})
 </script>
 {#if entries.length}
  <section class="library-files" aria-label="Agent Library files">

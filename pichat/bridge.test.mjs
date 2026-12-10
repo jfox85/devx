@@ -636,7 +636,7 @@ test('a tool result can anchor pagination at the 200-message snapshot boundary',
 
 test('web extension command notifications are visible without forwarding unrelated Terminal notifications',async t=>{
  const f=fixture(t),shown=[],persisted=[];
- f.ctx.ui.notify=(...args)=>shown.push(args);f.chat.pi.sendMessage=(message,options)=>persisted.push({message,options});
+ f.ctx.ui.notify=(...args)=>shown.push(args);f.chat.pi.sendMessage=()=>assert.fail('notification must never enter model context');f.chat.pi.appendEntry=(customType,data)=>persisted.push({customType,data});
  f.chat.pi.getCommands=()=>[{name:'mcp',description:'Manage MCP servers',source:'extension'}];
  f.chat.installQuestions(f.ctx);
  const c={...send(),action:'command',text:'/mcp reconnect local'};
@@ -644,21 +644,50 @@ test('web extension command notifications are visible without forwarding unrelat
  f.chat.pi.sendUserMessage=(text)=>{assert.equal(text,c.text);setTimeout(()=>f.ctx.ui.notify('Reconnected to MCP server "local".','info'),0)};
  await f.chat.dispatch(c.request_id,f.ctx);
  await new Promise(resolve=>setTimeout(resolve,15));
- assert.equal(persisted.length,1);assert.match(persisted[0].message.content,/Reconnected/);assert.equal(persisted[0].message.display,true);assert.equal(persisted[0].options?.triggerTurn,false);
+ assert.equal(persisted.length,1);assert.match(persisted[0].data.text,/Reconnected/);assert.equal(persisted[0].customType,'devx-command-result');
+ f.setEntries([{type:'custom',id:'notify-1',customType:persisted[0].customType,data:persisted[0].data}]);assert.match(f.chat.snapshot().messages.at(-1).text,/Reconnected/);
  f.ctx.ui.notify('Terminal-only notification','info');assert.equal(persisted.length,1);assert.equal(shown.length,2);
  assert.match(f.chat.receipt(c.request_id).result.text,/Submitted/);
  const catalog=f.chat.commands().find(c=>c.name==='mcp');assert.match(catalog.usage,/reconnect/);
 });
 
 test('web command notification errors remain observable and wrappers restore on dispose',async t=>{
- const f=fixture(t),original=()=>{},messages=[];f.ctx.ui.notify=original;f.chat.pi.sendMessage=message=>messages.push(message);f.chat.pi.getCommands=()=>[{name:'mcp',source:'extension'}];f.chat.installQuestions(f.ctx);
+ const f=fixture(t),original=()=>{},messages=[];f.ctx.ui.notify=original;f.chat.pi.appendEntry=(_type,data)=>messages.push(data);f.chat.pi.getCommands=()=>[{name:'mcp',source:'extension'}];f.chat.installQuestions(f.ctx);
  const c={...send(),action:'command',text:'/mcp reconnect unavailable'};f.chat.command(c);
  f.chat.pi.sendUserMessage=()=>f.ctx.ui.notify('Server unavailable','error');await f.chat.dispatch(c.request_id,f.ctx);
- assert.equal(f.chat.receipt(c.request_id).state,'rejected');assert.match(f.chat.receipt(c.request_id).error,/Server unavailable/);assert.match(messages[0].content,/Error/);
+ assert.equal(f.chat.receipt(c.request_id).state,'rejected');assert.match(f.chat.receipt(c.request_id).error,/Server unavailable/);assert.match(messages[0].text,/Error/);
  f.chat.dispose();assert.equal(f.ctx.ui.notify,original);
 });
 
 test('ordinary web model turns do not mirror unrelated extension notifications',t=>{
  const f=fixture(t),messages=[];f.ctx.ui.notify=()=>{};f.chat.pi.sendMessage=message=>messages.push(message);f.chat.installQuestions(f.ctx);
  f.chat.pi.sendUserMessage=()=>f.ctx.ui.notify('Model turn notification','info');f.chat.command(send());assert.equal(messages.length,0);
+});
+
+ test('MCP custom screens and authentication never dispatch from Chat',t=>{
+  const f=fixture(t);f.chat.pi.getCommands=()=>[{name:'mcp',source:'extension'}];
+  for(const text of ['/mcp','/mcp login','/mcp logout','/mcp reconnect a b','/mcp unknown']){const receipt=f.chat.command({...send(),action:'command',text});assert.equal(receipt.state,'rejected');assert.match(receipt.error,/Terminal/)}
+  assert.equal(f.calls.length,0);assert.equal(f.chat.commands().find(c=>c.name==='mcp').usage,'/mcp reconnect [server]');
+ });
+ test('late errors do not rewrite settled receipts and notification attribution expires',async t=>{
+  const f=fixture(t),entries=[];f.ctx.ui.notify=()=>{};f.chat.pi.appendEntry=(_type,data)=>entries.push(data);f.chat.pi.getCommands=()=>[{name:'mcp',source:'extension'}];f.chat.installQuestions(f.ctx);
+  const c={...send(),action:'command',text:'/mcp reconnect'};f.chat.command(c);f.chat.pi.sendUserMessage=()=>{setTimeout(()=>f.ctx.ui.notify('late error','error'),50)};await f.chat.dispatch(c.request_id,f.ctx);const accepted=structuredClone(f.chat.receipt(c.request_id));await new Promise(resolve=>setTimeout(resolve,70));assert.deepEqual(f.chat.receipt(c.request_id),accepted);assert.equal(entries.length,1);
+  f.chat.origin.run(c.request_id,()=>f.ctx.ui.notify('background error','error'));assert.equal(entries.length,1);
+  const expired={...c,request_id:'00000000-0000-4000-8000-000000000002'};f.chat.command(expired);f.chat.commandRequests.set(expired.request_id,Date.now()-1);f.chat.origin.run(expired.request_id,()=>f.ctx.ui.notify('expired','error'));assert.equal(entries.length,1);
+ });
+
+test('pending command notification survives more than 200 other admissions within its deadline',async t=>{
+ const f=fixture(t),entries=[];f.ctx.ui.notify=()=>{};f.chat.pi.appendEntry=(_type,data)=>entries.push(data);f.chat.pi.getCommands=()=>[{name:'mcp',source:'extension'}];f.chat.installQuestions(f.ctx);
+ for(let index=0;index<202;index++){
+  const request_id=`00000000-0000-4000-8000-${String(index+1).padStart(12,'0')}`;
+  const command={...send(request_id),action:'command',text:'/mcp reconnect fixture'};
+  assert.equal(f.chat.command(command).state,'unknown');await f.chat.dispatch(request_id,f.ctx);
+ }
+ const first=send().request_id;
+ assert.ok(f.chat.commandRequests.has(first));
+ f.chat.origin.run(first,()=>f.ctx.ui.notify('Delayed reconnect result','info'));
+ assert.equal(entries.length,1);assert.equal(entries[0].request_id,first);assert.match(entries[0].text,/Delayed reconnect result/);
+ const expired='00000000-0000-4000-8000-000000000002';f.chat.commandRequests.set(expired,Date.now()-1);
+ f.chat.command({...send('00000000-0000-4000-8000-000000000203'),action:'command',text:'/mcp reconnect fixture'});
+ assert.equal(f.chat.commandRequests.has(expired),false);
 });

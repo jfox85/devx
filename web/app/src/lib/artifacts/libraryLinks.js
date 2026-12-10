@@ -6,7 +6,7 @@ export function libraryLinks(text){
   if(!value||typeof value!=='object'||value.type==='code')return
   if(value.type==='link'){
    try{const u=new URL(value.href);if(u.protocol!=='https:'||u.host!=='agentlibrary.croutonhq.com'||u.username||u.password)return
-    const path=u.hash.startsWith('#/p/')?u.hash.slice(1):u.pathname
+    const path=(u.hash.startsWith('#/p/')?u.hash.slice(1):u.pathname).replace(/\/preview\/?$/,'')
     if(!/^\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/a\/art_[A-Za-z0-9_-]+\/?$/.test(path))return
     const key=u.origin+path;if(!found.has(key))found.set(key,{id:key,href:u.href,title:value.text})
    }catch{};return
