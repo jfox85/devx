@@ -119,10 +119,10 @@ func TestRemoveSessionNoWorktreeKeepsWorkDir(t *testing.T) {
 
 func TestGenerateNoWorktreeTmuxpConfig(t *testing.T) {
 	noWorktreeTestHome(t)
+	// This is a template-escaping fixture, not a directory to create.
+	// Windows disallows double quotes in filenames; rendering must still
+	// round-trip the literal path without depending on host filesystem rules.
 	work := filepath.Join(t.TempDir(), `it's "odd"`)
-	if err := os.MkdirAll(work, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	dir, err := PrepareNoWorktreeStateDir("scratch-3", false)
 	if err != nil {
 		t.Fatal(err)
