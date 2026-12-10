@@ -55,7 +55,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-go@v6
@@ -71,7 +71,7 @@ jobs:
         pip install --user tmuxp
     
     - name: Install dependencies (macOS)
-      if: matrix.os == 'macos-latest'
+      if: matrix.os == 'macos-15-intel'
       run: |
         brew install tmux
         # Use pipx to install tmuxp in an isolated environment. Pin the
