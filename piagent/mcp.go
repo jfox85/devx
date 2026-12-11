@@ -91,7 +91,7 @@ func toolList() []tool {
 	ro := map[string]any{"readOnlyHint": true, "openWorldHint": false}
 	return []tool{
 		{Name: "pi_list_sessions", Annotations: ro,
-			Description: "List a bounded page of all MCP-managed Pi agent records (including retired agents), with reconciled state, control and attach instructions, then allowed projects. Follow next_cursor until eof, even when agents is empty. Inventory membership changes invalidate cursors; restart without cursor. State is live per page, not a snapshot. Each agent with a running task may include latest_progress (see pi_status). Each agent reports model (" + modelFieldDoc + ").",
+			Description: "List a bounded page of all MCP-managed Pi agent records (including retired agents), with reconciled state, control and attach instructions, then allowed projects (the \"*\" entry means all current and future registered projects). Follow next_cursor until eof, even when agents is empty. Inventory membership changes invalidate cursors; restart without cursor. State is live per page, not a snapshot. Each agent with a running task may include latest_progress (see pi_status). Each agent reports model (" + modelFieldDoc + ").",
 			InputSchema: obj(map[string]any{
 				"limit":  map[string]any{"type": "integer", "description": "Maximum combined agent and project entries (default 20, max 100); byte budget may shorten a page", "minimum": 1, "maximum": 100},
 				"cursor": map[string]any{"type": "string", "description": "Opaque next_cursor from the previous page; omit to start", "maxLength": 512},

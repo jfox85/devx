@@ -522,6 +522,35 @@ bootstrap_files:
 - Local Docker compose overrides
 - Test data or fixtures
 
+### No-worktree projects (scratch sessions)
+
+Some work has no project yet: starting a new repository, one-off scripts, or
+questions that span several projects. Register a directory as a
+**no-worktree** project and its sessions run Pi directly in that directory:
+
+```bash
+devx project add ~/projects --alias scratch --name Scratch --no-worktree
+devx session create new-idea --project scratch
+```
+
+Sessions of a no-worktree project:
+- create no git worktree, branch, ports, routes, `.envrc` or bootstrap files,
+  and never pull; the directory does not need to be a git repository
+- open a `pi` window running `devx pi` and a `shell` window, both in the
+  project directory; each session gets its own Pi conversation, which is
+  resumed when the tmux session is recreated
+- keep their DevX files (`.tmuxp.yaml`, artifacts, Pi Chat state) in a
+  private directory under `~/.local/share/devx/sessions/<name>`, so several
+  sessions can share the project directory
+- only support the host target
+
+`devx session rm` deletes only that private directory; files in the project
+directory are never removed. A no-worktree project only matches its own
+directory when devx infers the project from the current directory, so
+registering `~/projects` does not capture unregistered repositories inside it.
+Toggle the mode for future sessions with
+`devx project set <alias> no-worktree true|false`.
+
 ### Managed Pi agents (MCP)
 
 `devx mcp pi` is a local stdio MCP server that starts Pi agents in new
@@ -544,7 +573,8 @@ devx agent takeover <agent-id>  # pause remote prompts
 devx agent release <agent-id>   # resume them
 ```
 
-Starting agents requires `pi_mcp.allowed_projects` in the config. See
+Starting agents requires `pi_mcp.allowed_projects` in the config. Set it to
+`["*"]` to allow all current and future registered projects. See
 [docs/pi-mcp.md](docs/pi-mcp.md).
 
 ### Cleanup Command

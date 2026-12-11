@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/jfox85/devx/piagent"
 	"gopkg.in/yaml.v3"
 )
 
@@ -232,7 +233,7 @@ func stringList(v *yaml.Node, name string) ([]string, error) {
 
 // readEligible reports whether a session/project passes the read policy.
 func (p Policy) readEligible(sessionName, project string) bool {
-	if !p.Read || !contains(p.AllowedProjects, project) {
+	if !p.Read || !piagent.ProjectAllowed(p.AllowedProjects, project) {
 		return false
 	}
 	if contains(p.ExcludeSessions, sessionName) || contains(p.ExcludeProjects, project) {
@@ -245,7 +246,7 @@ func (p Policy) readEligible(sessionName, project string) bool {
 // the session (never the default-wide read scope), plus the read-side
 // project and exclusion checks.
 func (p Policy) uploadEligible(sessionName, project string) bool {
-	if !p.Upload || !p.SessionsSet || !contains(p.Sessions, sessionName) || !contains(p.AllowedProjects, project) {
+	if !p.Upload || !p.SessionsSet || !contains(p.Sessions, sessionName) || !piagent.ProjectAllowed(p.AllowedProjects, project) {
 		return false
 	}
 	return !contains(p.ExcludeSessions, sessionName) && !contains(p.ExcludeProjects, project)

@@ -16,6 +16,44 @@ import (
 
 // --- parsing --------------------------------------------------------------------
 
+func TestWildcardProjectPolicy(t *testing.T) {
+	doc := []byte(`pi_mcp:
+  allowed_projects: ["*"]
+  artifacts:
+    upload: true
+    sessions: [visible]
+    exclude_projects: [private]
+    exclude_sessions: [hidden]
+`)
+	lp, err := ParseLaunchPolicy(doc)
+	if err != nil || !piagent.ProjectAllowed(lp.AllowedProjects, "future-project") {
+		t.Fatalf("wildcard launch policy: %+v %v", lp, err)
+	}
+	p, err := ParsePolicy(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.readEligible("visible", "future-project") || !p.uploadEligible("visible", "future-project") {
+		t.Fatal("wildcard must cover future projects for reads and explicit uploads")
+	}
+	if p.readEligible("visible", "private") || p.uploadEligible("visible", "private") || p.readEligible("other", "future-project") {
+		t.Fatal("wildcard must preserve project exclusions and session scope")
+	}
+	p.SessionsSet = false
+	if !p.readEligible("new-session", "future-project") || p.uploadEligible("new-session", "future-project") || p.readEligible("hidden", "future-project") {
+		t.Fatal("default read scope must preserve upload restrictions and session exclusions")
+	}
+	p.Read = false
+	if p.readEligible("visible", "future-project") {
+		t.Fatal("wildcard must respect read: false")
+	}
+	p.Upload = false
+	p.SessionsSet = true
+	if p.uploadEligible("visible", "future-project") {
+		t.Fatal("wildcard must respect upload: false")
+	}
+}
+
 func TestParsePolicyDefaultsAndExplicit(t *testing.T) {
 	p, err := ParsePolicy([]byte("pi_mcp:\n  allowed_projects: [a, b]\n"))
 	if err != nil || !p.Read || p.Upload || p.SessionsSet || len(p.AllowedProjects) != 2 {

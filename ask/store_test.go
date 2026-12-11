@@ -211,3 +211,30 @@ func TestRenderPromptDelimitsUntrustedQuestion(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteNoWorktreeUsesProjectDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	store := NewStoreAt(t.TempDir())
+	workDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := &session.Session{Name: "scratch", Path: t.TempDir(), WorkDir: workDir}
+	req, err := store.Create("source", target.Name, "/source", target.Path, "where?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := Policy{Enabled: true, Mode: "approval", Command: "/bin/sh", Args: []string{"-c", "pwd; printf '%s' \"$1\"", "responder", "{{.TargetPath}}"}, Timeout: time.Second}
+	got, err := Execute(context.Background(), req, target, ExecuteOptions{Store: store, Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := workDir + "\n" + workDir; got.Response.Body != want {
+		t.Fatalf("response = %q, want %q", got.Response.Body, want)
+	}
+	if prompt := RenderPrompt(req, target, policy); !strings.Contains(prompt, "- Path: "+workDir+"\n") {
+		t.Fatalf("prompt does not identify project directory: %s", prompt)
+	}
+}

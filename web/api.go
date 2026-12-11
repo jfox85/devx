@@ -1181,7 +1181,10 @@ func handleListProjects(w http.ResponseWriter, r *http.Request) {
 		// project-level target could otherwise be preselected in the new-session
 		// form. Fall back to the global default (then host) for invalid values.
 		resolved := config.ResolveProjectTarget(projectPath, globalTarget)
-		if !isValidSessionTarget(resolved) {
+		if project != nil && project.NoWorktree {
+			// No-worktree sessions run only on the host.
+			resolved = "host"
+		} else if !isValidSessionTarget(resolved) {
 			resolved = config.ResolveProjectTarget("", globalTarget)
 			if !isValidSessionTarget(resolved) {
 				resolved = "host"

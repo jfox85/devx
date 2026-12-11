@@ -45,6 +45,12 @@ type Session struct {
 	// LocalOnly marks a managed-agent session that must never be routed or
 	// published (see localonly.go).
 	LocalOnly *LocalOnlyMeta `json:"local_only,omitempty"`
+	// WorkDir is set only for sessions of a no-worktree project (see
+	// noworktree.go). The session runs in WorkDir (the project directory,
+	// shared by every session of that project) while Path is the session's
+	// private DevX state directory holding .tmuxp.yaml, artifacts and Pi Chat
+	// runtime files. DevX never deletes WorkDir.
+	WorkDir string `json:"work_dir,omitempty"`
 	// InstanceID identifies this session record, independent of its name,
 	// path and timestamps: a session removed and recreated with the same
 	// name and path gets a new one. It is assigned when the record is
@@ -504,6 +510,11 @@ func RemoveSession(name string, sess *Session) error {
 
 	// Kill tmux session if it exists
 	_ = killTmuxSession(name) // Don't fail on tmux errors
+
+	if sess.IsNoWorktree() {
+		// Only the private state directory goes; the shared work dir stays.
+		return RemoveNoWorktreeState(sess)
+	}
 
 	// Remove git worktree
 	_ = removeGitWorktree(sess.Path) // Don't fail on worktree errors

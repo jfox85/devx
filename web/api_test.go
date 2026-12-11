@@ -194,6 +194,35 @@ func TestListProjectsRejectsInvalidProjectTarget(t *testing.T) {
 	}
 }
 
+func TestListProjectsNoWorktreeProjectDefaultsToHost(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	viper.Set("target", "docker")
+	t.Cleanup(func() { viper.Set("target", "") })
+	registryDir := filepath.Join(tmp, ".config", "devx")
+	if err := os.MkdirAll(registryDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	registryJSON := fmt.Sprintf(`{"projects":{"scratch":{"name":"s","path":%q,"no_worktree":true},"app":{"name":"a","path":%q}}}`, tmp, tmp)
+	if err := os.WriteFile(filepath.Join(registryDir, "projects.json"), []byte(registryJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	registerAPIRoutes(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/projects", nil))
+	var resp struct {
+		Targets map[string]string `json:"targets"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Targets["scratch"] != "host" || resp.Targets["app"] != "docker" {
+		t.Fatalf("targets = %v", resp.Targets)
+	}
+}
+
 func TestGetHealthReturnsOK(t *testing.T) {
 	mux := http.NewServeMux()
 	registerAPIRoutes(mux)

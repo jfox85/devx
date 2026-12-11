@@ -149,13 +149,10 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		}
 
 		// Check if current directory is within a registered project
-		for alias, proj := range registry.Projects {
-			if strings.HasPrefix(cwd, proj.Path) {
-				project = proj
-				projectAlias = alias
-				projectPath = proj.Path
-				break
-			}
+		if alias, proj := registry.FindProjectForDir(cwd); proj != nil {
+			project = proj
+			projectAlias = alias
+			projectPath = proj.Path
 		}
 
 		// If no project found, use current directory as a standalone project
@@ -185,6 +182,13 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	}
 	if sessionExists && !detachFlag && !reuseFlag {
 		return fmt.Errorf("session '%s' already exists in metadata. Use --reuse to reuse it or --detach to recreate", name)
+	}
+
+	if project != nil && project.NoWorktree {
+		return createNoWorktreeSession(name, projectAlias, project, store, targetFlag)
+	}
+	if sessionExists && existingSession.IsNoWorktree() {
+		return fmt.Errorf("session '%s' is a no-worktree session of project '%s'; remove it first with 'devx session rm %s'", name, existingSession.ProjectAlias, name)
 	}
 
 	// If reuse flag is set and session exists, verify the worktree is still valid

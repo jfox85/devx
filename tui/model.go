@@ -2254,6 +2254,10 @@ func (m *model) getBaseBranchCached(sessionPath string) (string, error) {
 
 // computeGitStats runs git and totals additions/deletions with base-branch memoization
 func (m *model) computeGitStats(sessionPath, branch string) (int, int, error) {
+	if branch == "" {
+		// No-worktree sessions have no branch (and no repository of their own).
+		return 0, 0, nil
+	}
 	if _, err := os.Stat(sessionPath); os.IsNotExist(err) {
 		return 0, 0, nil
 	}
@@ -2720,7 +2724,7 @@ func (m *model) editInEditor(sessionName string) tea.Cmd {
 		}
 
 		// Launch editor using the existing session functionality
-		err = session.LaunchEditorForSession(sessionName, sess.Path)
+		err = session.LaunchEditorForSession(sessionName, sess.WorkingDir())
 		if err != nil {
 			return errMsg{fmt.Errorf("failed to launch editor: %w", err)}
 		}
