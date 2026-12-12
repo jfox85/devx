@@ -147,11 +147,11 @@ func TestRemoveLocalOnlySessionSkipsSharedRouteSync(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(cfgDir, "caddy-config.json"), []byte(`{"sentinel":true}`), 0o600)
 	_ = os.WriteFile(tunnelCfg, []byte("sentinel: true\n"), 0o600)
-	wt := filepath.Join(home, "wt-managed")
+	wt := filepath.Join(home, ".worktrees", "managed")
 	_ = os.MkdirAll(wt, 0o700)
 	now := time.Now()
 	store := &session.SessionStore{Sessions: map[string]*session.Session{
-		"managed": {Name: "managed", Branch: "managed", Path: wt, Ports: map[string]int{}, CreatedAt: now,
+		"managed": {Name: "managed", Branch: "managed", Path: wt, ProjectPath: home, Ports: map[string]int{}, CreatedAt: now,
 			LocalOnly: &session.LocalOnlyMeta{Owner: session.LocalOnlyOwnerPiMCP, AgentID: "pa_x", CreatedAt: now}},
 	}, NumberedSlots: map[int]string{}}
 	if err := store.Overwrite(); err != nil {

@@ -137,7 +137,8 @@ func isDockerNotFound(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "no such") || strings.Contains(msg, "not found")
+	return strings.Contains(msg, "no such container:") || strings.Contains(msg, "no such network:") ||
+		(strings.Contains(msg, "network ") && strings.HasSuffix(msg, " not found"))
 }
 
 // IsDockerRunning checks if a Docker container is alive.

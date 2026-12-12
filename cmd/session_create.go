@@ -413,10 +413,10 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		// Build env map for the container
 		containerEnv := make(map[string]string)
 		for svc, port := range portAllocation.Ports {
-			containerEnv[strings.ToUpper(svc)+"_PORT"] = fmt.Sprintf("%d", port)
+			containerEnv[session.ServiceEnvPrefix(svc)+"_PORT"] = fmt.Sprintf("%d", port)
 		}
 		for svc, hostname := range hostnames {
-			containerEnv[strings.ToUpper(strings.ReplaceAll(svc, "-", "_"))+"_HOST"] = "http://" + hostname
+			containerEnv[session.ServiceEnvPrefix(svc)+"_HOST"] = "http://" + hostname
 		}
 		containerEnv["SESSION_NAME"] = name
 
@@ -469,7 +469,7 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	if len(portAllocation.Ports) > 0 {
 		fmt.Printf("Allocated ports:")
 		for serviceName, port := range portAllocation.Ports {
-			fmt.Printf(" %s_PORT=%d", strings.ToUpper(serviceName), port)
+			fmt.Printf(" %s_PORT=%d", session.ServiceEnvPrefix(serviceName), port)
 		}
 		fmt.Printf("\n")
 	}

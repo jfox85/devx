@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/viper"
 )
@@ -192,4 +193,47 @@ func ResolveProjectTarget(projectPath, globalTarget string) string {
 		}
 	}
 	return target
+}
+
+// ConfiguredTmuxTemplate resolves the selected project's custom template.
+// A CLI launched from a different project's directory may have loaded that
+// project's .devx/config.yaml into Viper. Never use its template by accident.
+func ConfiguredTmuxTemplate(projectPath string) (string, error) {
+	path := os.Getenv("DEVX_TMUXP_TEMPLATE")
+	if path == "" && projectPath != "" {
+		cfg, err := GetProjectConfig(projectPath)
+		if err != nil {
+			return "", err
+		}
+		if cfg != nil {
+			path = cfg.TmuxpTemplate
+		}
+	}
+	if path == "" {
+		active := filepath.Dir(viper.ConfigFileUsed())
+		if filepath.Base(active) == ".devx" && active != GetProjectConfigDir(projectPath) {
+			global := viper.New()
+			global.SetConfigFile(filepath.Join(filepath.Dir(GetGlobalTmuxTemplatePath()), "config.yaml"))
+			if err := global.ReadInConfig(); err != nil && !os.IsNotExist(err) {
+				return "", err
+			}
+			path = global.GetString("tmuxp_template")
+		} else {
+			path = viper.GetString("tmuxp_template")
+		}
+	}
+	if strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, path[2:]), nil
+	}
+	if path != "" && !filepath.IsAbs(path) {
+		if projectPath == "" {
+			return "", fmt.Errorf("relative tmuxp_template requires a project path")
+		}
+		return filepath.Join(projectPath, path), nil
+	}
+	return path, nil
 }
