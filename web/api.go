@@ -1103,46 +1103,41 @@ func loadPaneContentResponse(name, pane string) (paneContentResponse, int, error
 	return paneContentResponse{}, http.StatusInternalServerError, fmt.Errorf("failed to capture pane content")
 }
 
-func handlePaneContentText(w http.ResponseWriter, r *http.Request) {
+func paneContentForDisplay(w http.ResponseWriter, r *http.Request) (string, paneContentResponse, bool) {
 	name := r.URL.Query().Get("name")
 	if name == "" {
 		http.Error(w, "name query param required", http.StatusBadRequest)
-		return
+		return "", paneContentResponse{}, false
 	}
 	if !session.IsValidSessionName(name) {
 		http.Error(w, "invalid session name", http.StatusBadRequest)
-		return
+		return "", paneContentResponse{}, false
 	}
 
 	resp, status, err := loadPaneContentResponse(name, r.URL.Query().Get("pane"))
 	if err != nil {
 		http.Error(w, err.Error(), status)
-		return
+		return "", paneContentResponse{}, false
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
+	return name, resp, true
+}
+
+func handlePaneContentText(w http.ResponseWriter, r *http.Request) {
+	_, resp, ok := paneContentForDisplay(w, r)
+	if !ok {
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, resp.Content)
 }
 
 func handlePaneContentView(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("name")
-	if name == "" {
-		http.Error(w, "name query param required", http.StatusBadRequest)
+	name, resp, ok := paneContentForDisplay(w, r)
+	if !ok {
 		return
 	}
-	if !session.IsValidSessionName(name) {
-		http.Error(w, "invalid session name", http.StatusBadRequest)
-		return
-	}
-
-	resp, status, err := loadPaneContentResponse(name, r.URL.Query().Get("pane"))
-	if err != nil {
-		http.Error(w, err.Error(), status)
-		return
-	}
-
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := paneContentViewTmpl.Execute(w, struct {
 		Name    string
@@ -1394,6 +1389,29 @@ func handleUploadImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	destPath, ok := saveUploadedImage(w, file, sessionName)
+	if !ok {
+		return
+	}
+
+	// For Gatepost sessions, return the container-side path so the agent
+	// can read the file from the mounted uploads directory.
+	resultPath := destPath
+	if sessionName != "" {
+		store, _ := session.LoadSessions()
+		if store != nil {
+			if sess, ok := store.Sessions[sessionName]; ok && sess.Target.Gatepost.Enabled {
+				resultPath = filepath.Join("/root/.devx/uploads", filepath.Base(destPath))
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"path": resultPath})
+}
+
+// saveUploadedImage writes the shared or validated per-session upload.
+// On failure it writes the HTTP error response.
+func saveUploadedImage(w http.ResponseWriter, file io.ReadSeeker, sessionName string) (string, bool) {
 	// Always sniff magic bytes to determine MIME type — never trust the
 	// client-supplied Content-Type header, which is trivially spoofable.
 	buf := make([]byte, 512)
@@ -1402,25 +1420,25 @@ func handleUploadImage(w http.ResponseWriter, r *http.Request) {
 	// Seek back to start so io.Copy gets the full file contents.
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seek failed"})
-		return
+		return "", false
 	}
 
 	mediaType, _, err := mime.ParseMediaType(ct)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid content type"})
-		return
+		return "", false
 	}
 
 	ext, ok := imagepolicy.MIMEToExt[mediaType]
 	if !ok {
 		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "unsupported image type: " + mediaType})
-		return
+		return "", false
 	}
 
 	home, err := os.UserHomeDir()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot find home dir"})
-		return
+		return "", false
 	}
 
 	// Per-session upload directory so each session is isolated and Gatepost
@@ -1432,13 +1450,13 @@ func handleUploadImage(w http.ResponseWriter, r *http.Request) {
 	uploadDir := filepath.Join(home, ".devx", uploadSubdir)
 	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot create upload dir"})
-		return
+		return "", false
 	}
 
 	var randBytes [16]byte
 	if _, err := rand.Read(randBytes[:]); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "random generation failed"})
-		return
+		return "", false
 	}
 	filename := hex.EncodeToString(randBytes[:]) + ext
 	destPath := filepath.Join(uploadDir, filename)
@@ -1446,28 +1464,15 @@ func handleUploadImage(w http.ResponseWriter, r *http.Request) {
 	dst, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot create file"})
-		return
+		return "", false
 	}
 	defer dst.Close()
 
 	if _, err := io.Copy(dst, file); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write failed"})
-		return
+		return "", false
 	}
-
-	// For Gatepost sessions, return the container-side path so the agent
-	// can read the file from the mounted uploads directory.
-	resultPath := destPath
-	if sessionName != "" {
-		store, _ := session.LoadSessions()
-		if store != nil {
-			if sess, ok := store.Sessions[sessionName]; ok && sess.Target.Gatepost.Enabled {
-				resultPath = filepath.Join("/root/.devx/uploads", filename)
-			}
-		}
-	}
-
-	writeJSON(w, http.StatusOK, map[string]string{"path": resultPath})
+	return destPath, true
 }
 
 // handleServeUpload serves files from ~/.devx/uploads/ by filename.
@@ -1515,58 +1520,11 @@ func (s *Server) handleShow(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	// Sniff magic bytes to determine MIME type — never trust client Content-Type.
-	buf := make([]byte, 512)
-	n, _ := file.Read(buf)
-	ct := http.DetectContentType(buf[:n])
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "seek failed"})
-		return
-	}
-
-	mediaType, _, err := mime.ParseMediaType(ct)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid content type"})
-		return
-	}
-	ext, ok := imagepolicy.MIMEToExt[mediaType]
+	destPath, ok := saveUploadedImage(w, file, "")
 	if !ok {
-		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "unsupported image type: " + mediaType})
 		return
 	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot find home dir"})
-		return
-	}
-	uploadDir := filepath.Join(home, ".devx", "uploads")
-	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot create upload dir"})
-		return
-	}
-
-	var randBytes [16]byte
-	if _, err := rand.Read(randBytes[:]); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "random generation failed"})
-		return
-	}
-	filename := hex.EncodeToString(randBytes[:]) + ext
-	destPath := filepath.Join(uploadDir, filename)
-
-	dst, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot create file"})
-		return
-	}
-	defer dst.Close()
-
-	if _, err := io.Copy(dst, file); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "write failed"})
-		return
-	}
-
-	uploadURL := "/uploads/" + filename
+	uploadURL := "/uploads/" + filepath.Base(destPath)
 	// Broadcast to all connected browser clients.
 	payload, _ := json.Marshal(map[string]string{
 		"url":  uploadURL,
