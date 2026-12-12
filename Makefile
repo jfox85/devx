@@ -9,14 +9,14 @@ LDFLAGS=-ldflags "-X github.com/jfox85/devx/version.Version=$(VERSION) -X github
 # Build the Svelte SPA
 .PHONY: web-build
 web-build:
-	cd web/app && npm install && npm run build
+	cd web/app && npm ci && npm run build
 
 # Development server for the SPA
 .PHONY: web-dev
 web-dev:
 	cd web/app && npm run dev
 
-# Default target
+# Build the complete CLI with refreshed frontend assets
 .PHONY: build
 build: web-build
 	go build $(LDFLAGS) -o $(BINARY_NAME) .
@@ -25,7 +25,6 @@ build: web-build
 .PHONY: clean
 clean:
 	rm -f $(BINARY_NAME)
-	rm -rf web/dist
 
 # Install to GOPATH/bin
 .PHONY: install
