@@ -23,15 +23,15 @@ func TestDetectInstallMethod(t *testing.T) {
 }
 
 func TestCanSelfUpdate(t *testing.T) {
-	// This test depends on the installation method
-	// Just verify it returns a boolean
-	result := CanSelfUpdate()
-
-	// Should be a boolean (no panic)
-	if result {
-		t.Log("Self-update is supported")
-	} else {
-		t.Log("Self-update is not supported")
+	for method, want := range map[InstallMethod]bool{
+		InstallMethodHomebrew:  false,
+		InstallMethodGoInstall: true,
+		InstallMethodManual:    true,
+		InstallMethodUnknown:   true,
+	} {
+		if got := method.canSelfUpdate(); got != want {
+			t.Errorf("%s: canSelfUpdate() = %t, want %t", method, got, want)
+		}
 	}
 }
 
