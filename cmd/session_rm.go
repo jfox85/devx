@@ -46,9 +46,20 @@ type removeSessionOptions struct {
 	SkipConfirm      bool
 	DiscardArtifacts bool
 	SyncRoutes       bool
+	Batch            bool
+	Expected         *session.Session // snapshot shown to the user during batch confirmation
+}
+
+func sameRemovalTarget(current, expected *session.Session) bool {
+	return current != nil && current.Name == expected.Name && current.InstanceID == expected.InstanceID &&
+		current.CreatedAt.Equal(expected.CreatedAt) && current.Path == expected.Path &&
+		current.ProjectPath == expected.ProjectPath && current.IsLocalOnly() == expected.IsLocalOnly()
 }
 
 func removeSessionByName(name string, opts removeSessionOptions) error {
+	if !session.IsValidSessionName(name) {
+		return fmt.Errorf("invalid session name %q", name)
+	}
 	// Load existing sessions
 	store, err := session.LoadSessions()
 	if err != nil {
@@ -59,6 +70,13 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 	sess, exists := store.GetSession(name)
 	if !exists {
 		return fmt.Errorf("session '%s' not found", name)
+	}
+
+	if sess == nil || sess.Name != name || !filepath.IsAbs(sess.Path) {
+		return fmt.Errorf("invalid session record for %q", name)
+	}
+	if opts.Expected != nil && !sameRemovalTarget(sess, opts.Expected) {
+		return fmt.Errorf("session %q changed after selection, refusing removal", name)
 	}
 
 	// Confirm deletion unless force flag is used
@@ -73,11 +91,43 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 			fmt.Println("Aborted")
 			return nil
 		}
+
+		// The registry may have changed while the confirmation prompt was open.
+		fresh, err := session.LoadSessions()
+		if err != nil {
+			return err
+		}
+		if !sameRemovalTarget(fresh.Sessions[name], sess) {
+			return fmt.Errorf("session %q changed during confirmation", name)
+		}
+		sess = fresh.Sessions[name]
+	}
+	info, statErr := os.Lstat(sess.Path)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	existsOnDisk := statErr == nil
+	if existsOnDisk && !info.IsDir() {
+		return fmt.Errorf("expected worktree directory at %q", sess.Path)
+	}
+	if opts.Batch && existsOnDisk {
+		if err := validateManualWorktreeRemoval(sess); err != nil {
+			return fmt.Errorf("inspect external worktree individually: %w", err)
+		}
 	}
 
-	// Terminate editor if it's running
-	if err := session.TerminateEditor(name); err != nil {
-		fmt.Printf("Warning: failed to terminate editor: %v\n", err)
+	if existsOnDisk {
+		// Archive retained artifacts before cleanup or worktree deletion. Archive
+		// failures must block normal removal so retention=archive artifacts are not
+		// silently lost. --force is the explicit discard path.
+		if archiveDir, count, err := artifactpkg.ArchiveSessionArtifacts(sess); err != nil {
+			if !opts.DiscardArtifacts {
+				return fmt.Errorf("failed to archive retained artifacts; rerun single-session rm with --force to discard and remove session anyway: %w", err)
+			}
+			fmt.Printf("Warning: failed to archive artifacts; continuing because artifact discard was allowed: %v\n", err)
+		} else if count > 0 {
+			fmt.Printf("Archived %d artifact(s) to %s\n", count, archiveDir)
+		}
 	}
 
 	// For targets with their own tmux server, stop it before tearing down host-side
@@ -92,80 +142,58 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 		fmt.Printf("Warning: failed to kill web tmux session: %v\n", err)
 	}
 
-	// Archive retained artifacts before cleanup or worktree deletion. Archive
-	// failures must block normal removal so retention=archive artifacts are not
-	// silently lost. --force is the explicit discard path.
-	if archiveDir, count, err := artifactpkg.ArchiveSessionArtifacts(sess); err != nil {
-		if !opts.DiscardArtifacts {
-			return fmt.Errorf("failed to archive retained artifacts; rerun single-session rm with --force to discard and remove session anyway: %w", err)
-		}
-		fmt.Printf("Warning: failed to archive artifacts; continuing because artifact discard was allowed: %v\n", err)
-	} else if count > 0 {
-		fmt.Printf("Archived %d artifact(s) to %s\n", count, archiveDir)
-	}
-
-	// Run cleanup command — inside container for Docker sessions, on host otherwise
-	if sess.IsContainerized() {
-		if cleanupCmd := viper.GetString("cleanup_command"); cleanupCmd != "" {
-			fmt.Printf("Running cleanup command inside container...\n")
-			cleanup := target.ExecInSession(sess.Target, []string{"sh", "-c", cleanupCmd}, false)
-			cleanup.Stdout = os.Stdout
-			cleanup.Stderr = os.Stderr
-			if err := cleanup.Run(); err != nil {
-				fmt.Printf("Warning: cleanup command failed: %v\n", err)
-			}
-		}
-	} else if !sess.IsLocalOnly() {
-		if err := session.RunCleanupCommandForShell(sess); err != nil {
-			fmt.Printf("Warning: cleanup command failed: %v\n", err)
+	// A bulk clear can span unrelated projects. Never run the invoking
+	// directory's cleanup command in another project's worktree.
+	if existsOnDisk && !opts.Batch && !sess.IsLocalOnly() {
+		if err := runSessionCleanup(sess); err != nil {
+			fmt.Printf("Warning: failed to run cleanup command: %v\n", err)
 		}
 	}
-
-	// Stop the target (container + network for Docker; no-op for host)
 	if sess.IsContainerized() {
 		tgt, err := target.Resolve(sess.TargetType())
-		if err == nil {
-			if err := tgt.Stop(context.Background(), sess.Target); err != nil {
-				if sess.TargetType() == "gatepost" {
-					return fmt.Errorf("failed to stop gatepost target; session metadata retained for cleanup retry: %w", err)
-				}
-				fmt.Printf("Warning: failed to stop %s target: %v\n", sess.TargetType(), err)
-			} else {
-				fmt.Printf("Stopped target runtime '%s'\n", target.RuntimeName(sess.Target))
+		if err != nil {
+			return err
+		}
+		if err := tgt.Stop(context.Background(), sess.Target); err != nil {
+			return fmt.Errorf("failed to stop %s target, metadata retained for retry: %w", sess.TargetType(), err)
+		}
+		fmt.Printf("Stopped target runtime '%s'\n", target.RuntimeName(sess.Target))
+	}
+
+	// Keep the final identity check, worktree removal and slot reconciliation
+	// together. User hooks and runtime shutdown must stay outside the lock.
+	if err := store.Mutate(func(fresh *session.SessionStore) error {
+		if !sameRemovalTarget(fresh.Sessions[name], sess) {
+			return fmt.Errorf("session %q changed during removal, preserving current metadata", name)
+		}
+		// Remove git worktree
+		if existsOnDisk {
+			if err := removeGitWorktree(sess); err != nil {
+				return fmt.Errorf("failed to remove git worktree, metadata retained for retry: %w", err)
 			}
 		}
-	}
+		// Clean up per-session uploads directory.
+		if home, err := os.UserHomeDir(); err == nil {
+			uploadsDir := filepath.Join(home, ".devx", "uploads", name)
+			_ = os.RemoveAll(uploadsDir)
+		}
+		if err := removeGatepostStateDir(sess); err != nil {
+			return fmt.Errorf("failed to remove Gatepost state dir; session metadata retained for cleanup retry: %w", err)
+		}
 
-	// Remove git worktree
-	if err := removeGitWorktree(sess); err != nil {
-		fmt.Printf("Warning: failed to remove git worktree: %v\n", err)
-	}
+		// Remove any persisted cleanup-review details for this session. A failure
+		// here should not block teardown, but surface it so stray artifacts are not
+		// silently left behind. (RemoveSessionReviewDetails already treats a missing
+		// file as success.)
+		if err := session.RemoveSessionReviewDetails(name); err != nil {
+			fmt.Printf("Warning: failed to remove review details: %v\n", err)
+		}
 
-	// Clean up per-session uploads directory.
-	if home, err := os.UserHomeDir(); err == nil {
-		uploadsDir := filepath.Join(home, ".devx", "uploads", name)
-		_ = os.RemoveAll(uploadsDir)
-	}
-	if err := removeGatepostStateDir(sess); err != nil {
-		return fmt.Errorf("failed to remove Gatepost state dir; session metadata retained for cleanup retry: %w", err)
-	}
-
-	// Remove any persisted cleanup-review details for this session. A failure
-	// here should not block teardown, but surface it so stray artifacts are not
-	// silently left behind. (RemoveSessionReviewDetails already treats a missing
-	// file as success.)
-	if err := session.RemoveSessionReviewDetails(name); err != nil {
-		fmt.Printf("Warning: failed to remove review details: %v\n", err)
-	}
-
-	// Remove session from metadata and reconcile slots in a single lock-guarded
-	// read-modify-write so a concurrent writer is not clobbered.
-	if err := store.Mutate(func(fresh *session.SessionStore) error {
 		delete(fresh.Sessions, name)
 		fresh.ReconcileSlots()
 		return nil
 	}); err != nil {
-		return fmt.Errorf("failed to save session metadata: %w", err)
+		return fmt.Errorf("remove session %q: %w", name, err)
 	}
 
 	retireSessionAgents(os.Stdout, name, sess, newAgentManager)
@@ -182,6 +210,21 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 	}
 	fmt.Printf("Removed session '%s'\n", name)
 	return nil
+}
+
+func runSessionCleanup(sess *session.Session) error {
+	if !sess.IsContainerized() {
+		return session.RunCleanupCommandForShell(sess)
+	}
+	command := viper.GetString("cleanup_command")
+	if command == "" {
+		return nil
+	}
+	fmt.Println("Running cleanup command inside container...")
+	cleanup := target.ExecInSession(sess.Target, []string{"sh", "-c", command}, false)
+	cleanup.Stdout = os.Stdout
+	cleanup.Stderr = os.Stderr
+	return cleanup.Run()
 }
 
 // retireSessionAgents retires the removed session's managed agents. The
@@ -364,9 +407,18 @@ func killTmuxSession(sessionName string) error {
 
 func removeGitWorktree(sess *session.Session) error {
 	worktreePath := sess.Path
-	// Check if worktree exists
-	if _, err := os.Stat(worktreePath); os.IsNotExist(err) {
-		return nil // already removed
+	info, err := os.Stat(worktreePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// A branch already checked out in the project root can be adopted.
+	// Deregister that session without removing the main checkout.
+	if root, err := os.Stat(sess.ProjectPath); err == nil && os.SameFile(info, root) {
+		fmt.Println("Keeping the adopted project checkout")
+		return nil
 	}
 
 	// Use git worktree remove command with --force flag as specified in requirements.
@@ -378,7 +430,11 @@ func removeGitWorktree(sess *session.Session) error {
 	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		// If git command fails, try manual removal only for canonical managed paths.
+		// Never override a Git refusal (for example a locked checkout).
+		if _, statErr := os.Lstat(filepath.Join(worktreePath, ".git")); !os.IsNotExist(statErr) {
+			return fmt.Errorf("git worktree remove: %w: %s", err, strings.TrimSpace(string(output)))
+		}
+		// Manual cleanup is only for leftover directories under .worktrees.
 		if err := validateManualWorktreeRemoval(sess); err != nil {
 			return fmt.Errorf("refusing manual worktree removal after git error %q: %w", strings.TrimSpace(string(output)), err)
 		}

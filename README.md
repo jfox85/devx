@@ -198,7 +198,6 @@ cp ~/.config/devx/config.yaml .devx/config.yaml
 
 **Project-level files:**
 - `.devx/config.yaml` - Project-specific configuration
-- `.devx/sessions.json` - Project-specific sessions (isolated from global)
 - `.devx/session.yaml.tmpl` - Project-specific tmux template
 
 **Configuration Discovery:**
@@ -207,8 +206,9 @@ devx walks up the directory tree looking for a `.devx` directory, starting from 
 **Benefits:**
 - Team projects can share consistent devx configuration
 - Different projects can have different port configurations
-- Project sessions are isolated from global sessions
 - Custom tmux templates per project
+
+All projects share `~/.config/devx/sessions.json`. **`devx session clear` applies to all listed projects.** It archives retained artifacts, skips project cleanup scripts and syncs routes after the batch. External and locked worktrees require individual attention. Failed sessions stay registered. `--force` skips confirmation only. Use `devx session rm NAME` for individual removal.
 
 ### Global Configuration
 
@@ -679,6 +679,8 @@ Each session creates a tmux session with three windows:
 - **frontend**: For running frontend development server
 
 #### Custom tmux Templates
+DevX first checks the selected project's `.devx/session.yaml.tmpl`. It then tries `DEVX_TMUXP_TEMPLATE`, the project's `tmuxp_template` setting or the global setting, in that order of preference. Relative paths resolve from the selected project root. If the chosen file is missing, DevX falls back to the standard global file and then the built-in layout.
+
 Customize your tmux layout by editing `~/.config/devx/session.yaml.tmpl`:
 
 ```yaml
@@ -845,6 +847,8 @@ devx config set ports "ui,api,database,cache"
 ```
 
 **Generated Environment Variables:**
+Service names are uppercased and hyphens become underscores. For example, `auth-service` produces `AUTH_SERVICE_PORT`. The resulting prefix must be a valid shell identifier and unique among services.
+
 - Service `ui` → `UI_PORT` and `UI_HOST`
 - Service `api` → `API_PORT` and `API_HOST` 
 - Service `database` → `DATABASE_PORT` and `DATABASE_HOST`

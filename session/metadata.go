@@ -482,11 +482,6 @@ func (s *SessionStore) RemoveSession(name string) error {
 	})
 }
 
-// LoadRegistry is an alias for LoadSessions for compatibility
-func LoadRegistry() (*SessionStore, error) {
-	return LoadSessions()
-}
-
 // ClearRegistry removes all sessions and clears the sessions file
 func ClearRegistry() error {
 	store := &SessionStore{
@@ -495,67 +490,6 @@ func ClearRegistry() error {
 	}
 	// Freshly constructed empty store with no updates to lose -> Overwrite is safe.
 	return store.Overwrite()
-}
-
-// RemoveSession removes a single session completely (helper for commands)
-func RemoveSession(name string, sess *Session) error {
-	// Terminate editor if it's running
-	_ = TerminateEditor(name) // Don't fail on editor termination errors
-
-	// Kill tmux session if it exists
-	_ = killTmuxSession(name) // Don't fail on tmux errors
-
-	// Remove git worktree
-	_ = removeGitWorktree(sess.Path) // Don't fail on worktree errors
-
-	return nil
-}
-
-func killTmuxSession(sessionName string) error {
-	// Check if tmux is available
-	if _, err := exec.LookPath("tmux"); err != nil {
-		return nil // tmux not available, skip
-	}
-
-	// Try to kill the session
-	// "=name" forces exact matching so "/" in session names is not treated as a
-	// pane separator in tmux target syntax.
-	cmd := exec.Command("tmux", "kill-session", "-t", "="+sessionName)
-	err := cmd.Run()
-
-	// Don't treat "session not found" as an error
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
-			return nil // session doesn't exist, which is fine
-		}
-		return err
-	}
-
-	fmt.Printf("Killed tmux session '%s'\n", sessionName)
-	return nil
-}
-
-func removeGitWorktree(worktreePath string) error {
-	// Check if worktree exists
-	if _, err := os.Stat(worktreePath); os.IsNotExist(err) {
-		return nil // already removed
-	}
-
-	// Use git worktree remove command with --force flag
-	cmd := exec.Command("git", "worktree", "remove", "--force", worktreePath)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		// If git command fails, try manual removal
-		if removeErr := os.RemoveAll(worktreePath); removeErr != nil {
-			return fmt.Errorf("failed to remove worktree: git error: %v; manual removal error: %v",
-				string(output), removeErr)
-		}
-		fmt.Printf("Manually removed worktree directory\n")
-	} else {
-		fmt.Printf("Removed git worktree\n")
-	}
-
-	return nil
 }
 
 func getSessionsPath() string {

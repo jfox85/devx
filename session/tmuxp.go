@@ -76,24 +76,9 @@ func GenerateTmuxpConfig(worktreePath string, data TmuxpData, projectPath string
 
 	// Create template with helper functions
 	funcMap := template.FuncMap{
-		"toPortVar": func(serviceName string) string {
-			// Convert service name to PORT variable name
-			// e.g., "ui" -> "UI_PORT", "auth-service" -> "AUTH_SERVICE_PORT"
-			upper := strings.ToUpper(serviceName)
-			return strings.ReplaceAll(upper, "-", "_") + "_PORT"
-		},
-		"toHostVar": func(serviceName string) string {
-			// Convert service name to HOST variable name
-			// e.g., "ui" -> "UI_HOST", "auth-service" -> "AUTH_SERVICE_HOST"
-			upper := strings.ToUpper(serviceName)
-			return strings.ReplaceAll(upper, "-", "_") + "_HOST"
-		},
-		"toExternalHostVar": func(serviceName string) string {
-			// Convert service name to EXTERNAL_HOST variable name
-			// e.g., "frontend" -> "FRONTEND_EXTERNAL_HOST"
-			upper := strings.ToUpper(serviceName)
-			return strings.ReplaceAll(upper, "-", "_") + "_EXTERNAL_HOST"
-		},
+		"toPortVar":         func(name string) string { return ServiceEnvPrefix(name) + "_PORT" },
+		"toHostVar":         func(name string) string { return ServiceEnvPrefix(name) + "_HOST" },
+		"toExternalHostVar": func(name string) string { return ServiceEnvPrefix(name) + "_EXTERNAL_HOST" },
 		"defaultTmuxMouse": func() string {
 			return DefaultTmuxMouse
 		},
@@ -132,7 +117,20 @@ func loadTmuxpTemplate(projectPath string) (string, error) {
 		}
 	}
 
-	// 2. Global template: ~/.config/devx/session.yaml.tmpl (or configured path)
+	// Resolve relative paths against the selected project, even for --project.
+	configured, err := config.ConfiguredTmuxTemplate(projectPath)
+	if err != nil {
+		return "", err
+	}
+	if configured != "" {
+		if content, err := os.ReadFile(configured); err == nil {
+			return string(content), nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+
+	// Global template: ~/.config/devx/session.yaml.tmpl
 	globalTemplatePath := config.GetGlobalTmuxTemplatePath()
 	if globalTemplatePath != "" {
 		if content, err := os.ReadFile(globalTemplatePath); err == nil {
