@@ -38,6 +38,11 @@ type Session struct {
 	CreatedAt          time.Time         `json:"created_at"`
 	UpdatedAt          time.Time         `json:"updated_at"`
 	Target             TargetMeta        `json:"target,omitempty"`
+	// Agent is the coding agent chosen for the session's agent pane (see
+	// config.Agents); empty means the default at creation time. AgentYolo
+	// records that it was launched with permission prompts disabled.
+	Agent     string `json:"agent,omitempty"`
+	AgentYolo bool   `json:"agent_yolo,omitempty"`
 	// ManagedAgent records the MCP-managed Pi agent adopted into this normal
 	// (human-created) session via `devx agent adopt`. Unlike LocalOnly it
 	// changes nothing about routing, ports or services.

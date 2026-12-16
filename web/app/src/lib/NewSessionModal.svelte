@@ -7,6 +7,7 @@
   const dispatch = createEventDispatcher()
 
   const LAST_PROJECT_KEY = 'devx_last_project'
+  const YOLO_KEY = 'devx_agent_yolo'
 
   let name = ''
   let project = localStorage.getItem(LAST_PROJECT_KEY) || ''
@@ -14,6 +15,11 @@
   let defaultTarget = 'host'
   let projects = []
   let projectTargets = {}
+  let agents = []
+  let defaultAgent = 'pi'
+  let projectAgents = {}
+  let agentOverride = ''
+  let yolo = localStorage.getItem(YOLO_KEY) === '1'
   let projectsLoading = true
   let projectLoadError = ''
   let error = ''
@@ -24,6 +30,10 @@
 
   $: effectiveDefaultTarget = projectTargets[project] || defaultTarget
   $: selectedTarget = targetOverride || effectiveDefaultTarget
+  $: effectiveDefaultAgent = projectAgents[project] || defaultAgent
+  $: selectedAgent = agentOverride || effectiveDefaultAgent
+  $: selectedAgentInfo = agents.find(a => a.name === selectedAgent)
+  $: yoloAvailable = !!selectedAgentInfo?.yolo
 
   onMount(async () => {
     // Explicitly focus the name field — autofocus alone fails when an iframe held focus.
@@ -34,11 +44,14 @@
     try {
       const settings = await getSettings()
       defaultTarget = settings.default_session_target || 'host'
+      agents = settings.agents || []
+      defaultAgent = settings.default_agent || 'pi'
     } catch { /* settings are optional; keep fallback */ }
     try {
       const projectData = await listProjects()
       projects = projectData.projects || []
       projectTargets = projectData.targets || {}
+      projectAgents = projectData.agents || {}
       // If the remembered project is no longer in the list, clear it
       if (project && !projects.includes(project)) project = ''
       // If nothing remembered but there's only one project, pre-select it
@@ -58,9 +71,12 @@
     try {
       const created = await createSession(name.trim(), project || undefined, {
         target: selectedTarget,
+        agent: agents.length ? selectedAgent : undefined,
+        yolo: yoloAvailable && yolo,
         onProgress: (msgs) => { progress = msgs }
       })
       if (project) localStorage.setItem(LAST_PROJECT_KEY, project)
+      localStorage.setItem(YOLO_KEY, yolo ? '1' : '0')
       dispatch('created', created)
       dispatch('close')
     } catch (e) {
@@ -194,6 +210,43 @@
           {/each}
         </div>
       </div>
+
+      {#if agents.length > 0}
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label for="session-agent" class="block text-gray-600 text-[11px] font-mono">agent</label>
+            <span class="text-gray-700 text-[10px] font-mono">default: {effectiveDefaultAgent}</span>
+          </div>
+          <div class="relative">
+            <select
+              id="session-agent"
+              value={selectedAgent}
+              on:change={(e) => { agentOverride = e.currentTarget.value }}
+              on:keydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSubmit() } }}
+              class="
+                w-full bg-[#0a0e1a] border border-[#1e2d4a] focus:border-cyan-800
+                text-gray-300 text-xs font-mono px-3 py-2 pr-7
+                outline-none transition-colors appearance-none
+              "
+            >
+              {#each agents as a}
+                <option value={a.name}>{a.label}</option>
+              {/each}
+            </select>
+            <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 text-[10px]">▾</span>
+          </div>
+          <label
+            class="mt-2 flex items-center gap-2 text-[11px] font-mono {yoloAvailable ? 'text-gray-500 cursor-pointer' : 'text-gray-700 cursor-not-allowed'}"
+            title={yoloAvailable ? 'Start the agent with its permission prompts disabled' : 'This agent has no mode without permission prompts'}
+          >
+            <input type="checkbox" bind:checked={yolo} disabled={!yoloAvailable} class="accent-cyan-600" />
+            <span>skip permission prompts</span>
+          </label>
+          {#if selectedAgentInfo}
+            <p class="mt-1 text-gray-700 text-[10px] font-mono break-all">runs: {selectedAgentInfo.command}{yoloAvailable && yolo ? ' (no prompts)' : ''}</p>
+          {/if}
+        </div>
+      {/if}
 
       {#if progress.length > 0}
         <div class="border border-[#1e2d4a] bg-[#080c14] p-2 max-h-24 overflow-y-auto">

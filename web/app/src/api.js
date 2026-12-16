@@ -68,6 +68,8 @@ export async function denyAsk(id) {
 export async function createSession(name, project, options = {}) {
   const body = { name, project }
   if (options.target) body.target = options.target
+  if (options.agent) body.agent = options.agent
+  if (options.yolo) body.yolo = true
   const res = await apiFetch('/sessions', {
     method: 'POST',
     body: JSON.stringify(body),
