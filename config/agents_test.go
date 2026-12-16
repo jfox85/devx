@@ -48,19 +48,33 @@ func TestAgentsBuiltinsAndConfigOverrides(t *testing.T) {
 func TestResolveAgentNamePrecedence(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
+	t.Setenv("DEVX_DEFAULT_AGENT", "")
 	SetOwnerConfigPath(filepath.Join(t.TempDir(), "none.yaml"))
 	t.Cleanup(func() { SetOwnerConfigPath("") })
 	if got := ResolveAgentName("", ""); got != "pi" {
 		t.Fatalf("fallback = %q", got)
 	}
-	viper.Set("default_agent", "codex")
+	// Another project's default in shared viper must not leak in.
+	viper.Set("default_agent", "claude")
+	if got := ResolveAgentName("", ""); got != "pi" {
+		t.Fatalf("shared viper leaked: %q", got)
+	}
+	owner := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(owner, []byte("default_agent: codex\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	SetOwnerConfigPath(owner)
 	if got := ResolveAgentName("", ""); got != "codex" {
 		t.Fatalf("global = %q", got)
 	}
 	if got := ResolveAgentName("", "claude"); got != "claude" {
 		t.Fatalf("project = %q", got)
 	}
-	if got := ResolveAgentName(" AGY ", "claude"); got != "agy" {
+	t.Setenv("DEVX_DEFAULT_AGENT", "agy")
+	if got := ResolveAgentName("", "claude"); got != "agy" {
+		t.Fatalf("env must beat project: %q", got)
+	}
+	if got := ResolveAgentName(" CODEX ", "claude"); got != "codex" {
 		t.Fatalf("explicit = %q", got)
 	}
 }

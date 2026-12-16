@@ -158,6 +158,9 @@ func InstallHooks(path, devxBin string, backup bool) (InstallResult, error) {
 			if err := json.Unmarshal(trimmed, &existing); err != nil {
 				return res, fmt.Errorf("parse %s: %w", path, err)
 			}
+			if existing == nil {
+				return res, fmt.Errorf("parse %s: expected a JSON object", path)
+			}
 		}
 	case os.IsNotExist(err):
 	default:

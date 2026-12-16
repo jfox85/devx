@@ -71,12 +71,26 @@ var (
 	ownerConfig     *viper.Viper
 )
 
-// SetOwnerConfigPath overrides the owner config file (devx --config).
+// OwnerConfigEnv carries an explicit owner config path (devx --config) to
+// child devx processes: session create run by the web server or TUI, and
+// devx agy started in a session pane.
+const OwnerConfigEnv = "DEVX_OWNER_CONFIG"
+
+// SetOwnerConfigPath overrides the owner config file (devx --config) and
+// exports it so child devx processes read the same file.
 func SetOwnerConfigPath(path string) {
 	ownerConfigMu.Lock()
 	defer ownerConfigMu.Unlock()
 	ownerConfigPath = path
 	ownerConfig = nil
+	if path != "" {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		_ = os.Setenv(OwnerConfigEnv, path)
+	} else {
+		_ = os.Unsetenv(OwnerConfigEnv)
+	}
 }
 
 // OwnerConfig returns the owner's config file loaded on its own (cached).
@@ -89,6 +103,9 @@ func OwnerConfig() *viper.Viper {
 	}
 	v := viper.New()
 	path := ownerConfigPath
+	if path == "" {
+		path = os.Getenv(OwnerConfigEnv)
+	}
 	if path == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			path = filepath.Join(home, ".config", "devx", "config.yaml")
@@ -167,9 +184,12 @@ func SortedAgents() []Agent {
 }
 
 // ResolveAgentName picks the session agent: an explicit choice, then the
-// project config's default_agent, then the global default_agent, then pi.
+// DEVX_DEFAULT_AGENT environment variable, then the project config's
+// default_agent, then the owner config's default_agent, then pi. The owner
+// value is read from the owner file, not shared viper, which may hold the
+// default_agent of whatever project devx was started in.
 func ResolveAgentName(explicit, projectDefault string) string {
-	for _, name := range []string{explicit, projectDefault, viper.GetString("default_agent")} {
+	for _, name := range []string{explicit, os.Getenv("DEVX_DEFAULT_AGENT"), projectDefault, OwnerConfig().GetString("default_agent")} {
 		if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
 			return name
 		}

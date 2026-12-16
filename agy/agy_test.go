@@ -121,6 +121,19 @@ func TestInstallHooksRejectsMalformedFile(t *testing.T) {
 	}
 }
 
+func TestInstallHooksRejectsNull(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	if err := os.WriteFile(path, []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallHooks(path, "devx", false); err == nil {
+		t.Fatal("expected an error for a null hooks.json")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "null" {
+		t.Fatal("file was modified")
+	}
+}
+
 func TestHookSpecQuotesUnsafePath(t *testing.T) {
 	data, _ := json.Marshal(HookSpec("/Users/me/My Apps/devx"))
 	var spec hookSpec

@@ -37,7 +37,6 @@ DevX adds two things:
 The binary is "agy" from PATH; set agy.command in the DevX config to override.`,
 	DisableFlagParsing: true,
 	SilenceUsage:       true,
-	SilenceErrors:      true,
 	RunE:               runAgy,
 }
 
