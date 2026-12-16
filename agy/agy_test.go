@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -91,7 +92,8 @@ func TestInstallHooksPreservesOtherEntriesAndIsIdempotent(t *testing.T) {
 	if len(spec.PreToolUse) != 1 || spec.PreToolUse[0].Matcher != "ask_question" {
 		t.Fatalf("PreToolUse = %+v", spec.PreToolUse)
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o644 {
+	// Windows does not keep Unix permission bits.
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
 		t.Fatalf("mode changed to %v", info.Mode().Perm())
 	}
 	if !HooksInstalled(path, "/usr/local/bin/devx") {
