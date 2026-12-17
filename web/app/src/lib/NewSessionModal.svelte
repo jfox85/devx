@@ -268,14 +268,16 @@
             "
           />
           {#if projectListOpen && projectQuery}
-            <!-- mousedown+preventDefault keeps focus (and the list) in the input. -->
+            <!-- mousedown preventDefault keeps focus (and the list) in the input;
+                 click does the work so assistive tech activation also clears. -->
             <button
               type="button"
               tabindex="-1"
               aria-label="clear project filter"
               title="Clear"
               class="absolute right-1.5 top-1/2 -translate-y-1/2 px-1 text-gray-500 hover:text-cyan-300 text-xs font-mono leading-none"
-              on:mousedown|preventDefault={clearProjectQuery}
+              on:mousedown|preventDefault
+              on:click={clearProjectQuery}
             >×</button>
           {:else}
             <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 text-[10px]">▾</span>
