@@ -152,9 +152,17 @@ func runAgy(cmd *cobra.Command, args []string) error {
 	child.Stderr = cmd.ErrOrStderr()
 	// The terminal delivers Ctrl-C/Ctrl-\ to agy too; agy decides what they
 	// mean (cancel a turn, exit). The wrapper must outlive agy so the pane's
-	// shell does not take the terminal back while agy still runs.
-	signal.Ignore(os.Interrupt, syscall.SIGQUIT)
-	defer signal.Reset(os.Interrupt, syscall.SIGQUIT)
+	// shell does not take the terminal back while agy still runs. Catch and
+	// drop them with Notify rather than signal.Ignore: an ignored disposition
+	// is inherited across exec, which would make agy and its children ignore
+	// Ctrl-C too.
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGQUIT)
+	defer signal.Stop(sigs)
+	go func() {
+		for range sigs {
+		}
+	}()
 	err := child.Run()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {

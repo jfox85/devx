@@ -136,6 +136,7 @@
   })
 
   async function handleSubmit() {
+    if (loading) return
     if (!name.trim()) { error = 'session name is required'; return }
     loading = true
     error = ''
