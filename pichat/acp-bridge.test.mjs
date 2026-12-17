@@ -254,3 +254,46 @@ test('a conversation that cannot be reopened starts a new one', async () => {
   assert.equal(chat.sessionId, SESSION.sessionId);
   assert.ok(acp.calls.some(([m]) => m === 'session/new'));
 });
+
+test('partial tool updates keep earlier fields', async () => {
+  const { chat, cmd } = await started();
+  cmd('send', { text: 'x' });
+  chat.update({ sessionUpdate: 'tool_call', toolCallId: 'k', name: 'read_file', status: 'in_progress', title: 'File a.txt' });
+  chat.update({ sessionUpdate: 'tool_call_update', toolCallId: 'k', content: [{ type: 'content', content: { type: 'text', text: 'contents' } }] });
+  let m = chat.snapshot().messages.find(x => x.id === 'tool:k');
+  assert.equal(m.text, 'File a.txt\ncontents');
+  assert.equal(m.streaming, true, 'no status in the update: still running');
+  chat.update({ sessionUpdate: 'tool_call_update', toolCallId: 'k', status: 'completed' });
+  m = chat.snapshot().messages.find(x => x.id === 'tool:k');
+  assert.equal(m.text, 'File a.txt\ncontents', 'status-only completion keeps the output');
+  assert.equal(m.streaming, false);
+});
+
+test('late permission requests after Stop are cancelled; duplicate labels stay distinct', async () => {
+  const { chat, cmd } = await started();
+  cmd('send', { text: 'x' });
+  const runId = chat.snapshot().run_id;
+  cmd('stop', { run_id: runId });
+  let late;
+  chat.requestPermission({ sessionId: chat.sessionId, toolCall: {}, options: [{ optionId: 'a', name: 'Allow' }] }, r => { late = r; });
+  assert.deepEqual(late, { outcome: { outcome: 'cancelled' } });
+  assert.equal(chat.snapshot().state, 'running', 'still waiting for the cancelled prompt to resolve, but no question');
+  const other = await started();
+  other.cmd('send', { text: 'y' });
+  let answer;
+  other.chat.requestPermission({ sessionId: other.chat.sessionId, toolCall: {}, options: [{ optionId: 'once', name: 'Allow' }, { optionId: 'always', name: 'Allow' }] }, r => { answer = r; });
+  const w = other.chat.snapshot().waiting;
+  assert.deepEqual(w.options, ['Allow', 'Allow (2)']);
+  other.cmd('answer', { prompt_id: w.id, value: 'Allow (2)' });
+  assert.deepEqual(answer, { outcome: { outcome: 'selected', optionId: 'always' } });
+});
+
+test('catalog revision changes when commands or mode change', async () => {
+  const { chat } = await started();
+  const r0 = chat.snapshot().catalog_revision;
+  chat.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact' }] });
+  const r1 = chat.snapshot().catalog_revision;
+  chat.update({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
+  assert.ok(r1 > r0 && chat.snapshot().catalog_revision > r1);
+  assert.match(chat.capabilities().commands.find(c => c.name === 'mode').description, /Current: plan/);
+});

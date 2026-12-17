@@ -127,6 +127,7 @@ type piChatSnapshot struct {
 	HistoryCursor     string              `json:"history_cursor,omitempty"`
 	HistoryHasMore    bool                `json:"history_has_more,omitempty"`
 	HistoryGeneration int64               `json:"history_generation"`
+	CatalogRevision   int64               `json:"catalog_revision,omitempty"`
 	ReadOnly          bool                `json:"read_only,omitempty"`
 	Managed           *piChatManagedState `json:"managed,omitempty"`
 }

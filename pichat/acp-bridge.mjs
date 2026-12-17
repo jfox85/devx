@@ -124,7 +124,7 @@ export class AcpChat {
     this.instance = instance; this.onChange = onChange; this.log = log;
     this.revision = 0; this.historyGeneration = 0; this.messages = []; this.seq = 0;
     this.sessionId = null; this.runId = null; this.activity = null; this.waiting = null; this.permission = null;
-    this.receipts = new Map(); this.permissions = []; this.controlPending = null; this.commands = []; this.models = []; this.currentModel = ''; this.modes = []; this.currentMode = '';
+    this.receipts = new Map(); this.tools = new Map(); this.catalogRevision = 0; this.cancelledRun = null; this.permissions = []; this.controlPending = null; this.commands = []; this.models = []; this.currentModel = ''; this.modes = []; this.currentMode = '';
     this.title = ''; this.usage = null; this.agentVersion = ''; this.promptImages = false; this.replaying = false;
   }
   attach(acp) { this.acp = acp; }
@@ -185,20 +185,26 @@ export class AcpChat {
       const id = `tool:${update.toolCallId}`;
       let m = this.message(id);
       if (!m) m = this.push({ id, role: 'tool', name: String(update.name ?? update.kind ?? 'tool'), text: '', ...(this.replaying ? {} : { timestamp: new Date().toISOString() }) });
-      const done = update.status === 'completed' || update.status === 'failed';
-      const title = update.title ? String(update.title) : '';
+      // tool_call_update may carry only the fields that changed; keep the rest.
+      const t = this.tools.get(id) ?? {};
+      if (update.status) t.status = update.status;
+      if (update.title) t.title = String(update.title);
       const output = toolOutput(update);
-      const input = update.rawInput ?? update.args;
-      m.text = [title, output || (!done && input ? JSON.stringify(input) : '')].filter(Boolean).join('\n');
+      if (output) t.output = output;
+      if (update.rawInput ?? update.args) t.input = update.rawInput ?? update.args;
+      this.tools.set(id, t);
+      const done = t.status === 'completed' || t.status === 'failed';
+      m.text = [t.title, t.output || (!done && t.input ? JSON.stringify(t.input) : '')].filter(Boolean).join('\n');
       m.streaming = !this.replaying && !done;
-      m.error = update.status === 'failed';
+      m.error = t.status === 'failed';
       if (!this.replaying) this.activity = 'working';
     } else if (kind === 'plan') {
       const entries = (update.entries ?? []).map(e => `${e.status === 'completed' ? '[x]' : '[ ]'} ${e.content ?? ''}`).join('\n');
       if (entries) { const id = `plan:${this.runId ?? 'replay'}`; const m = this.message(id) ?? this.push({ id, role: 'assistant', text: '' }); m.text = `Plan:\n${entries}`; }
     } else if (kind === 'available_commands_update') {
       this.commands = (update.availableCommands ?? []).filter(c => /^[A-Za-z0-9:._-]{1,160}$/.test(c?.name ?? '')).map(c => ({ name: c.name, description: String(c.description ?? '').slice(0, 512) }));
-    } else if (kind === 'current_mode_update') { if (typeof update.currentModeId === 'string') this.currentMode = update.currentModeId; }
+      this.catalogRevision++;
+    } else if (kind === 'current_mode_update') { if (typeof update.currentModeId === 'string') { this.currentMode = update.currentModeId; this.catalogRevision++; } }
     else if (kind === 'session_info_update') { if (typeof update.title === 'string') this.title = update.title; }
     else if (kind === 'usage_update') this.usage = { used: update.used, size: update.size };
     else return;
@@ -208,10 +214,13 @@ export class AcpChat {
   // calls). Every request needs exactly one reply, so they queue: the chat
   // shows the oldest, and stop or the end of the turn cancels all of them.
   requestPermission(params, respond) {
-    if (params.sessionId !== this.sessionId) return respond({ outcome: { outcome: 'cancelled' } });
+    // A request still in flight when Stop ran, or outside any turn, is answered cancelled.
+    if (params.sessionId !== this.sessionId || !this.runId || this.cancelledRun === this.runId) return respond({ outcome: { outcome: 'cancelled' } });
     const options = (params.options ?? []).filter(o => typeof o?.optionId === 'string');
     const tool = params.toolCall ?? {};
-    const labels = options.map(o => String(o.name ?? o.optionId));
+    // Answers come back as labels, so make them unique.
+    const labels = [];
+    for (const o of options) { const base = String(o.name ?? o.optionId); let label = base; for (let n = 2; labels.includes(label); n++) label = `${base} (${n})`; labels.push(label); }
     const request = { id: randomUUID(), options, labels, respond, title: tool.title ? `Allow: ${tool.title}` : 'Antigravity asks for permission', message: tool.kind ? `${tool.kind} · ${tool.name ?? ''}`.trim() : '' };
     this.permissions.push(request);
     this.showPermission();
@@ -237,7 +246,7 @@ export class AcpChat {
       model: this.currentModel ? `agy/${this.currentModel}` : '', messages: visible,
       ...(this.waiting ? { waiting: { ...this.waiting } } : {}), ...(truncated ? { truncated: true } : {}),
       capabilities: { commands: true, questions: true, queue: false, models: this.models.length > 0, thinking: false, history: true, images: this.promptImages, text_attachments: true, queue_edit: false, runtime_updates: false, subagents: false, image_previews: false },
-      history_generation: this.historyGeneration,
+      history_generation: this.historyGeneration, catalog_revision: this.catalogRevision,
     };
     if (snapshot.state !== 'idle') snapshot.activity = this.messages.some(m => m.role === 'tool' && m.streaming) ? 'working' : this.activity ?? 'working';
     fitMessages(snapshot);
@@ -292,7 +301,7 @@ export class AcpChat {
     const created = await this.acp.request('session/new', { cwd, mcpServers: [] });
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(created?.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
     this.sessionId = created.sessionId; this.applySession(created);
-    this.messages = []; this.title = ''; this.historyGeneration++;
+    this.messages = []; this.tools.clear(); this.title = ''; this.historyGeneration++; this.catalogRevision++;
   }
   // Mode, model and /new run as ACP requests; the chat counts as busy until
   // they settle, so a send cannot race a conversation switch.
@@ -324,6 +333,7 @@ export class AcpChat {
       }
       if (c.action === 'stop') {
         if (!c.run_id || c.run_id !== this.runId) return reject('That run has already ended.');
+        this.cancelledRun = this.runId;
         this.settlePermission(null);
         this.acp.notify('session/cancel', { sessionId: this.sessionId });
         const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
@@ -400,7 +410,16 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     try { server?.close(); } catch {}
     try { unlinkSync(socket); } catch {}
   };
-  const finish = code => { if (exiting) return; exiting = true; cleanup(); try { child.kill(); } catch {} if (process.stdin.isTTY) try { process.stdin.setRawMode(false); } catch {} process.exit(code); };
+  // Wait for agy acp to exit (up to 5s) so it never overlaps the agy TUI that
+  // a hand-off starts on the same conversation.
+  const finish = code => {
+    if (exiting) return; exiting = true; cleanup();
+    if (process.stdin.isTTY) try { process.stdin.setRawMode(false); } catch {}
+    if (child.exitCode !== null || child.signalCode !== null) process.exit(code);
+    const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} setTimeout(() => process.exit(code), 200); }, 5000);
+    child.once('exit', () => { clearTimeout(force); process.exit(code); });
+    try { child.kill(); } catch { process.exit(code); }
+  };
   const acp = new AcpConnection(child, {
     onNotification: (method, params) => { if (method === 'session/update' && (params.sessionId === chat.sessionId || chat.sessionId === null || chat.replaying)) chat.update(params.update); },
     onRequest: (method, params) => {
@@ -457,7 +476,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       if (key === 'q' || key === '\u0003') finish(0);
       if (key === 't') {
         if (chat.runId || chat.waiting || chat.controlPending) { say('Antigravity is busy; stop it or wait before switching to the terminal UI.'); return; }
-        if (options.handoffFile) { try { writeFileSync(options.handoffFile, chat.sessionId, { mode: 0o600 }); } catch {} }
+        if (options.handoffFile) { try { writeFileSync(options.handoffFile, chat.sessionId, { mode: 0o600 }); } catch (error) { say(`Could not hand off: ${error.message}`); return; } }
         say('Switching to the agy terminal UI…');
         finish(HANDOFF_EXIT);
       }
