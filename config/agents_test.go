@@ -13,7 +13,7 @@ func TestAgentsBuiltinsAndConfigOverrides(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	cfg := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(cfg, []byte("agents:\n  pi:\n    command: pi -c\n  opencode:\n    label: OpenCode\n    command: opencode\n  Bad Name:\n    command: x\n  empty:\n    label: No command\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte("agents:\n  pi:\n    command: pi -c\n  opencode:\n    label: OpenCode\n    command: opencode\n  Bad Name:\n    command: x\n  \"yes\":\n    command: x\n  1st:\n    command: x\n  empty:\n    label: No command\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	SetOwnerConfigPath(cfg)
@@ -31,8 +31,10 @@ func TestAgentsBuiltinsAndConfigOverrides(t *testing.T) {
 	if got := agents["opencode"]; got.Command != "opencode" || got.Label != "OpenCode" || got.Name != "opencode" {
 		t.Fatalf("custom agent = %+v", got)
 	}
-	if _, ok := agents["bad name"]; ok {
-		t.Fatal("invalid agent names must be ignored")
+	for _, bad := range []string{"bad name", "yes", "1st"} {
+		if _, ok := agents[bad]; ok {
+			t.Fatalf("invalid agent name %q must be ignored", bad)
+		}
 	}
 	if _, ok := agents["empty"]; ok {
 		t.Fatal("agents without a command must be ignored")

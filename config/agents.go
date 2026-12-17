@@ -29,7 +29,19 @@ type Agent struct {
 // global config chooses one.
 const DefaultAgentName = "pi"
 
-var agentNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+// Agent names start with a letter and are used bare in session templates
+// (window_name: {{.AgentName}}), so names YAML would read as a bool or null
+// are rejected too.
+var agentNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+var yamlAmbiguousNames = map[string]bool{
+	"y": true, "n": true, "yes": true, "no": true, "on": true, "off": true,
+	"true": true, "false": true, "null": true,
+}
+
+func validAgentName(name string) bool {
+	return agentNamePattern.MatchString(name) && !yamlAmbiguousNames[name]
+}
 
 // builtinAgents are always available; config can override or add entries.
 // Commands continue the worktree's latest conversation and fall back to a new
@@ -131,7 +143,7 @@ func Agents() map[string]Agent {
 	if err := OwnerConfig().UnmarshalKey("agents", &configured); err == nil {
 		for name, agent := range configured {
 			name = strings.ToLower(strings.TrimSpace(name))
-			if !agentNamePattern.MatchString(name) {
+			if !validAgentName(name) {
 				continue
 			}
 			merged := out[name]
