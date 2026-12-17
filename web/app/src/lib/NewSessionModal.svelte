@@ -3,10 +3,12 @@
   import { onMount, createEventDispatcher } from 'svelte'
   import { createSession, getSettings, listProjects } from '../api.js'
   import { trapTab } from './focusTrap.js'
+  import { agentHotkeyIndex, filterProjects } from './projectFilter.js'
 
   const dispatch = createEventDispatcher()
 
   const LAST_PROJECT_KEY = 'devx_last_project'
+  const YOLO_KEY = 'devx_agent_yolo'
 
   let name = ''
   let project = localStorage.getItem(LAST_PROJECT_KEY) || ''
@@ -14,6 +16,11 @@
   let defaultTarget = 'host'
   let projects = []
   let projectTargets = {}
+  let agents = []
+  let defaultAgent = 'pi'
+  let projectAgents = {}
+  let agentOverride = ''
+  let yolo = localStorage.getItem(YOLO_KEY) === '1'
   let projectsLoading = true
   let projectLoadError = ''
   let error = ''
@@ -21,9 +28,84 @@
   let progress = []
   let nameInputEl
   let modalEl
+  // Project combobox: the input shows the chosen project until the user
+  // types, then filters the list.
+  let projectQuery = ''
+  let projectQueryDirty = false
+  let projectListOpen = false
+  let projectActive = 0
+  let projectInputEl
+  const DEFAULT_PROJECT_LABEL = 'default / current directory'
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '')
+  const hotkeyLabel = (i) => (isMac ? '⌥' : 'Alt+') + (i + 1)
 
   $: effectiveDefaultTarget = projectTargets[project] || defaultTarget
   $: selectedTarget = targetOverride || effectiveDefaultTarget
+  $: effectiveDefaultAgent = projectAgents[project] || defaultAgent
+  $: selectedAgent = agentOverride || effectiveDefaultAgent
+  $: selectedAgentInfo = agents.find(a => a.name === selectedAgent)
+  $: yoloAvailable = !!selectedAgentInfo?.yolo
+  // '' (default / current directory) is always the first option.
+  $: projectOptions = ['', ...filterProjects(projects, projectQueryDirty ? projectQuery : '')]
+  $: if (projectActive >= projectOptions.length) projectActive = Math.max(0, projectOptions.length - 1)
+  $: projectDisplay = projectQueryDirty ? projectQuery : (project || '')
+
+  function openProjectList() {
+    if (projectsLoading || projects.length === 0) return
+    projectListOpen = true
+    const i = projectOptions.indexOf(project)
+    projectActive = i >= 0 ? i : 0
+  }
+
+  function chooseProject(p) {
+    project = p
+    projectQuery = ''
+    projectQueryDirty = false
+    projectListOpen = false
+  }
+
+  function onProjectInput(e) {
+    projectQuery = e.currentTarget.value
+    projectQueryDirty = true
+    projectListOpen = true
+    // Highlight the best match, skipping the "default" row while filtering.
+    // Compute from the new query: the reactive projectOptions is not updated
+    // until after this handler returns.
+    const matches = filterProjects(projects, projectQuery)
+    projectActive = projectQuery.trim() && matches.length > 0 ? 1 : 0
+  }
+
+  function onProjectKeydown(e) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (!projectListOpen) { openProjectList(); return }
+      const n = projectOptions.length
+      projectActive = (projectActive + (e.key === 'ArrowDown' ? 1 : -1) + n) % n
+      document.getElementById(`session-project-opt-${projectActive}`)?.scrollIntoView({ block: 'nearest' })
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      e.stopPropagation()
+      if (projectListOpen) {
+        chooseProject(projectOptions[projectActive] ?? project)
+      } else if (!loading) {
+        handleSubmit()
+      }
+      return
+    }
+    if (e.key === 'Escape' && (projectListOpen || projectQueryDirty)) {
+      // Close the list (and drop the filter) before closing the dialog.
+      e.preventDefault()
+      e.stopPropagation()
+      chooseProject(project)
+    }
+  }
+
+  function onProjectBlur() {
+    // Option clicks use mousedown+preventDefault, so blur means focus left.
+    chooseProject(project)
+  }
 
   onMount(async () => {
     // Explicitly focus the name field — autofocus alone fails when an iframe held focus.
@@ -34,11 +116,14 @@
     try {
       const settings = await getSettings()
       defaultTarget = settings.default_session_target || 'host'
+      agents = settings.agents || []
+      defaultAgent = settings.default_agent || 'pi'
     } catch { /* settings are optional; keep fallback */ }
     try {
       const projectData = await listProjects()
       projects = projectData.projects || []
       projectTargets = projectData.targets || {}
+      projectAgents = projectData.agents || {}
       // If the remembered project is no longer in the list, clear it
       if (project && !projects.includes(project)) project = ''
       // If nothing remembered but there's only one project, pre-select it
@@ -51,6 +136,7 @@
   })
 
   async function handleSubmit() {
+    if (loading) return
     if (!name.trim()) { error = 'session name is required'; return }
     loading = true
     error = ''
@@ -58,9 +144,12 @@
     try {
       const created = await createSession(name.trim(), project || undefined, {
         target: selectedTarget,
+        agent: agents.length ? selectedAgent : undefined,
+        yolo: yoloAvailable && yolo,
         onProgress: (msgs) => { progress = msgs }
       })
       if (project) localStorage.setItem(LAST_PROJECT_KEY, project)
+      localStorage.setItem(YOLO_KEY, yolo ? '1' : '0')
       dispatch('created', created)
       dispatch('close')
     } catch (e) {
@@ -86,6 +175,12 @@
   function handleModalKeydown(e) {
     if (e.key === 'Escape') {
       dispatch('close')
+      return
+    }
+    const hk = agentHotkeyIndex(e)
+    if (hk >= 0) {
+      e.preventDefault()
+      if (hk < agents.length) agentOverride = agents[hk].name
       return
     }
     if (e.key === 'Enter' && e.target?.tagName !== 'SELECT' && e.target?.tagName !== 'TEXTAREA') {
@@ -138,29 +233,54 @@
           project
         </label>
         <div class="relative">
-          <select
+          <input
             id="session-project"
-            bind:value={project}
+            bind:this={projectInputEl}
+            type="text"
+            role="combobox"
+            autocomplete="off"
+            spellcheck="false"
+            aria-autocomplete="list"
+            aria-expanded={projectListOpen}
+            aria-controls="session-project-list"
+            aria-activedescendant={projectListOpen ? `session-project-opt-${projectActive}` : undefined}
+            value={projectDisplay}
+            placeholder={projectsLoading ? 'loading projects…' : projects.length === 0 ? 'no registered projects found' : DEFAULT_PROJECT_LABEL}
             disabled={projectsLoading || projects.length === 0}
-            on:keydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSubmit() } }}
+            on:focus={openProjectList}
+            on:click={openProjectList}
+            on:input={onProjectInput}
+            on:keydown={onProjectKeydown}
+            on:blur={onProjectBlur}
             class="
               w-full bg-[#0a0e1a] border border-[#1e2d4a] focus:border-cyan-800
               text-gray-300 text-xs font-mono px-3 py-2 pr-7
-              outline-none transition-colors appearance-none disabled:opacity-50
+              outline-none transition-colors disabled:opacity-50 placeholder-gray-500
             "
-          >
-            {#if projectsLoading}
-              <option value="">loading projects…</option>
-            {:else if projects.length === 0}
-              <option value="">no registered projects found</option>
-            {:else}
-              <option value="">default / current directory</option>
-              {#each projects as p}
-                <option value={p}>{p}</option>
-              {/each}
-            {/if}
-          </select>
+          />
           <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 text-[10px]">▾</span>
+          {#if projectListOpen}
+            <ul
+              id="session-project-list"
+              role="listbox"
+              aria-label="projects"
+              class="absolute z-10 left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-[#0a0e1a] border border-cyan-900 shadow-lg"
+            >
+              {#each projectOptions as p, i (p)}
+                <li
+                  id="session-project-opt-{i}"
+                  role="option"
+                  aria-selected={i === projectActive}
+                  class="px-3 py-1.5 text-xs font-mono cursor-pointer {i === projectActive ? 'bg-cyan-950/50 text-cyan-300' : 'text-gray-400'} {p === project ? 'font-bold' : ''}"
+                  on:mousedown|preventDefault={() => chooseProject(p)}
+                  on:mousemove={() => { projectActive = i }}
+                >{p || DEFAULT_PROJECT_LABEL}</li>
+              {/each}
+              {#if projectOptions.length === 1 && projectQueryDirty}
+                <li class="px-3 py-1.5 text-[10px] font-mono text-gray-600" aria-disabled="true">no projects match “{projectQuery}”</li>
+              {/if}
+            </ul>
+          {/if}
         </div>
         {#if projectLoadError}
           <p class="mt-1 text-yellow-600 text-[10px] font-mono leading-relaxed">
@@ -194,6 +314,46 @@
           {/each}
         </div>
       </div>
+
+      {#if agents.length > 0}
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <label for="session-agent" class="block text-gray-600 text-[11px] font-mono">agent</label>
+            <span class="text-gray-700 text-[10px] font-mono">default: {effectiveDefaultAgent} · {isMac ? '⌥' : 'Alt+'}1–{Math.min(agents.length, 9)} to pick</span>
+          </div>
+          <div class="flex items-stretch gap-2">
+            <div class="relative flex-1 min-w-0">
+              <select
+                id="session-agent"
+                value={selectedAgent}
+                aria-keyshortcuts={agents.slice(0, 9).map((_, i) => `Alt+${i + 1}`).join(' ')}
+                on:change={(e) => { agentOverride = e.currentTarget.value }}
+                on:keydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSubmit() } }}
+                class="
+                  w-full h-full bg-[#0a0e1a] border border-[#1e2d4a] focus:border-cyan-800
+                  text-gray-300 text-xs font-mono px-3 py-2 pr-7
+                  outline-none transition-colors appearance-none
+                "
+              >
+                {#each agents as a, i}
+                  <option value={a.name}>{a.label}{i < 9 ? `  (${hotkeyLabel(i)})` : ''}</option>
+                {/each}
+              </select>
+              <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 text-[10px]">▾</span>
+            </div>
+            <label
+              class="shrink-0 flex items-center gap-2 border border-[#1e2d4a] px-2 text-[11px] font-mono whitespace-nowrap {yoloAvailable ? (yolo ? 'text-cyan-300 border-cyan-800 cursor-pointer' : 'text-gray-500 hover:text-gray-300 cursor-pointer') : 'text-gray-700 cursor-not-allowed'}"
+              title={yoloAvailable ? 'Start the agent with its permission prompts disabled' : 'This agent has no mode without permission prompts'}
+            >
+              <input id="session-agent-yolo" type="checkbox" bind:checked={yolo} disabled={!yoloAvailable} class="accent-cyan-600" />
+              <span>no prompts</span>
+            </label>
+          </div>
+          {#if selectedAgentInfo}
+            <p class="mt-1 text-gray-700 text-[10px] font-mono break-all">runs: {selectedAgentInfo.command}{yoloAvailable && yolo ? ' (no prompts)' : ''}</p>
+          {/if}
+        </div>
+      {/if}
 
       {#if progress.length > 0}
         <div class="border border-[#1e2d4a] bg-[#080c14] p-2 max-h-24 overflow-y-auto">

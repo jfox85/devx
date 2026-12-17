@@ -153,7 +153,15 @@ type model struct {
 	projects        []projectItem
 	projectCursor   int
 	selectedProject string
-	caddyWarning    string
+	// createAgent is the agent chosen in the create view ("" = default);
+	// Tab cycles it.
+	createAgent string
+	createYolo  bool
+	// createDefaultAgent caches the project/global default for the create
+	// view so rendering does not re-read config files on every frame.
+	createDefaultAgent        string
+	createDefaultAgentProject string
+	caddyWarning              string
 	// Update availability
 	updateAvailable bool
 	updateVersion   string
@@ -1013,6 +1021,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, m.createSession(name)
 				}
 
+			case msg.Type == tea.KeyTab || msg.Type == tea.KeyShiftTab:
+				m.createAgent = cycleAgent(m.effectiveCreateAgent(), msg.Type == tea.KeyTab)
+				if !agentHasYolo(m.createAgent) {
+					m.createYolo = false
+				}
+
+			case msg.Type == tea.KeyCtrlY:
+				if agentHasYolo(m.effectiveCreateAgent()) {
+					m.createYolo = !m.createYolo
+				}
+
 			default:
 				var cmd tea.Cmd
 				m.textInput, cmd = m.textInput.Update(msg)
@@ -1568,7 +1587,7 @@ func (m *model) View() string {
 				footer = m.renderFooter(text)
 			}
 		case stateCreating:
-			footer = m.renderFooter("enter: create session • esc: cancel")
+			footer = m.renderFooter("enter: create session • tab: change agent • ctrl+y: permission prompts • esc: cancel")
 		case stateProjectSelect:
 			footer = m.renderFooter("↑/↓: navigate • 1-9: jump • enter: select project • esc: back • q: quit")
 		case stateConfirm:
@@ -2380,9 +2399,74 @@ func (m *model) checkForUpdates() tea.Msg {
 }
 
 func (m *model) createView() string {
+	agentName := m.effectiveCreateAgent()
+	agentLine := "  Agent:        " + agentName
+	if agent, ok := config.Agents()[agentName]; ok { // owner config is cached
+		agentLine = "  Agent:        " + agent.Label
+		if m.createYolo {
+			agentLine += " (no permission prompts)"
+		}
+	}
 	return headerStyle.Render("Create New Session") + "\n\n" +
-		"  Session name: " + m.textInput.View() + "\n\n" +
-		dimStyle.Render("  Press Enter to create, Esc to cancel")
+		"  Session name: " + m.textInput.View() + "\n" +
+		agentLine + "\n\n" +
+		dimStyle.Render("  Enter create • Tab/Shift+Tab change agent • Ctrl+Y toggle permission prompts • Esc cancel")
+}
+
+// effectiveCreateAgent is the agent the create view will use: the one picked
+// with Tab, else the selected project's default_agent, else the global one.
+func (m *model) effectiveCreateAgent() string {
+	if m.createAgent != "" {
+		return m.createAgent
+	}
+	if m.createDefaultAgent != "" && m.createDefaultAgentProject == m.selectedProject {
+		return m.createDefaultAgent
+	}
+	m.createDefaultAgent = m.resolveCreateDefaultAgent()
+	m.createDefaultAgentProject = m.selectedProject
+	return m.createDefaultAgent
+}
+
+func (m *model) resolveCreateDefaultAgent() string {
+	projectAgent := ""
+	if m.selectedProject != "" {
+		if registry, err := config.LoadProjectRegistry(); err == nil {
+			if proj, err := registry.GetProject(m.selectedProject); err == nil {
+				if cfg, err := config.GetProjectConfig(proj.Path); err == nil && cfg != nil {
+					projectAgent = cfg.DefaultAgent
+				}
+			}
+		}
+	}
+	name := config.ResolveAgentName("", projectAgent)
+	if _, ok := config.Agents()[name]; !ok {
+		return config.DefaultAgentName
+	}
+	return name
+}
+
+func cycleAgent(current string, forward bool) string {
+	names := config.AgentNames()
+	if len(names) == 0 {
+		return current
+	}
+	idx := 0
+	for i, name := range names {
+		if name == current {
+			idx = i
+			break
+		}
+	}
+	if forward {
+		idx = (idx + 1) % len(names)
+	} else {
+		idx = (idx - 1 + len(names)) % len(names)
+	}
+	return names[idx]
+}
+
+func agentHasYolo(name string) bool {
+	return config.Agents()[name].YoloCommand != ""
 }
 
 func (m *model) renameView() string {
@@ -2558,11 +2642,14 @@ func (m *model) attachSession(name string) tea.Cmd {
 }
 
 func (m *model) createSession(name string) tea.Cmd {
+	// Read model state now: the returned command runs on another goroutine.
+	project, agent, yolo := m.selectedProject, m.createAgent, m.createYolo
+	m.createAgent, m.createYolo, m.createDefaultAgent = "", false, ""
 	return func() tea.Msg {
-		m.debugLogger.Printf("Creating session '%s' with project '%s'", name, m.selectedProject)
+		m.debugLogger.Printf("Creating session '%s' with project '%s' agent '%s'", name, project, agent)
 
 		// Run the create command with project if selected
-		cmd := createCmd(name, m.selectedProject)
+		cmd := createCmd(name, project, agent, yolo)
 		m.debugLogger.Printf("Running command: %s %v", cmd.Path, cmd.Args)
 		m.debugLogger.Printf("Working directory: %s", cmd.Dir)
 
@@ -2608,10 +2695,16 @@ func attachCmd(name string) *exec.Cmd {
 	return cmd
 }
 
-func createCmd(name, project string) *exec.Cmd {
+func createCmd(name, project, agent string, yolo bool) *exec.Cmd {
 	args := []string{"session", "create", name}
 	if project != "" {
 		args = append(args, "--project", project)
+	}
+	if agent != "" {
+		args = append(args, "--agent", agent)
+	}
+	if yolo {
+		args = append(args, "--yolo")
 	}
 	cmd := exec.Command("devx", args...)
 

@@ -202,9 +202,19 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if defaultTarget == "" {
 		defaultTarget = "host"
 	}
+	agents := []map[string]any{}
+	for _, agent := range config.SortedAgents() {
+		agents = append(agents, map[string]any{"name": agent.Name, "label": agent.Label, "command": agent.Command, "yolo": agent.YoloCommand != ""})
+	}
+	defaultAgent := config.ResolveAgentName("", "")
+	if config.Agents()[defaultAgent].Command == "" {
+		defaultAgent = config.DefaultAgentName
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"artifact_trigger_key":   viper.GetString("artifact_trigger_key"),
 		"default_session_target": defaultTarget,
+		"agents":                 agents,
+		"default_agent":          defaultAgent,
 		"usage_enabled":          s.usageEnabled(),
 		"usage_dashboard_url":    s.usageDashboardURL(),
 	})
@@ -528,6 +538,8 @@ type createSessionRequest struct {
 	Name    string `json:"name"`
 	Project string `json:"project"`
 	Target  string `json:"target"`
+	Agent   string `json:"agent"`
+	Yolo    bool   `json:"yolo"`
 }
 
 func isValidSessionTarget(target string) bool {
@@ -569,6 +581,12 @@ func handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid session target"})
 		return
 	}
+	if req.Agent != "" {
+		if _, _, err := config.AgentCommand(req.Agent, req.Yolo); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
 
 	// Start creation asynchronously so long-running targets (e.g. Gatepost
 	// Docker) don't time out the HTTP connection.
@@ -589,6 +607,12 @@ func handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Target != "" {
 		args = append(args, "--target", req.Target)
+	}
+	if req.Agent != "" {
+		args = append(args, "--agent", req.Agent)
+	}
+	if req.Yolo {
+		args = append(args, "--yolo")
 	}
 	args = append(args, "--", req.Name)
 	go func() {
@@ -1171,6 +1195,8 @@ func handleListProjects(w http.ResponseWriter, r *http.Request) {
 	globalTarget := viper.GetString("target")
 	aliases := make([]string, 0, len(registry.Projects))
 	targets := make(map[string]string, len(registry.Projects))
+	agents := make(map[string]string, len(registry.Projects))
+	available := config.Agents()
 	for alias, project := range registry.Projects {
 		aliases = append(aliases, alias)
 		projectPath := ""
@@ -1188,9 +1214,18 @@ func handleListProjects(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		targets[alias] = resolved
+		projectAgent := ""
+		if projectPath != "" {
+			if cfg, err := config.GetProjectConfig(projectPath); err == nil && cfg != nil {
+				projectAgent = cfg.DefaultAgent
+			}
+		}
+		if name := config.ResolveAgentName("", projectAgent); available[name].Command != "" {
+			agents[alias] = name
+		}
 	}
 	sort.Strings(aliases)
-	writeJSON(w, http.StatusOK, map[string]any{"projects": aliases, "targets": targets})
+	writeJSON(w, http.StatusOK, map[string]any{"projects": aliases, "targets": targets, "agents": agents})
 }
 
 // handleSwitchWindow runs `tmux select-window -t session:index`, which switches

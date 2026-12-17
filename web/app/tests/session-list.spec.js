@@ -227,3 +227,109 @@ test('new session dialog keeps Tab focus inside the overlay', async ({ page }) =
   await expect(dialog.getByRole('button', { name: '×' })).toBeFocused()
   expect(await page.evaluate(() => window.__unhandledTabs)).toBe(0)
 })
+
+const agentSettings = {
+  artifact_trigger_key: 'Ctrl+Space', default_session_target: 'host', usage_enabled: false,
+  default_agent: 'pi',
+  agents: [
+    { name: 'pi', label: 'Pi', command: 'devx pi -c', yolo: false },
+    { name: 'agy', label: 'Antigravity', command: 'devx agy -c', yolo: true },
+    { name: 'codex', label: 'Codex', command: 'codex resume --last || codex', yolo: true },
+  ],
+}
+
+async function openNewSession(page, projects = ['agent-library', 'devx', 'nibit', 'toneclone', 'tc-cache']) {
+  await mockSessionAPI(page)
+  await page.route('**/api/settings', route => route.fulfill({ json: agentSettings }))
+  await page.route('**/api/projects', route => route.fulfill({ json: { projects, targets: {}, agents: {} } }))
+  await page.goto('/')
+  await expect(page.getByRole('listitem')).toHaveCount(2)
+  await page.keyboard.press('Control+Shift+C')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.locator('#session-name')).toBeFocused()
+  await expect(dialog.locator('#session-project')).toBeEnabled()
+  await expect(dialog.locator('#session-agent')).toBeVisible()
+  return dialog
+}
+
+test('new session agent row: tab order, side-by-side toggle and Alt+digit hotkeys', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const order = []
+  for (let i = 0; i < 7; i++) {
+    await page.keyboard.press('Tab')
+    // The project list opens on focus; Tab must still move on.
+    order.push(await page.evaluate(() => { const a = document.activeElement; return a.id || a.value || a.textContent.trim() }))
+  }
+  // Pi has no prompt-free mode, so the toggle is disabled and skipped.
+  expect(order).toEqual(['session-project', 'host', 'session-agent', 'cancel', '[ create ]', '×', 'session-name'])
+
+  // Side by side: the toggle sits on the same row as the agent select.
+  const selectBox = await dialog.locator('#session-agent').boundingBox()
+  const toggleBox = await dialog.locator('#session-agent-yolo').boundingBox()
+  expect(Math.abs((selectBox.y + selectBox.height / 2) - (toggleBox.y + toggleBox.height / 2))).toBeLessThan(6)
+  expect(toggleBox.x).toBeGreaterThan(selectBox.x + selectBox.width - 1)
+
+  // Alt+2 picks the second agent from anywhere in the dialog (focus is on the name field).
+  await page.keyboard.press('Alt+2')
+  await expect(dialog.locator('#session-agent')).toHaveValue('agy')
+  await expect(dialog.locator('#session-agent-yolo')).toBeEnabled()
+  await page.keyboard.press('Alt+3')
+  await expect(dialog.locator('#session-agent')).toHaveValue('codex')
+  await page.keyboard.press('Alt+9') // no 9th agent: unchanged
+  await expect(dialog.locator('#session-agent')).toHaveValue('codex')
+
+  // With a prompt-free agent selected, the toggle joins the tab order.
+  await dialog.locator('#session-agent').focus()
+  await page.keyboard.press('Tab')
+  await expect(dialog.locator('#session-agent-yolo')).toBeFocused()
+  await page.keyboard.press('Space')
+  await expect(dialog.locator('#session-agent-yolo')).toBeChecked()
+})
+
+test('new session project picker filters as you type', async ({ page }) => {
+  let posted
+  const dialog = await openNewSession(page)
+  // Registered after mockSessionAPI so it takes priority (last route wins).
+  await page.route('**/api/sessions', async route => {
+    if (route.request().method() === 'POST') {
+      posted = route.request().postDataJSON()
+      return route.fulfill({ status: 400, json: { error: 'stop here' } })
+    }
+    return route.fallback()
+  })
+  const input = dialog.locator('#session-project')
+  await dialog.locator('#session-name').fill('feature/x')
+  await input.focus()
+  const list = dialog.getByRole('listbox', { name: 'projects' })
+  // Everything is listed until you type.
+  await expect(list.getByRole('option')).toHaveText(['default / current directory', 'agent-library', 'devx', 'nibit', 'toneclone', 'tc-cache'])
+
+  await input.pressSequentially('tc')
+  await expect(list.getByRole('option')).toHaveText(['default / current directory', 'tc-cache', 'toneclone'])
+  // Best match is highlighted; Enter chooses it and closes the list without submitting.
+  await page.keyboard.press('Enter')
+  await expect(list).toBeHidden()
+  await expect(input).toHaveValue('tc-cache')
+  expect(posted).toBeUndefined()
+
+  // Arrow keys move through the filtered list; Escape closes it but not the dialog.
+  await input.fill('')
+  await input.pressSequentially('on')
+  // "on": toneclone (substring) ranks before scattered matches; it is highlighted first.
+  await expect(list.getByRole('option', { selected: true })).toHaveText('toneclone')
+  await page.keyboard.press('ArrowUp')
+  await expect(list.getByRole('option', { selected: true })).toHaveText('default / current directory')
+  await page.keyboard.press('ArrowDown')
+  await expect(list.getByRole('option', { selected: true })).toHaveText('toneclone')
+  await page.keyboard.press('Escape')
+  await expect(list).toBeHidden()
+  await expect(dialog).toBeVisible()
+  await expect(input).toHaveValue('tc-cache')
+
+  // Mouse selection works, and Enter with the list closed submits the chosen project.
+  await input.click()
+  await list.getByRole('option', { name: 'nibit' }).click()
+  await expect(input).toHaveValue('nibit')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => posted?.project).toBe('nibit')
+})

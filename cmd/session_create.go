@@ -25,6 +25,8 @@ var (
 	createDisplayNameFlag string
 	targetFlag            string
 	imageFlag             string
+	agentFlag             string
+	agentYoloFlag         bool
 )
 
 func expandUserPath(path string) string {
@@ -84,6 +86,8 @@ func init() {
 	sessionCreateCmd.Flags().StringVar(&createDisplayNameFlag, "display-name", "", "Display name for the session")
 	sessionCreateCmd.Flags().StringVar(&targetFlag, "target", "", "Execution target: host, docker, or gatepost (default from config)")
 	sessionCreateCmd.Flags().StringVar(&imageFlag, "image", "", "Docker image for container sessions")
+	sessionCreateCmd.Flags().StringVar(&agentFlag, "agent", "", "Coding agent for the session's agent pane: "+strings.Join(config.AgentNames(), ", ")+" or a configured agent (default from config, else pi)")
+	sessionCreateCmd.Flags().BoolVar(&agentYoloFlag, "yolo", false, "Run the agent without permission prompts (agy, codex, claude)")
 }
 
 func runSessionCreate(cmd *cobra.Command, args []string) error {
@@ -113,6 +117,14 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	// Validate target type early
 	if _, err := target.Resolve(targetType); err != nil {
 		return err
+	}
+
+	// Validate an explicit agent early; config defaults are validated once the
+	// project config is loaded.
+	if agentFlag != "" {
+		if _, _, err := config.AgentCommand(strings.ToLower(agentFlag), agentYoloFlag); err != nil {
+			return err
+		}
 	}
 
 	// Check Docker availability before any side effects
@@ -245,6 +257,12 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	agentName := config.ResolveAgentName(agentFlag, cfg.DefaultAgent)
+	agent, agentCommand, err := config.AgentCommand(agentName, agentYoloFlag)
+	if err != nil {
+		return err
+	}
+
 	// Check if auto-pull is enabled for this project
 	if project != nil && project.AutoPullOnCreate {
 		fmt.Printf("Pulling latest changes from origin/%s...\n", project.DefaultBranch)
@@ -315,6 +333,13 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to save session metadata: %w", err)
 	}
 
+	if err := store.UpdateSession(name, func(s *session.Session) {
+		s.Agent = agentName
+		s.AgentYolo = agentYoloFlag
+	}); err != nil {
+		fmt.Printf("Warning: failed to record session agent: %v\n", err)
+	}
+
 	// Set display name if provided
 	if createDisplayNameFlag != "" {
 		if err := store.UpdateSession(name, func(s *session.Session) {
@@ -369,6 +394,9 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		Ports:          portAllocation.Ports,
 		Routes:         hostnames,
 		ExternalRoutes: externalHostnames,
+		AgentName:      agentName,
+		AgentLabel:     agent.Label,
+		AgentCommand:   agentCommand,
 	}
 	if err := session.GenerateTmuxpConfig(worktreePath, tmuxpData, projectPath); err != nil {
 		return fmt.Errorf("failed to generate tmuxp config: %w", err)

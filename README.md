@@ -272,6 +272,61 @@ Any configuration value can be overridden with environment variables using the `
 DEVX_BASEDOMAIN=custom.local devx config view
 ```
 
+### Coding agent per session
+
+Session templates can leave the agent pane to DevX instead of hard-coding a command:
+
+```yaml
+  - window_name: {{.AgentName}}
+    shell_command_before:
+      - cd {{.Path}}
+      - export SESSION_NAME={{.Name}}
+    panes:
+      - {{yamlQuote .AgentCommand}}
+```
+
+Pick the agent when creating a session (`--agent`, the **agent** menu in the web
+New Session form, or Tab in the TUI create view). `--yolo` (or "skip permission
+prompts") starts it without permission prompts where the agent has such a mode.
+
+| Agent | Command | `--yolo` adds |
+| --- | --- | --- |
+| `pi` (default) | `devx pi -c` | (none) |
+| `agy` | `devx agy -c` | `--dangerously-skip-permissions` |
+| `codex` | `codex resume --last \|\| codex` | `--dangerously-bypass-approvals-and-sandbox` |
+| `claude` | `claude -c \|\| claude` | `--dangerously-skip-permissions` |
+
+Every command continues the worktree's latest conversation, or starts a new one.
+Choose a default with `default_agent: codex` (project or global config). Agent
+commands can only be changed in the owner's `~/.config/devx/config.yaml`, never
+in a project config:
+
+```yaml
+default_agent: pi
+agents:
+  pi:
+    command: pi -c                # override a built-in
+  opencode:                       # add one
+    label: OpenCode
+    command: opencode
+    yolo_command: opencode --yolo
+```
+
+`scripts/migrate-agent-template.py [--apply]` rewrites `devx pi -c` / `pi -c` panes in
+existing templates to `{{yamlQuote .AgentCommand}}`. Without `--apply` it only prints the diff.
+
+#### Antigravity (agy)
+
+`devx agy [agy options]` runs agy in the current session and adds two things:
+
+- It trusts the session worktree for that run only (agy `--settings`, never saved),
+  so new worktrees skip agy's folder-trust prompt.
+- It installs DevX hooks into `~/.gemini/config/hooks.json` (`devx agy init-hooks`
+  does the same by hand). The session is flagged "agy is waiting for your input"
+  when agy finishes a turn, and "agy has a question for you" when it asks. The
+  flag clears when the next turn starts. agy permission prompts have no hook, so
+  they are not flagged.
+
 ## Gatepost target
 
 DevX can launch a session behind Gatepost with:
