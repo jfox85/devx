@@ -55,7 +55,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-15-intel]
+        os: [ubuntu-latest, macos-latest]
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-go@v6
@@ -71,13 +71,13 @@ jobs:
         pip install --user tmuxp
     
     - name: Set up Python (macOS)
-      if: matrix.os == 'macos-15-intel'
+      if: matrix.os == 'macos-latest'
       uses: actions/setup-python@v5
       with:
         python-version: '3.14'
 
     - name: Install dependencies (macOS)
-      if: matrix.os == 'macos-15-intel'
+      if: matrix.os == 'macos-latest'
       run: |
         brew install tmux
         # Avoid Homebrew's Python/pipx upgrades and Python 3.15's
