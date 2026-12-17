@@ -293,6 +293,7 @@ prompts") starts it without permission prompts where the agent has such a mode.
 | --- | --- | --- |
 | `pi` (default) | `devx pi -c` | (none) |
 | `agy` | `devx agy -c` | `--dangerously-skip-permissions` |
+| `agy-chat` | `devx agy chat -c` | `--dangerously-skip-permissions` |
 | `codex` | `codex resume --last \|\| codex` | `--dangerously-bypass-approvals-and-sandbox` |
 | `claude` | `claude -c \|\| claude` | `--dangerously-skip-permissions` |
 
@@ -326,6 +327,20 @@ existing templates to `{{yamlQuote .AgentCommand}}`. Without `--apply` it only p
   when agy finishes a turn, and "agy has a question for you" when it asks. The
   flag clears when the next turn starts. agy permission prompts have no hook, so
   they are not flagged.
+
+`devx agy chat [-c] [--dangerously-skip-permissions]` (agent `agy-chat`) runs agy
+behind the web and desktop Chat view instead of the terminal UI. The pane runs
+`agy acp` (Agent Client Protocol) through a small Node bridge that serves the same
+local API as Pi Chat. You get streamed replies, tool calls, permission prompts
+(Allow/Deny in the chat, shown as "Needs you"), Stop, the model picker, `/mode
+<default|accept-edits|auto|plan>`, `/new`, and agy's own slash commands. `-c`
+reopens the worktree's latest agy conversation, history included. Only one process
+owns the conversation at a time: press `t` in the pane to switch to the agy
+terminal UI on the same conversation, and quit it to return to Chat. Press `q` to
+quit. Chat needs Node.js on PATH. It works for host sessions only; container
+sessions run the agy terminal UI instead. Pi-only features (follow-up queue,
+thinking-level picker, subagents panel) are hidden for agy. Choose the model's
+effort level by picking a High, Medium or Low model.
 
 ## Gatepost target
 

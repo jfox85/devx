@@ -1,0 +1,489 @@
+#!/usr/bin/env node
+// DevX web Chat for Antigravity (agy). Runs in the session's agent pane in
+// place of the agy TUI: it owns one `agy acp` process (Agent Client Protocol,
+// JSON-RPC over stdio) and serves the same authenticated unix-socket API as
+// the Pi chat bridge (bridge.mjs), so DevX's Go proxy and the web ChatView
+// work unchanged. Only one writer owns the conversation: pressing `t` hands
+// it to the agy TUI (devx agy chat runs `agy --conversation <id>`), and the
+// chat resumes the same conversation when the TUI exits.
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+
+const MAX_MESSAGE_TEXT = 64 * 1024;
+const MAX_TOOL_TEXT = 8192;
+const MAX_MESSAGES = 200;
+const MAX_SNAPSHOT = 3 * 1024 * 1024;
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+export const HANDOFF_EXIT = 10;
+
+function boundedText(text, limit) {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= limit) return null;
+  let end = limit;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString('utf8');
+}
+function boundMessage(m) {
+  const text = boundedText(m.text, m.role === 'tool' ? MAX_TOOL_TEXT : MAX_MESSAGE_TEXT);
+  return text === null ? { ...m } : { ...m, text, truncated: true };
+}
+function fitMessages(object, limit = MAX_SNAPSHOT) {
+  const messages = object.messages;
+  let bytes = Buffer.byteLength(JSON.stringify({ ...object, messages: [], truncated: true })), first = messages.length;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const added = Buffer.byteLength(JSON.stringify(messages[i])) + 1;
+    if (bytes + added > limit) break;
+    bytes += added; first = i;
+  }
+  if (first > 0) { object.messages = messages.slice(first); object.truncated = true; }
+}
+function atomic(path, value) {
+  const temp = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
+  try { renameSync(temp, path); } finally { try { unlinkSync(temp); } catch {} }
+}
+const textOfContent = c => c?.type === 'text' ? c.text ?? '' : c?.type === 'resource_link' ? (c.uri ?? '') : c?.type === 'image' ? '[Image]' : '';
+function toolOutput(update) {
+  const parts = (update.content ?? []).map(item => item?.type === 'content' ? textOfContent(item.content) : item?.type === 'diff' ? `Edited ${item.path ?? 'file'}` : '').filter(Boolean);
+  if (parts.length) return parts.join('\n');
+  const raw = update.rawOutput;
+  if (typeof raw === 'string') return raw;
+  if (raw && typeof raw.output === 'string') return raw.output;
+  return '';
+}
+function fingerprint(c) {
+  return createHash('sha256').update(JSON.stringify([c.action, c.text ?? '', c.run_id ?? '', c.prompt_id ?? '', c.value ?? null, c.provider ?? '', c.model_id ?? '', (c.images ?? []).map(i => [i?.mimeType, i?.data]), (c.attachments ?? []).map(f => [f?.name, f?.mimeType, f?.text])])).digest('hex');
+}
+function promptContent(c, allowImages) {
+  if (typeof c.text !== 'string' || Buffer.byteLength(c.text) > 65536) throw new Error('Message text must be at most 64 KiB');
+  const images = c.images ?? [], attachments = c.attachments ?? [];
+  if (!Array.isArray(images) || images.length > 4 || !Array.isArray(attachments) || attachments.length > 4) throw new Error('At most 4 images and 4 text attachments are allowed');
+  let text = c.text, totalText = 0;
+  for (const file of attachments) {
+    if (typeof file?.name !== 'string' || !file.name || Buffer.byteLength(file.name) > 128 || /[\\/\x00-\x1f]/.test(file.name) || !['text/plain', 'text/markdown', 'application/json'].includes(file.mimeType) || typeof file.text !== 'string' || Buffer.byteLength(file.text) > 65536) throw new Error('Invalid named text attachment');
+    totalText += Buffer.byteLength(file.text); if (totalText > 128 * 1024) throw new Error('Text attachments exceed 128 KiB');
+    text += `\n\n[User-provided attached file: ${file.name}; ${file.mimeType}]\n${file.text}\n[End attached file: ${file.name}]`;
+  }
+  const out = [{ type: 'text', text }];
+  for (const image of images) {
+    if (!allowImages) throw new Error('Antigravity does not accept images here');
+    if (image?.type !== 'image' || !IMAGE_TYPES.includes(image.mimeType) || typeof image.data !== 'string' || image.data.length > 1400000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(image.data)) throw new Error('Invalid raster image attachment');
+    out.push({ type: 'image', mimeType: image.mimeType, data: image.data });
+  }
+  if (!text.trim() && !images.length) throw new Error('Add a message or attachment');
+  return { prompt: out, display: text };
+}
+
+// Newline-delimited JSON-RPC 2.0 peer over a child process's stdio.
+export class AcpConnection {
+  constructor(child, { onNotification, onRequest, onExit }) {
+    this.child = child; this.nextId = 0; this.pending = new Map(); this.closed = false;
+    let buffer = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      buffer += chunk;
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index); buffer = buffer.slice(index + 1);
+        if (!line.trim()) continue;
+        let message; try { message = JSON.parse(line); } catch { continue; }
+        if (message.id != null && !message.method) {
+          const waiter = this.pending.get(message.id); if (!waiter) continue;
+          this.pending.delete(message.id);
+          if (message.error) waiter.reject(Object.assign(new Error(message.error.message ?? 'ACP error'), { code: message.error.code }));
+          else waiter.resolve(message.result ?? {});
+        } else if (message.method && message.id != null) {
+          Promise.resolve().then(() => onRequest(message.method, message.params ?? {}, message.id))
+            .then(result => this.write({ jsonrpc: '2.0', id: message.id, result: result ?? {} }))
+            .catch(error => this.write({ jsonrpc: '2.0', id: message.id, error: { code: error?.code ?? -32601, message: String(error?.message ?? 'Not supported') } }));
+        } else if (message.method) onNotification(message.method, message.params ?? {});
+      }
+    });
+    child.on('exit', (code, signal) => {
+      this.closed = true;
+      for (const waiter of this.pending.values()) waiter.reject(new Error('Antigravity exited'));
+      this.pending.clear();
+      onExit?.(code, signal);
+    });
+    child.stdin.on('error', () => {});
+  }
+  write(message) { if (!this.closed) this.child.stdin.write(JSON.stringify(message) + '\n'); }
+  request(method, params) {
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.write({ jsonrpc: '2.0', id, method, params }); });
+  }
+  respond(id, result) { this.write({ jsonrpc: '2.0', id, result }); }
+  notify(method, params) { this.write({ jsonrpc: '2.0', method, params }); }
+}
+
+export class AcpChat {
+  constructor({ instance, onChange = () => {}, log = () => {} }) {
+    this.instance = instance; this.onChange = onChange; this.log = log;
+    this.revision = 0; this.historyGeneration = 0; this.messages = []; this.seq = 0;
+    this.sessionId = null; this.runId = null; this.activity = null; this.waiting = null; this.permission = null;
+    this.receipts = new Map(); this.tools = new Map(); this.catalogRevision = 0; this.cancelledRun = null; this.permissions = []; this.controlPending = null; this.commands = []; this.models = []; this.currentModel = ''; this.modes = []; this.currentMode = '';
+    this.title = ''; this.usage = null; this.agentVersion = ''; this.promptImages = false; this.replaying = false;
+  }
+  attach(acp) { this.acp = acp; }
+  changed() { this.revision++; this.onChange(); }
+  applySession(result) {
+    const models = result?.models;
+    if (models?.availableModels) this.models = models.availableModels.filter(m => typeof m?.modelId === 'string').map(m => ({ id: m.modelId, name: String(m.name ?? m.modelId).slice(0, 256) }));
+    if (typeof models?.currentModelId === 'string') this.currentModel = models.currentModelId;
+    const modes = result?.modes;
+    if (modes?.availableModes) this.modes = modes.availableModes.filter(m => typeof m?.id === 'string').map(m => ({ id: m.id, name: String(m.name ?? m.id), description: String(m.description ?? '') }));
+    if (typeof modes?.currentModeId === 'string') this.currentMode = modes.currentModeId;
+  }
+  async start({ cwd, conversation, continueLatest }) {
+    const init = await this.acp.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'devx', version: '1' } });
+    this.agentVersion = String(init?.agentInfo?.version ?? '');
+    this.promptImages = !!init?.agentCapabilities?.promptCapabilities?.image;
+    const canLoad = !!init?.agentCapabilities?.loadSession;
+    let target = conversation;
+    if (!target && continueLatest && canLoad) {
+      try {
+        const list = await this.acp.request('session/list', { cwd });
+        const latest = (list?.sessions ?? []).filter(s => typeof s?.sessionId === 'string').sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0];
+        if (latest) { target = latest.sessionId; this.title = String(latest.title ?? ''); }
+      } catch (error) { this.log(`Could not list conversations: ${error.message}`); }
+    }
+    let loaded = false;
+    if (target && canLoad) {
+      this.sessionId = target; this.replaying = true;
+      try { this.applySession(await this.acp.request('session/load', { sessionId: target, cwd, mcpServers: [] })); loaded = true; }
+      catch (error) { this.log(`Could not reopen conversation ${target}: ${error.message}. Starting a new one.`); this.messages = []; }
+      finally { this.replaying = false; for (const m of this.messages) m.streaming = false; }
+    }
+    if (!loaded) {
+      const created = await this.acp.request('session/new', { cwd, mcpServers: [] });
+      this.sessionId = created.sessionId; this.applySession(created);
+    }
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(this.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
+    this.changed();
+  }
+  message(id) { return this.messages.find(m => m.id === id); }
+  push(message) { this.messages.push(message); return message; }
+  appendText(role, id, text) {
+    let target = id ? this.message(id) : null;
+    const last = this.messages.at(-1);
+    // Chunks without a messageId continue the previous message of the same
+    // role: live while it streams, and always during a load replay.
+    if (!target && !id && last?.role === role && (this.replaying || (role === 'assistant' && last.streaming))) target = last;
+    if (!target) target = this.push({ id: id ?? `${role === 'user' ? 'u' : 'a'}:${++this.seq}`, role, text: '', ...(this.replaying ? {} : { timestamp: new Date().toISOString() }), ...(role === 'assistant' && !this.replaying ? { streaming: true } : {}) });
+    target.text += text;
+  }
+  update(update) {
+    const kind = update?.sessionUpdate;
+    if (kind === 'agent_message_chunk') { this.activity = 'writing'; this.appendText('assistant', update.messageId ? `a:${update.messageId}` : null, textOfContent(update.content)); }
+    else if (kind === 'user_message_chunk') { if (this.replaying) this.appendText('user', update.messageId ? `u:${update.messageId}` : null, textOfContent(update.content)); }
+    else if (kind === 'agent_thought_chunk') this.activity = 'thinking';
+    else if (kind === 'tool_call' || kind === 'tool_call_update') {
+      if (typeof update.toolCallId !== 'string') return;
+      const id = `tool:${update.toolCallId}`;
+      let m = this.message(id);
+      if (!m) m = this.push({ id, role: 'tool', name: String(update.name ?? update.kind ?? 'tool'), text: '', ...(this.replaying ? {} : { timestamp: new Date().toISOString() }) });
+      // tool_call_update may carry only the fields that changed; keep the rest.
+      const t = this.tools.get(id) ?? {};
+      if (update.status) t.status = update.status;
+      if (update.title) t.title = String(update.title);
+      const output = toolOutput(update);
+      if (output) t.output = output;
+      if (update.rawInput ?? update.args) t.input = update.rawInput ?? update.args;
+      this.tools.set(id, t);
+      const done = t.status === 'completed' || t.status === 'failed';
+      m.text = [t.title, t.output || (!done && t.input ? JSON.stringify(t.input) : '')].filter(Boolean).join('\n');
+      m.streaming = !this.replaying && !done;
+      m.error = t.status === 'failed';
+      if (!this.replaying) this.activity = 'working';
+    } else if (kind === 'plan') {
+      const entries = (update.entries ?? []).map(e => `${e.status === 'completed' ? '[x]' : '[ ]'} ${e.content ?? ''}`).join('\n');
+      if (entries) { const id = `plan:${this.runId ?? 'replay'}`; const m = this.message(id) ?? this.push({ id, role: 'assistant', text: '' }); m.text = `Plan:\n${entries}`; }
+    } else if (kind === 'available_commands_update') {
+      this.commands = (update.availableCommands ?? []).filter(c => /^[A-Za-z0-9:._-]{1,160}$/.test(c?.name ?? '')).map(c => ({ name: c.name, description: String(c.description ?? '').slice(0, 512) }));
+      this.catalogRevision++;
+    } else if (kind === 'current_mode_update') { if (typeof update.currentModeId === 'string') { this.currentMode = update.currentModeId; this.catalogRevision++; } }
+    else if (kind === 'session_info_update') { if (typeof update.title === 'string') this.title = update.title; }
+    else if (kind === 'usage_update') this.usage = { used: update.used, size: update.size };
+    else return;
+    if (!this.replaying) this.changed();
+  }
+  // ACP lets the agent ask for several permissions at once (parallel tool
+  // calls). Every request needs exactly one reply, so they queue: the chat
+  // shows the oldest, and stop or the end of the turn cancels all of them.
+  requestPermission(params, respond) {
+    // A request still in flight when Stop ran, or outside any turn, is answered cancelled.
+    if (params.sessionId !== this.sessionId || !this.runId || this.cancelledRun === this.runId) return respond({ outcome: { outcome: 'cancelled' } });
+    const options = (params.options ?? []).filter(o => typeof o?.optionId === 'string');
+    const tool = params.toolCall ?? {};
+    // Answers come back as labels, so make them unique.
+    const labels = [];
+    for (const o of options) { const base = String(o.name ?? o.optionId); let label = base; for (let n = 2; labels.includes(label); n++) label = `${base} (${n})`; labels.push(label); }
+    const request = { id: randomUUID(), options, labels, respond, title: tool.title ? `Allow: ${tool.title}` : 'Antigravity asks for permission', message: tool.kind ? `${tool.kind} · ${tool.name ?? ''}`.trim() : '' };
+    this.permissions.push(request);
+    this.showPermission();
+    this.changed();
+  }
+  showPermission() {
+    const p = this.permissions[0];
+    this.permission = p ?? null;
+    this.waiting = p ? { id: p.id, kind: 'select', title: p.title, message: p.message, options: p.labels } : null;
+  }
+  // Answers the shown request; null cancels every pending request.
+  settlePermission(outcome) {
+    const settled = outcome === null ? this.permissions.splice(0) : this.permissions.splice(0, 1);
+    for (const p of settled) { try { p.respond(outcome ?? { outcome: { outcome: 'cancelled' } }); } catch {} }
+    this.showPermission();
+  }
+  snapshot() {
+    const visible = this.messages.slice(-MAX_MESSAGES).map(boundMessage);
+    const truncated = this.messages.length > MAX_MESSAGES || visible.some(m => m.truncated);
+    const snapshot = {
+      agent: 'agy', instance: this.instance, session_id: this.sessionId, revision: this.revision,
+      state: this.waiting ? 'waiting' : this.runId || this.controlPending ? 'running' : 'idle', run_id: this.runId ?? undefined,
+      model: this.currentModel ? `agy/${this.currentModel}` : '', messages: visible,
+      ...(this.waiting ? { waiting: { ...this.waiting } } : {}), ...(truncated ? { truncated: true } : {}),
+      capabilities: { commands: true, questions: true, queue: false, models: this.models.length > 0, thinking: false, history: true, images: this.promptImages, text_attachments: true, queue_edit: false, runtime_updates: false, subagents: false, image_previews: false },
+      history_generation: this.historyGeneration, catalog_revision: this.catalogRevision,
+    };
+    if (snapshot.state !== 'idle') snapshot.activity = this.messages.some(m => m.role === 'tool' && m.streaming) ? 'working' : this.activity ?? 'working';
+    fitMessages(snapshot);
+    const oldest = snapshot.messages[0];
+    if (oldest) snapshot.history_cursor = oldest.id;
+    snapshot.history_has_more = oldest ? this.messages.findIndex(m => m.id === oldest.id) > 0 : false;
+    return snapshot;
+  }
+  capabilities() {
+    const commands = [
+      { name: 'mode', description: `Switch agent mode (${this.modes.map(m => m.id).join(', ') || 'default'}). Current: ${this.currentMode || 'default'}`, source: 'devx', native: true, usage: '/mode <id>', argument_hint: '<id>' },
+      { name: 'new', description: 'Start a new Antigravity conversation in this worktree', source: 'devx', native: true, usage: '/new' },
+      ...this.commands.map(c => ({ name: c.name, description: c.description, source: 'agy', native: true, usage: `/${c.name}` })),
+    ];
+    return { instance: this.instance, session_id: this.sessionId, ...(this.agentVersion ? { agent_version: `Antigravity ${this.agentVersion}` } : {}), commands, models: this.models.map(m => ({ provider: 'agy', id: m.id, name: m.name, supports_images: this.promptImages })), thinking_levels: [] };
+  }
+  historyPage({ before, limit = 50 }) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('History limit must be 1–100');
+    const end = before === undefined ? this.messages.length : this.messages.findIndex(m => m.id === before);
+    if (end < 0) throw new Error('History cursor is no longer in this conversation');
+    const start = Math.max(0, end - limit);
+    const result = { instance: this.instance, session_id: this.sessionId, revision: this.revision, history_generation: this.historyGeneration, messages: this.messages.slice(start, end).map(boundMessage), has_more: start > 0 };
+    fitMessages(result, MAX_SNAPSHOT - 512);
+    if (result.messages.length) result.before = result.messages[0].id;
+    result.has_more = start > 0 || result.messages.length < end - start;
+    return result;
+  }
+  receipt(id) { return this.receipts.get(id)?.receipt; }
+  record(c, state, error, result) {
+    const receipt = { request_id: c.request_id, state, ...(error ? { error } : {}), ...(result ? { result } : {}) };
+    this.receipts.set(c.request_id, { fingerprint: fingerprint(c), receipt });
+    if (this.receipts.size > 2000) this.receipts.delete(this.receipts.keys().next().value);
+    return receipt;
+  }
+  runPrompt(prompt) {
+    const runId = randomUUID();
+    this.runId = runId; this.activity = 'working';
+    this.acp.request('session/prompt', { sessionId: this.sessionId, prompt }).then(result => {
+      if (result?.stopReason === 'cancelled') this.push({ id: `a:${++this.seq}`, role: 'assistant', text: '[Stopped]', timestamp: new Date().toISOString() });
+      else if (result?.stopReason && result.stopReason !== 'end_turn') this.push({ id: `a:${++this.seq}`, role: 'assistant', text: `[Turn ended: ${result.stopReason}]`, error: result.stopReason === 'refusal', timestamp: new Date().toISOString() });
+    }, error => {
+      this.push({ id: `a:${++this.seq}`, role: 'assistant', text: `Antigravity error: ${error.message}`, error: true, timestamp: new Date().toISOString() });
+    }).finally(() => {
+      if (this.runId !== runId) return;
+      this.runId = null; this.activity = null;
+      for (const m of this.messages) if (m.streaming) m.streaming = false;
+      this.settlePermission(null);
+      this.changed();
+    });
+  }
+  async newConversation(cwd) {
+    const created = await this.acp.request('session/new', { cwd, mcpServers: [] });
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(created?.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
+    this.sessionId = created.sessionId; this.applySession(created);
+    this.messages = []; this.tools.clear(); this.title = ''; this.historyGeneration++; this.catalogRevision++;
+  }
+  // Mode, model and /new run as ACP requests; the chat counts as busy until
+  // they settle, so a send cannot race a conversation switch.
+  control(c, work, done) {
+    const receipt = this.record(c, 'unknown');
+    this.controlPending = c.request_id;
+    work().then(result => { receipt.state = 'accepted'; done?.(receipt, result); }, error => { receipt.state = 'rejected'; receipt.error = String(error?.message ?? error); })
+      .finally(() => { if (this.controlPending === c.request_id) this.controlPending = null; this.changed(); });
+    this.changed();
+    return receipt;
+  }
+  command(c, { cwd } = {}) {
+    const reject = error => ({ request_id: c?.request_id ?? '', state: 'rejected', error });
+    if (!c || c.instance !== this.instance || c.session_id !== this.sessionId) return reject('Antigravity connection changed. Reconnect before sending.');
+    if (!/^[a-zA-Z0-9_-]{8,80}$/.test(c.request_id ?? '')) return reject('Invalid request id');
+    let fp; try { fp = fingerprint(c); } catch { return reject('Invalid command'); }
+    const previous = this.receipts.get(c.request_id);
+    if (previous) return previous.fingerprint === fp ? previous.receipt : reject('Request id was already used for a different command');
+    const idle = !this.runId && !this.waiting && !this.controlPending;
+    try {
+      if (c.action === 'send') {
+        if (c.delivery !== undefined) return reject('Antigravity chat cannot queue messages yet. Wait until it finishes, or stop it.');
+        if (c.text.trimStart().startsWith('/')) return reject('Use the command action for slash commands');
+        if (!idle) return reject('Antigravity is busy. Wait until it finishes, or stop it.');
+        const { prompt, display } = promptContent(c, this.promptImages);
+        this.push({ id: `u:${c.request_id}`, role: 'user', text: display + ((c.images?.length ?? 0) ? `\n[${c.images.length} image${c.images.length > 1 ? 's' : ''}]` : ''), timestamp: new Date().toISOString() });
+        this.runPrompt(prompt);
+        const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
+      }
+      if (c.action === 'stop') {
+        if (!c.run_id || c.run_id !== this.runId) return reject('That run has already ended.');
+        this.cancelledRun = this.runId;
+        this.settlePermission(null);
+        this.acp.notify('session/cancel', { sessionId: this.sessionId });
+        const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
+      }
+      if (c.action === 'answer') {
+        const p = this.permission;
+        if (!p || p.id !== c.prompt_id) return reject('That question has already ended');
+        let outcome;
+        if (c.value === null) outcome = { outcome: { outcome: 'cancelled' } };
+        else { const index = p.labels.indexOf(c.value); if (index < 0) return reject('Choose a listed option'); outcome = { outcome: { outcome: 'selected', optionId: p.options[index].optionId } }; }
+        this.settlePermission(outcome);
+        const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
+      }
+      if (c.action === 'set_model') {
+        if (!idle) return reject('Wait until Antigravity is idle');
+        if (c.provider !== 'agy' || !this.models.some(m => m.id === c.model_id)) return reject('Choose an available Antigravity model');
+        return this.control(c, () => this.acp.request('session/set_model', { sessionId: this.sessionId, modelId: c.model_id }), () => { this.currentModel = c.model_id; });
+      }
+      if (c.action === 'command') {
+        const match = /^\/([A-Za-z0-9:._-]{1,160})(?:\s+([\s\S]*))?$/.exec(String(c.text ?? '').trim());
+        if (!match) return reject('Invalid slash command');
+        const [, name, rawArgs = ''] = match, args = rawArgs.trim();
+        if (!idle) return reject('Wait until Antigravity is idle');
+        if (name === 'mode') {
+          const mode = this.modes.find(m => m.id === args);
+          if (!mode) return reject(`Choose a mode: ${this.modes.map(m => m.id).join(', ')}`);
+          return this.control(c, () => this.acp.request('session/set_mode', { sessionId: this.sessionId, modeId: mode.id }), receipt => { this.currentMode = mode.id; receipt.result = { text: `Mode: ${mode.name}` }; });
+        }
+        if (name === 'new') {
+          return this.control(c, () => this.newConversation(cwd), receipt => { receipt.result = { text: 'Started a new Antigravity conversation.' }; });
+        }
+        if (!this.commands.some(x => x.name === name)) return reject('This slash command needs the agy terminal or is unknown');
+        this.push({ id: `u:${c.request_id}`, role: 'user', text: `/${name}${args ? ' ' + args : ''}`, timestamp: new Date().toISOString() });
+        this.runPrompt([{ type: 'text', text: `/${name}${args ? ' ' + args : ''}` }]);
+        const receipt = this.record(c, 'accepted', undefined, { text: `Sent /${name} to Antigravity.` }); this.changed(); return receipt;
+      }
+      if (c.action === 'set_thinking') return reject('Pick a model with the effort you want (Low/Medium/High) instead.');
+      if (['queue_update', 'queue_remove', 'queue_resume'].includes(c.action)) return reject('Antigravity chat has no follow-up queue');
+      return reject('Unsupported command');
+    } catch (error) { return reject(String(error?.message ?? error)); }
+  }
+}
+
+function parseArgs(argv) {
+  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '' };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--agy') out.agy = argv[++i];
+    else if (a === '--agy-arg') out.agyArgs.push(argv[++i]);
+    else if (a === '--continue') out.continueLatest = true;
+    else if (a === '--conversation') out.conversation = argv[++i];
+    else if (a === '--handoff-file') out.handoffFile = argv[++i];
+    else throw new Error(`unknown argument ${a}`);
+  }
+  return out;
+}
+
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  const options = parseArgs(argv);
+  const dir = env.DEVX_PI_CHAT_DIR, pane = env.TMUX_PANE, worktree = env.DEVX_PI_CHAT_WORKTREE;
+  if (!dir || !/^%\d+$/.test(pane ?? '') || !worktree) throw new Error('run devx agy chat inside a DevX tmux pane');
+  const cwd = worktree;
+  const say = line => process.stdout.write(`${line}\n`);
+  const instance = randomUUID(), token = randomBytes(32).toString('hex');
+  const socket = `/tmp/devx-pi-chat-${randomBytes(16).toString('hex')}.sock`;
+  const registry = join(dir, `${pane.slice(1)}.json`);
+  let server, exiting = false;
+  const chat = new AcpChat({ instance, log: say });
+  const child = spawn(options.agy, ['acp', ...options.agyArgs], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
+  let stderrTail = '';
+  child.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-4000); });
+  const cleanup = () => {
+    try { const old = JSON.parse(readFileSync(registry, 'utf8')); if (old.instance === instance) unlinkSync(registry); } catch {}
+    try { server?.close(); } catch {}
+    try { unlinkSync(socket); } catch {}
+  };
+  // Wait for agy acp to exit (up to 5s) so it never overlaps the agy TUI that
+  // a hand-off starts on the same conversation.
+  const finish = code => {
+    if (exiting) return; exiting = true; cleanup();
+    if (process.stdin.isTTY) try { process.stdin.setRawMode(false); } catch {}
+    if (child.exitCode !== null || child.signalCode !== null) process.exit(code);
+    const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} setTimeout(() => process.exit(code), 200); }, 5000);
+    child.once('exit', () => { clearTimeout(force); process.exit(code); });
+    try { child.kill(); } catch { process.exit(code); }
+  };
+  const acp = new AcpConnection(child, {
+    onNotification: (method, params) => { if (method === 'session/update' && (params.sessionId === chat.sessionId || chat.sessionId === null || chat.replaying)) chat.update(params.update); },
+    onRequest: (method, params) => {
+      if (method === 'session/request_permission') return new Promise(resolve => chat.requestPermission(params, resolve));
+      throw Object.assign(new Error('Not supported by DevX chat'), { code: -32601 });
+    },
+    onExit: (code, signal) => { if (!exiting) { say(`Antigravity exited (${signal ?? code}). ${stderrTail.trim().split('\n').slice(-3).join(' ')}`); finish(1); } },
+  });
+  chat.attach(acp);
+  child.on('error', error => { say(`Could not start ${options.agy}: ${error.message}`); finish(1); });
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => finish(0));
+
+  say('Starting Antigravity chat…');
+  try { await chat.start({ cwd, conversation: options.conversation, continueLatest: options.continueLatest }); }
+  catch (error) { say(`Could not start the Antigravity chat: ${error.message}`); finish(1); return; }
+
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  server = createServer(async (req, res) => {
+    const auth = Buffer.from(req.headers.authorization ?? ''), expected = Buffer.from(`Bearer ${token}`);
+    const reply = (status, data) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
+    if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return reply(401, { error: 'Unauthorized' });
+    const url = new URL(req.url, 'http://localhost');
+    try {
+      if (req.method === 'GET' && url.pathname === '/snapshot') return reply(200, chat.snapshot());
+      if (req.method === 'GET' && url.pathname === '/capabilities') return reply(200, chat.capabilities());
+      if (req.method === 'GET' && url.pathname === '/image') return reply(404, { error: 'Image previews are not available for Antigravity' });
+      if (req.method === 'GET' && url.pathname === '/history') return reply(200, chat.historyPage({ before: url.searchParams.get('before') ?? undefined, limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 50 }));
+      if (req.method === 'GET' && url.pathname === '/commands') { const r = chat.receipt(url.searchParams.get('request_id')); return reply(r ? 200 : 404, r ?? { error: 'Request not recorded; do not automatically resend' }); }
+      if (req.method === 'POST' && url.pathname === '/commands') {
+        const chunks = []; let size = 0;
+        for await (const chunk of req) { size += chunk.length; if (size > 5 * 1024 * 1024) return reply(413, { error: 'Command too large' }); chunks.push(chunk); }
+        return reply(200, chat.command(JSON.parse(Buffer.concat(chunks).toString('utf8')), { cwd }));
+      }
+    } catch (error) { return reply(409, { error: String(error?.message ?? error) }); }
+    reply(404, { error: 'Not found' });
+  });
+  server.requestTimeout = 3000; server.headersTimeout = 3000;
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
+  chmodSync(socket, 0o600);
+  const writeRegistry = () => atomic(registry, { protocol: 1, agent: 'agy', instance, session_id: chat.sessionId, pane_id: pane, pid: process.pid, socket, token, worktree, session_instance: env.DEVX_PI_CHAT_SESSION_INSTANCE ?? '', session_created_at: env.DEVX_PI_CHAT_SESSION_CREATED_AT ?? '', container_id: '' });
+  writeRegistry();
+  let lastSession = chat.sessionId, lastLine = '';
+  chat.onChange = () => {
+    if (chat.sessionId !== lastSession) { lastSession = chat.sessionId; writeRegistry(); }
+    const line = chat.waiting ? `Needs you: ${chat.waiting.title}` : chat.runId ? 'Working…' : 'Idle';
+    if (line !== lastLine) { lastLine = line; say(`[${new Date().toLocaleTimeString()}] ${line}`); }
+  };
+  say(`Antigravity chat ready${chat.title ? ` · ${chat.title}` : ''} (conversation ${chat.sessionId}).`);
+  say('Open Chat for this window in DevX. Keys here: t = agy terminal UI, q = quit.');
+
+  if (process.stdin.isTTY) {
+    process.stdin.setRawMode(true); process.stdin.resume(); process.stdin.setEncoding('utf8');
+    process.stdin.on('data', key => {
+      if (key === 'q' || key === '\u0003') finish(0);
+      if (key === 't') {
+        if (chat.runId || chat.waiting || chat.controlPending) { say('Antigravity is busy; stop it or wait before switching to the terminal UI.'); return; }
+        if (options.handoffFile) { try { writeFileSync(options.handoffFile, chat.sessionId, { mode: 0o600 }); } catch (error) { say(`Could not hand off: ${error.message}`); return; } }
+        say('Switching to the agy terminal UI…');
+        finish(HANDOFF_EXIT);
+      }
+    });
+  }
+}
+
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  main().catch(error => { process.stderr.write(`devx agy chat: ${error.message}\n`); process.exit(1); });
+}

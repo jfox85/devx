@@ -281,7 +281,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       ...(!olderMessages.length ? { historyBefore: snap.history_cursor || null, historyHasMore: !!snap.history_has_more } : {}),
     })
     seedPrompts(snap.session_id,state.messages,snap.history_generation)
-    if (snap.capabilities && !state.catalog && !catalogAbort && catalogAttemptedInstance!==snap.instance) loadCatalog()
+    // Bridges that report catalog_revision (agy) change commands and modes live.
+    if (state.catalog && current && snap.catalog_revision !== current.catalog_revision && !catalogAbort) { catalogAttemptedInstance = null; loadCatalog() }
+    else if (snap.capabilities && !state.catalog && !catalogAbort && catalogAttemptedInstance!==snap.instance) loadCatalog()
 
     return true
   }

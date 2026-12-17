@@ -109,6 +109,28 @@ describe('expanded ChatView', () => {
   })
 })
 
+describe('Antigravity ChatView', () => {
+  const capabilities={commands:true,questions:true,queue:false,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
+  const catalog={...BINDING,agent_version:'Antigravity 1.6.0',commands:[{name:'mode',description:'Switch agent mode',native:true,source:'devx'}],models:[{provider:'agy',id:'gemini-4-neon-high',name:'Gemini 4 Neon (High)'}],thinking_levels:[]}
+  it('labels the agent, answers a permission prompt and hides Pi-only controls',async()=>{
+    const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:2,capabilities,model:'agy/gemini-4-neon-high',state:'waiting',waiting:{id:'prompt-one',kind:'select',title:'Allow: echo hi',options:['Allow','Deny']}}));await flush()
+    expect(byLabel(target,'Message Antigravity')).toBeTruthy()
+    expect(byLabel(target,'Message Pi')).toBeNull()
+    expect(byLabel(target,'Antigravity question').textContent).toContain('Allow: echo hi')
+    // agy has no hot-updatable bridge; the Pi "needs an update" banner must not show.
+    expect(byLabel(target,'Pi connection update')).toBeNull()
+    const allow=[...target.querySelectorAll('input[type=radio]')].find(input=>input.value==='Allow')
+    allow.click();flushSync()
+    buttonByText(target,'Choose').click();await flush()
+    expect(fetchFn.calls.find(call=>call.method==='POST').body).toMatchObject({action:'answer',prompt_id:'prompt-one',value:'Allow'})
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:3,capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}));await flush()
+    type(byLabel(target,'Message Antigravity'),'follow up')
+    // No follow-up queue for agy: a busy agent offers Stop, never Queue.
+    expect(buttonByText(target,'Queue')).toBeFalsy()
+  })
+})
+
 describe('ChatView', () => {
   it('copies raw completed messages, shows real timestamps, and reports clipboard failure', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
