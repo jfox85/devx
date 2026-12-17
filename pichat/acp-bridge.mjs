@@ -124,7 +124,7 @@ export class AcpChat {
     this.instance = instance; this.onChange = onChange; this.log = log;
     this.revision = 0; this.historyGeneration = 0; this.messages = []; this.seq = 0;
     this.sessionId = null; this.runId = null; this.activity = null; this.waiting = null; this.permission = null;
-    this.receipts = new Map(); this.commands = []; this.models = []; this.currentModel = ''; this.modes = []; this.currentMode = '';
+    this.receipts = new Map(); this.permissions = []; this.controlPending = null; this.commands = []; this.models = []; this.currentModel = ''; this.modes = []; this.currentMode = '';
     this.title = ''; this.usage = null; this.agentVersion = ''; this.promptImages = false; this.replaying = false;
   }
   attach(acp) { this.acp = acp; }
@@ -150,11 +150,14 @@ export class AcpChat {
         if (latest) { target = latest.sessionId; this.title = String(latest.title ?? ''); }
       } catch (error) { this.log(`Could not list conversations: ${error.message}`); }
     }
+    let loaded = false;
     if (target && canLoad) {
       this.sessionId = target; this.replaying = true;
-      try { this.applySession(await this.acp.request('session/load', { sessionId: target, cwd, mcpServers: [] })); }
+      try { this.applySession(await this.acp.request('session/load', { sessionId: target, cwd, mcpServers: [] })); loaded = true; }
+      catch (error) { this.log(`Could not reopen conversation ${target}: ${error.message}. Starting a new one.`); this.messages = []; }
       finally { this.replaying = false; for (const m of this.messages) m.streaming = false; }
-    } else {
+    }
+    if (!loaded) {
       const created = await this.acp.request('session/new', { cwd, mcpServers: [] });
       this.sessionId = created.sessionId; this.applySession(created);
     }
@@ -201,27 +204,36 @@ export class AcpChat {
     else return;
     if (!this.replaying) this.changed();
   }
+  // ACP lets the agent ask for several permissions at once (parallel tool
+  // calls). Every request needs exactly one reply, so they queue: the chat
+  // shows the oldest, and stop or the end of the turn cancels all of them.
   requestPermission(params, respond) {
     if (params.sessionId !== this.sessionId) return respond({ outcome: { outcome: 'cancelled' } });
     const options = (params.options ?? []).filter(o => typeof o?.optionId === 'string');
     const tool = params.toolCall ?? {};
-    const id = randomUUID();
     const labels = options.map(o => String(o.name ?? o.optionId));
-    this.permission = { id, options, labels, respond };
-    this.waiting = { id, kind: 'select', title: tool.title ? `Allow: ${tool.title}` : 'Antigravity asks for permission', message: tool.kind ? `${tool.kind} · ${tool.name ?? ''}`.trim() : '', options: labels };
+    const request = { id: randomUUID(), options, labels, respond, title: tool.title ? `Allow: ${tool.title}` : 'Antigravity asks for permission', message: tool.kind ? `${tool.kind} · ${tool.name ?? ''}`.trim() : '' };
+    this.permissions.push(request);
+    this.showPermission();
     this.changed();
   }
+  showPermission() {
+    const p = this.permissions[0];
+    this.permission = p ?? null;
+    this.waiting = p ? { id: p.id, kind: 'select', title: p.title, message: p.message, options: p.labels } : null;
+  }
+  // Answers the shown request; null cancels every pending request.
   settlePermission(outcome) {
-    const p = this.permission; if (!p) return;
-    this.permission = null; this.waiting = null;
-    try { p.respond(outcome); } catch {}
+    const settled = outcome === null ? this.permissions.splice(0) : this.permissions.splice(0, 1);
+    for (const p of settled) { try { p.respond(outcome ?? { outcome: { outcome: 'cancelled' } }); } catch {} }
+    this.showPermission();
   }
   snapshot() {
     const visible = this.messages.slice(-MAX_MESSAGES).map(boundMessage);
     const truncated = this.messages.length > MAX_MESSAGES || visible.some(m => m.truncated);
     const snapshot = {
       agent: 'agy', instance: this.instance, session_id: this.sessionId, revision: this.revision,
-      state: this.waiting ? 'waiting' : this.runId ? 'running' : 'idle', run_id: this.runId ?? undefined,
+      state: this.waiting ? 'waiting' : this.runId || this.controlPending ? 'running' : 'idle', run_id: this.runId ?? undefined,
       model: this.currentModel ? `agy/${this.currentModel}` : '', messages: visible,
       ...(this.waiting ? { waiting: { ...this.waiting } } : {}), ...(truncated ? { truncated: true } : {}),
       capabilities: { commands: true, questions: true, queue: false, models: this.models.length > 0, thinking: false, history: true, images: this.promptImages, text_attachments: true, queue_edit: false, runtime_updates: false, subagents: false, image_previews: false },
@@ -272,7 +284,7 @@ export class AcpChat {
       if (this.runId !== runId) return;
       this.runId = null; this.activity = null;
       for (const m of this.messages) if (m.streaming) m.streaming = false;
-      this.settlePermission({ outcome: { outcome: 'cancelled' } });
+      this.settlePermission(null);
       this.changed();
     });
   }
@@ -282,6 +294,16 @@ export class AcpChat {
     this.sessionId = created.sessionId; this.applySession(created);
     this.messages = []; this.title = ''; this.historyGeneration++;
   }
+  // Mode, model and /new run as ACP requests; the chat counts as busy until
+  // they settle, so a send cannot race a conversation switch.
+  control(c, work, done) {
+    const receipt = this.record(c, 'unknown');
+    this.controlPending = c.request_id;
+    work().then(result => { receipt.state = 'accepted'; done?.(receipt, result); }, error => { receipt.state = 'rejected'; receipt.error = String(error?.message ?? error); })
+      .finally(() => { if (this.controlPending === c.request_id) this.controlPending = null; this.changed(); });
+    this.changed();
+    return receipt;
+  }
   command(c, { cwd } = {}) {
     const reject = error => ({ request_id: c?.request_id ?? '', state: 'rejected', error });
     if (!c || c.instance !== this.instance || c.session_id !== this.sessionId) return reject('Antigravity connection changed. Reconnect before sending.');
@@ -289,7 +311,7 @@ export class AcpChat {
     let fp; try { fp = fingerprint(c); } catch { return reject('Invalid command'); }
     const previous = this.receipts.get(c.request_id);
     if (previous) return previous.fingerprint === fp ? previous.receipt : reject('Request id was already used for a different command');
-    const idle = !this.runId && !this.waiting;
+    const idle = !this.runId && !this.waiting && !this.controlPending;
     try {
       if (c.action === 'send') {
         if (c.delivery !== undefined) return reject('Antigravity chat cannot queue messages yet. Wait until it finishes, or stop it.');
@@ -302,7 +324,7 @@ export class AcpChat {
       }
       if (c.action === 'stop') {
         if (!c.run_id || c.run_id !== this.runId) return reject('That run has already ended.');
-        this.settlePermission({ outcome: { outcome: 'cancelled' } });
+        this.settlePermission(null);
         this.acp.notify('session/cancel', { sessionId: this.sessionId });
         const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
       }
@@ -318,9 +340,7 @@ export class AcpChat {
       if (c.action === 'set_model') {
         if (!idle) return reject('Wait until Antigravity is idle');
         if (c.provider !== 'agy' || !this.models.some(m => m.id === c.model_id)) return reject('Choose an available Antigravity model');
-        const receipt = this.record(c, 'unknown');
-        this.acp.request('session/set_model', { sessionId: this.sessionId, modelId: c.model_id }).then(() => { this.currentModel = c.model_id; receipt.state = 'accepted'; }, error => { receipt.state = 'rejected'; receipt.error = String(error.message); }).finally(() => this.changed());
-        return receipt;
+        return this.control(c, () => this.acp.request('session/set_model', { sessionId: this.sessionId, modelId: c.model_id }), () => { this.currentModel = c.model_id; });
       }
       if (c.action === 'command') {
         const match = /^\/([A-Za-z0-9:._-]{1,160})(?:\s+([\s\S]*))?$/.exec(String(c.text ?? '').trim());
@@ -330,14 +350,10 @@ export class AcpChat {
         if (name === 'mode') {
           const mode = this.modes.find(m => m.id === args);
           if (!mode) return reject(`Choose a mode: ${this.modes.map(m => m.id).join(', ')}`);
-          const receipt = this.record(c, 'unknown');
-          this.acp.request('session/set_mode', { sessionId: this.sessionId, modeId: mode.id }).then(() => { this.currentMode = mode.id; receipt.state = 'accepted'; receipt.result = { text: `Mode: ${mode.name}` }; }, error => { receipt.state = 'rejected'; receipt.error = String(error.message); }).finally(() => this.changed());
-          return receipt;
+          return this.control(c, () => this.acp.request('session/set_mode', { sessionId: this.sessionId, modeId: mode.id }), receipt => { this.currentMode = mode.id; receipt.result = { text: `Mode: ${mode.name}` }; });
         }
         if (name === 'new') {
-          const receipt = this.record(c, 'unknown');
-          this.newConversation(cwd).then(() => { receipt.state = 'accepted'; receipt.result = { text: 'Started a new Antigravity conversation.' }; }, error => { receipt.state = 'rejected'; receipt.error = String(error.message); }).finally(() => this.changed());
-          return receipt;
+          return this.control(c, () => this.newConversation(cwd), receipt => { receipt.result = { text: 'Started a new Antigravity conversation.' }; });
         }
         if (!this.commands.some(x => x.name === name)) return reject('This slash command needs the agy terminal or is unknown');
         this.push({ id: `u:${c.request_id}`, role: 'user', text: `/${name}${args ? ' ' + args : ''}`, timestamp: new Date().toISOString() });
@@ -398,7 +414,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => finish(0));
 
   say('Starting Antigravity chat…');
-  await chat.start({ cwd, conversation: options.conversation, continueLatest: options.continueLatest });
+  try { await chat.start({ cwd, conversation: options.conversation, continueLatest: options.continueLatest }); }
+  catch (error) { say(`Could not start the Antigravity chat: ${error.message}`); finish(1); return; }
 
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   server = createServer(async (req, res) => {
@@ -439,7 +456,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     process.stdin.on('data', key => {
       if (key === 'q' || key === '\u0003') finish(0);
       if (key === 't') {
-        if (chat.runId || chat.waiting) { say('Antigravity is busy; stop it or wait before switching to the terminal UI.'); return; }
+        if (chat.runId || chat.waiting || chat.controlPending) { say('Antigravity is busy; stop it or wait before switching to the terminal UI.'); return; }
         if (options.handoffFile) { try { writeFileSync(options.handoffFile, chat.sessionId, { mode: 0o600 }); } catch {} }
         say('Switching to the agy terminal UI…');
         finish(HANDOFF_EXIT);

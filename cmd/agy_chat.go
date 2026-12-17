@@ -13,6 +13,7 @@ import (
 
 	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/config"
+	"github.com/jfox85/devx/piagent"
 	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/session"
 	"github.com/spf13/cobra"
@@ -100,8 +101,11 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("session not found")
 	}
 	pane := os.Getenv("TMUX_PANE")
-	if err := validatePiChatLaunch(sess, pane, ""); err != nil {
+	if err := validatePiChatLaunch(sess, pane, os.Getenv("DEVX_PI_AGENT_ID")); err != nil {
 		return err
+	}
+	if p := (piagent.Tmux{}).Pane(pane); !p.Exists || p.Dead || !p.InSession(name) {
+		return fmt.Errorf("current tmux pane does not belong to DevX session %q", name)
 	}
 	if sess.IsContainerized() {
 		return fmt.Errorf("agy Chat supports host sessions only; use devx agy in container sessions")
@@ -149,10 +153,15 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 	// Signals reach the foreground child through the terminal; the wrapper
 	// stays alive so the pane does not fall back to its shell mid-run.
 	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGQUIT)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM)
 	defer signal.Stop(sigs)
 	go func() {
-		for range sigs {
+		for sig := range sigs {
+			// A closed pane or kill ends the bridge too; clean up and go.
+			if sig == syscall.SIGHUP || sig == syscall.SIGTERM {
+				os.Remove(handoffFile)
+				os.Exit(1)
+			}
 		}
 	}()
 
@@ -166,7 +175,14 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != pichat.HandoffExitCode {
 			if errors.As(err, &exitErr) {
-				os.Exit(exitErr.ExitCode())
+				// os.Exit skips deferred cleanup, so remove the hand-off file first.
+				os.Remove(handoffFile)
+				signal.Stop(sigs)
+				code := exitErr.ExitCode()
+				if code < 0 {
+					code = 1
+				}
+				os.Exit(code)
 			}
 			return err
 		}

@@ -210,3 +210,47 @@ test('AcpConnection frames JSON-RPC and answers agent requests', async () => {
   child.emit('exit', 1, null);
   await assert.rejects(failing, /exited/);
 });
+
+test('overlapping permission requests queue and stop cancels every one', async () => {
+  const { chat, cmd } = await started();
+  cmd('send', { text: 'parallel' });
+  const answers = [];
+  const ask = name => chat.requestPermission({ sessionId: chat.sessionId, toolCall: { title: name }, options: [{ optionId: 'allow', name: 'Allow' }, { optionId: 'deny', name: 'Deny' }] }, r => answers.push([name, r]));
+  ask('one'); ask('two'); ask('three');
+  let snap = chat.snapshot();
+  assert.equal(snap.waiting.title, 'Allow: one');
+  assert.equal(cmd('answer', { prompt_id: snap.waiting.id, value: 'Deny' }).state, 'accepted');
+  snap = chat.snapshot();
+  assert.equal(snap.state, 'waiting');
+  assert.equal(snap.waiting.title, 'Allow: two', 'the next request is shown after answering');
+  assert.equal(cmd('stop', { run_id: snap.run_id }).state, 'accepted');
+  assert.deepEqual(answers, [
+    ['one', { outcome: { outcome: 'selected', optionId: 'deny' } }],
+    ['two', { outcome: { outcome: 'cancelled' } }],
+    ['three', { outcome: { outcome: 'cancelled' } }],
+  ]);
+  assert.equal(chat.snapshot().waiting, undefined);
+});
+
+test('a conversation switch keeps the chat busy until it settles', async () => {
+  const { chat, acp, cmd } = await started();
+  let finishNew;
+  acp.request = (method, params) => { acp.calls.push([method, params]); return method === 'session/new' ? new Promise(r => { finishNew = () => r({ ...SESSION, sessionId: 'fresh' }); }) : Promise.resolve({}); };
+  const fresh = cmd('command', { text: '/new' });
+  assert.equal(chat.snapshot().state, 'running');
+  assert.equal(cmd('send', { text: 'too early' }).state, 'rejected');
+  finishNew(); await tick(); await tick();
+  assert.equal(chat.receipt(fresh.request_id).state, 'accepted');
+  assert.equal(chat.snapshot().state, 'idle');
+  assert.equal(chat.sessionId, 'fresh');
+});
+
+test('a conversation that cannot be reopened starts a new one', async () => {
+  const chat = new AcpChat({ instance: 'inst-3' });
+  const acp = fakeAcp({ 'session/load': () => { throw new Error('not found'); } });
+  acp.request = (method, params) => { acp.calls.push([method, params]); if (method === 'session/load') return Promise.reject(new Error('not found')); if (method === 'initialize') return Promise.resolve(INIT); return Promise.resolve(SESSION); };
+  chat.attach(acp);
+  await chat.start({ cwd: '/w', conversation: 'deleted-conv' });
+  assert.equal(chat.sessionId, SESSION.sessionId);
+  assert.ok(acp.calls.some(([m]) => m === 'session/new'));
+});

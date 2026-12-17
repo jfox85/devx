@@ -416,3 +416,39 @@ func TestPiChatAgyBridgeBinding(t *testing.T) {
 		t.Fatalf("accepted an unknown chat agent: %s", w.Body)
 	}
 }
+
+// The agy bridge switches conversations (/new) within one instance: it updates
+// its snapshot and rewrites the registry. A stream that read the old registry
+// must re-read it instead of going offline.
+func TestPiChatAgyConversationSwitchKeepsStream(t *testing.T) {
+	f := setupPiChat(t)
+	f.registry.Agent = "agy"
+	f.writeRegistry(t)
+	f.snapshot.Store(`{"agent":"agy","instance":"launch-a","session_id":"pi-session-a","revision":1,"state":"idle","model":"agy/m","messages":[{"id":"m1","role":"assistant","text":"old conversation"}]}`)
+	conn, err := connectPiChat(context.Background(), f.sess.Name, "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bridge has switched conversations, but this connection still holds
+	// the old registry: its snapshot no longer matches.
+	f.snapshot.Store(`{"agent":"agy","instance":"launch-a","session_id":"conv-b","revision":2,"state":"idle","model":"agy/m","messages":[]}`)
+	if _, err := conn.snapshot(context.Background()); err == nil {
+		t.Fatal("a stale registry must not accept the new conversation's snapshot")
+	}
+	f.registry.SessionID = "conv-b"
+	f.writeRegistry(t)
+	server := httptest.NewServer(piChatMux())
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", server.URL+f.target("/api/pi-chat/events")+"&instance=launch-a", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	frame, _ := bufio.NewReader(res.Body).ReadString('\n')
+	if !strings.HasPrefix(frame, "event: snapshot") {
+		t.Fatalf("expected the new conversation's snapshot, got %q", frame)
+	}
+}

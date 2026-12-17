@@ -453,6 +453,16 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 		if err == nil && conn.registry.Instance == instance {
 			var snapshot piChatSnapshot
 			snapshot, err = conn.snapshot(r.Context())
+			if err != nil && conn.registry.Agent == "agy" {
+				// The agy bridge keeps its instance and rewrites the registry
+				// when /new switches conversations. One fresh read covers a
+				// registry read just before that switch.
+				if conn, err = connectPiChat(r.Context(), name, window); err == nil && conn.registry.Instance == instance {
+					snapshot, err = conn.snapshot(r.Context())
+				} else {
+					err = errPiChatUnavailable
+				}
+			}
 			if err == nil && snapshot.Revision != lastRevision {
 				data, _ := json.Marshal(snapshot)
 				if _, err = fmt.Fprintf(w, "event: snapshot\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, data); err != nil {
