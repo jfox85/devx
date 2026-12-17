@@ -1,37 +1,34 @@
-import { describe, expect, it } from 'vitest'
+import test from 'node:test'
+import assert from 'node:assert/strict'
 import { agentHotkeyIndex, filterProjects } from './projectFilter.js'
 
-describe('filterProjects', () => {
-  const projects = ['agent-library', 'devx', 'nibit', 'toneclone', 'tc-cache', 'redline']
+const projects = ['agent-library', 'devx', 'nibit', 'toneclone', 'tc-cache', 'redline']
 
-  it('returns everything for an empty query', () => {
-    expect(filterProjects(projects, '')).toEqual(projects)
-    expect(filterProjects(projects, '   ')).toEqual(projects)
-  })
-
-  it('ranks prefix, then substring, then subsequence matches', () => {
-    expect(filterProjects(projects, 'tc')).toEqual(['tc-cache', 'toneclone'])
-    expect(filterProjects(projects, 'ne')).toEqual(['toneclone', 'redline'])
-    expect(filterProjects(projects, 'DEV')).toEqual(['devx'])
-  })
-
-  it('drops non-matching projects', () => {
-    expect(filterProjects(projects, 'zzz')).toEqual([])
-  })
+test('filterProjects returns everything for an empty query', () => {
+  assert.deepEqual(filterProjects(projects, ''), projects)
+  assert.deepEqual(filterProjects(projects, '   '), projects)
 })
 
-describe('agentHotkeyIndex', () => {
-  const ev = (o) => ({ altKey: false, metaKey: false, ctrlKey: false, shiftKey: false, code: '', ...o })
+test('filterProjects ranks prefix, then substring, then subsequence matches', () => {
+  assert.deepEqual(filterProjects(projects, 'tc'), ['tc-cache', 'toneclone'])
+  assert.deepEqual(filterProjects(projects, 'ne'), ['toneclone', 'redline'])
+  assert.deepEqual(filterProjects(projects, 'DEV'), ['devx'])
+})
 
-  it('maps Alt/Option+1-9 by key code', () => {
-    expect(agentHotkeyIndex(ev({ altKey: true, code: 'Digit1', key: '¡' }))).toBe(0)
-    expect(agentHotkeyIndex(ev({ altKey: true, code: 'Digit4' }))).toBe(3)
-  })
+test('filterProjects drops non-matching projects', () => {
+  assert.deepEqual(filterProjects(projects, 'zzz'), [])
+})
 
-  it('ignores other modifiers and keys', () => {
-    expect(agentHotkeyIndex(ev({ metaKey: true, code: 'Digit1' }))).toBe(-1)
-    expect(agentHotkeyIndex(ev({ altKey: true, ctrlKey: true, code: 'Digit1' }))).toBe(-1)
-    expect(agentHotkeyIndex(ev({ altKey: true, code: 'Digit0' }))).toBe(-1)
-    expect(agentHotkeyIndex(ev({ code: 'Digit1' }))).toBe(-1)
-  })
+const ev = (o) => ({ altKey: false, metaKey: false, ctrlKey: false, shiftKey: false, code: '', ...o })
+
+test('agentHotkeyIndex maps Alt/Option+1-9 by key code', () => {
+  assert.equal(agentHotkeyIndex(ev({ altKey: true, code: 'Digit1', key: '¡' })), 0)
+  assert.equal(agentHotkeyIndex(ev({ altKey: true, code: 'Digit4' })), 3)
+})
+
+test('agentHotkeyIndex ignores other modifiers and keys', () => {
+  assert.equal(agentHotkeyIndex(ev({ metaKey: true, code: 'Digit1' })), -1)
+  assert.equal(agentHotkeyIndex(ev({ altKey: true, ctrlKey: true, code: 'Digit1' })), -1)
+  assert.equal(agentHotkeyIndex(ev({ altKey: true, code: 'Digit0' })), -1)
+  assert.equal(agentHotkeyIndex(ev({ code: 'Digit1' })), -1)
 })
