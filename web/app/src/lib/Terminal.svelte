@@ -383,7 +383,7 @@
   export function focusTerminalSurface() {
     // Session-switch retries must not steal focus from Chat or terminal dialogs.
     if (document.activeElement?.closest?.('[role="dialog"]')) return
-    if (chatActive) { document.querySelector('[aria-label="Message Pi"]')?.focus(); return }
+    if (chatActive) { (document.querySelector('.chat-pane [role="combobox"][aria-label^="Message "][contenteditable]') || document.querySelector('.chat-pane [role="combobox"][aria-label^="Message "]'))?.focus(); return }
     focusTerminalSoon()
   }
 
@@ -1497,7 +1497,7 @@
 
   {#if piChat}
     <div class="flex items-center gap-1 px-4 py-1.5 bg-[#0a0e1a] border-b border-white/[0.06] shrink-0 font-sans" role="group" aria-label="Workspace view">
-      <span class="text-[14px] text-gray-200 mr-auto font-semibold">Pi</span>
+      <span class="text-[14px] text-gray-200 mr-auto font-semibold">{piChat.snapshot?.agent === 'agy' ? 'Antigravity' : 'Pi'}</span>
       <button on:click={() => choosePresentation('chat')} aria-pressed={chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Chat</button>
       <button on:click={() => choosePresentation('terminal')} aria-pressed={!chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {!chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Terminal</button>
     </div>

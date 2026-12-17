@@ -42,7 +42,7 @@ func TestAgentsBuiltinsAndConfigOverrides(t *testing.T) {
 	if got := agents["codex"].Command; got == "evil" {
 		t.Fatal("viper (project) config must not override agent commands")
 	}
-	if got := strings.Join(AgentNames(), ","); got != "pi,agy,codex,claude,opencode" {
+	if got := strings.Join(AgentNames(), ","); got != "pi,agy,agy-chat,codex,claude,opencode" {
 		t.Fatalf("order = %s", got)
 	}
 }

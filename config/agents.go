@@ -60,6 +60,13 @@ var builtinAgents = map[string]Agent{
 		Command:     "devx agy -c",
 		YoloCommand: "devx agy -c --dangerously-skip-permissions",
 	},
+	// agy behind DevX's web Chat (Agent Client Protocol); press t in the pane
+	// for the agy terminal UI. Container sessions run the agy TUI instead.
+	"agy-chat": {
+		Label:       "Antigravity Chat",
+		Command:     "devx agy chat -c",
+		YoloCommand: "devx agy chat -c --dangerously-skip-permissions",
+	},
 	"codex": {
 		Label:       "Codex",
 		Command:     "codex resume --last || codex",
@@ -173,7 +180,7 @@ func Agents() map[string]Agent {
 // order, then configured agents alphabetically.
 func SortedAgents() []Agent {
 	all := Agents()
-	order := []string{"pi", "agy", "codex", "claude"}
+	order := []string{"pi", "agy", "agy-chat", "codex", "claude"}
 	out := make([]Agent, 0, len(all))
 	seen := map[string]bool{}
 	for _, name := range order {

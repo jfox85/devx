@@ -32,6 +32,9 @@ var piChatWindowID = regexp.MustCompile(`^@[0-9]+$`)
 var piChatSocket = regexp.MustCompile(`^/tmp/devx-pi-chat-[A-Za-z0-9_-]+\.sock$`)
 
 type piChatRegistry struct {
+	// Agent is "" for Pi (the extension bridge) or "agy" (the ACP bridge run by
+	// devx agy chat). Both serve the same snapshot/command protocol.
+	Agent            string `json:"agent,omitempty"`
 	Protocol         int    `json:"protocol"`
 	Instance         string `json:"instance"`
 	SessionID        string `json:"session_id"`
@@ -101,6 +104,7 @@ type piChatSubagents struct {
 	Items       []piChatSubagent `json:"items"`
 }
 type piChatSnapshot struct {
+	Agent             string              `json:"agent,omitempty"`
 	Subagents         *piChatSubagents    `json:"subagents,omitempty"`
 	BridgeUpdate      *piChatBridgeUpdate `json:"bridge_update,omitempty"`
 	QueuedFollowups   []piChatFollowup    `json:"queued_followups,omitempty"`
@@ -255,7 +259,7 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 		return nil, errPiChatUnavailable
 	}
 	var registry piChatRegistry
-	if json.Unmarshal(data, &registry) != nil || registry.Protocol != 1 || registry.PID <= 0 || registry.PaneID != fields[0] || !piChatStableID.MatchString(registry.Instance) || !piChatStableID.MatchString(registry.SessionID) || len(registry.Token) < 24 || len(registry.Token) > 256 || !piChatSocket.MatchString(registry.Socket) || filepath.Clean(registry.Worktree) != filepath.Clean(sess.Path) || registry.SessionInstance != sess.InstanceID {
+	if json.Unmarshal(data, &registry) != nil || !validPiChatAgent(registry.Agent) || registry.Protocol != 1 || registry.PID <= 0 || registry.PaneID != fields[0] || !piChatStableID.MatchString(registry.Instance) || !piChatStableID.MatchString(registry.SessionID) || len(registry.Token) < 24 || len(registry.Token) > 256 || !piChatSocket.MatchString(registry.Socket) || filepath.Clean(registry.Worktree) != filepath.Clean(sess.Path) || registry.SessionInstance != sess.InstanceID {
 		return nil, errPiChatUnavailable
 	}
 	if !validPiChatManagedBinding(sess, registry) {
@@ -268,6 +272,9 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 	conn := &piChatConnection{registry: registry, binding: piChatBinding{Instance: registry.Instance, SessionID: registry.SessionID, PaneID: fields[0], WindowID: fields[1]}}
 	return conn, nil
 }
+
+// validPiChatAgent accepts the agents with a chat bridge.
+func validPiChatAgent(agent string) bool { return agent == "" || agent == "agy" }
 
 func (c *piChatConnection) request(ctx context.Context, method, path string, body []byte, result any) (int, error) {
 	if c.container != nil {
@@ -310,7 +317,7 @@ func (c *piChatConnection) request(ctx context.Context, method, path string, bod
 func (c *piChatConnection) snapshot(ctx context.Context) (piChatSnapshot, error) {
 	var snapshot piChatSnapshot
 	_, err := c.request(ctx, "GET", "/snapshot", nil, &snapshot)
-	if err != nil || snapshot.Instance != c.registry.Instance || snapshot.SessionID != c.registry.SessionID || snapshot.Revision < 0 || !(snapshot.State == "idle" || snapshot.State == "running" || snapshot.State == "waiting") {
+	if err != nil || snapshot.Agent != c.registry.Agent || snapshot.Instance != c.registry.Instance || snapshot.SessionID != c.registry.SessionID || snapshot.Revision < 0 || !(snapshot.State == "idle" || snapshot.State == "running" || snapshot.State == "waiting") {
 		return piChatSnapshot{}, errPiChatUnavailable
 	}
 	if c.registry.ReadOnly && (!snapshot.ReadOnly || snapshot.Managed == nil || snapshot.Managed.AgentID != c.registry.ManagedAgentID) {

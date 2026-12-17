@@ -394,3 +394,25 @@ func TestPiChatSnapshotPreservesMessageTimestampAndTruncation(t *testing.T) {
 		t.Fatalf("lost message metadata: %#v", message)
 	}
 }
+
+func TestPiChatAgyBridgeBinding(t *testing.T) {
+	f := setupPiChat(t)
+	f.registry.Agent = "agy"
+	f.writeRegistry(t)
+	f.snapshot.Store(`{"agent":"agy","instance":"launch-a","session_id":"pi-session-a","revision":1,"state":"idle","model":"agy/gemini-4-neon-high","messages":[]}`)
+	w := piChatRequest(t, "GET", f.target("/api/pi-chat"), "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"available":true`) || !strings.Contains(w.Body.String(), `"agent":"agy"`) {
+		t.Fatalf("agy chat not discovered: %d %s", w.Code, w.Body)
+	}
+	// A snapshot from a different bridge kind than the registry advertised is
+	// another process and must fail closed.
+	f.snapshot.Store(`{"instance":"launch-a","session_id":"pi-session-a","revision":2,"state":"idle","model":"x","messages":[]}`)
+	if w := piChatRequest(t, "GET", f.target("/api/pi-chat"), ""); strings.Contains(w.Body.String(), `"available":true`) {
+		t.Fatalf("accepted a Pi snapshot for an agy registry: %s", w.Body)
+	}
+	f.registry.Agent = "codex"
+	f.writeRegistry(t)
+	if w := piChatRequest(t, "GET", f.target("/api/pi-chat"), ""); strings.Contains(w.Body.String(), `"available":true`) {
+		t.Fatalf("accepted an unknown chat agent: %s", w.Body)
+	}
+}
