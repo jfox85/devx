@@ -304,8 +304,18 @@ test('new session project picker filters as you type', async ({ page }) => {
   // Everything is listed until you type.
   await expect(list.getByRole('option')).toHaveText(['default / current directory', 'agent-library', 'devx', 'nibit', 'toneclone', 'tc-cache'])
 
+  // No clear button until there is typed text.
+  const clear = dialog.getByRole('button', { name: 'clear project filter' })
+  await expect(clear).toHaveCount(0)
   await input.pressSequentially('tc')
   await expect(list.getByRole('option')).toHaveText(['default / current directory', 'tc-cache', 'toneclone'])
+  // The clear button empties the filter, keeps focus and the full list.
+  await clear.click()
+  await expect(input).toHaveValue('')
+  await expect(input).toBeFocused()
+  await expect(clear).toHaveCount(0)
+  await expect(list.getByRole('option')).toHaveCount(6)
+  await input.pressSequentially('tc')
   // Best match is highlighted; Enter chooses it and closes the list without submitting.
   await page.keyboard.press('Enter')
   await expect(list).toBeHidden()
@@ -326,8 +336,14 @@ test('new session project picker filters as you type', async ({ page }) => {
   await expect(dialog).toBeVisible()
   await expect(input).toHaveValue('tc-cache')
 
-  // Mouse selection works, and Enter with the list closed submits the chosen project.
+  // Reopening starts with an empty filter; the chosen project is the placeholder.
   await input.click()
+  await expect(input).toHaveValue('')
+  await expect(input).toHaveAttribute('placeholder', 'tc-cache')
+  await expect(list.getByRole('option')).toHaveCount(6)
+  await expect(list.getByRole('option', { selected: true })).toHaveText('tc-cache')
+
+  // Mouse selection works, and Enter with the list closed submits the chosen project.
   await list.getByRole('option', { name: 'nibit' }).click()
   await expect(input).toHaveValue('nibit')
   await page.keyboard.press('Enter')

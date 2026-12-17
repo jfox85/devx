@@ -28,10 +28,10 @@
   let progress = []
   let nameInputEl
   let modalEl
-  // Project combobox: the input shows the chosen project until the user
-  // types, then filters the list.
+  // Project combobox: while closed the input shows the chosen project. Opening
+  // it starts with an empty filter (the chosen project stays visible as the
+  // placeholder) so typing filters straight away.
   let projectQuery = ''
-  let projectQueryDirty = false
   let projectListOpen = false
   let projectActive = 0
   let projectInputEl
@@ -46,27 +46,36 @@
   $: selectedAgentInfo = agents.find(a => a.name === selectedAgent)
   $: yoloAvailable = !!selectedAgentInfo?.yolo
   // '' (default / current directory) is always the first option.
-  $: projectOptions = ['', ...filterProjects(projects, projectQueryDirty ? projectQuery : '')]
+  $: projectOptions = ['', ...filterProjects(projects, projectListOpen ? projectQuery : '')]
   $: if (projectActive >= projectOptions.length) projectActive = Math.max(0, projectOptions.length - 1)
-  $: projectDisplay = projectQueryDirty ? projectQuery : (project || '')
+  $: projectDisplay = projectListOpen ? projectQuery : (project || '')
+
+  function highlightChosenProject() {
+    const i = ['', ...filterProjects(projects, '')].indexOf(project)
+    projectActive = i >= 0 ? i : 0
+  }
 
   function openProjectList() {
-    if (projectsLoading || projects.length === 0) return
+    if (projectsLoading || projects.length === 0 || projectListOpen) return
+    projectQuery = ''
     projectListOpen = true
-    const i = projectOptions.indexOf(project)
-    projectActive = i >= 0 ? i : 0
+    highlightChosenProject()
+  }
+
+  function clearProjectQuery() {
+    projectQuery = ''
+    highlightChosenProject()
+    projectInputEl?.focus()
   }
 
   function chooseProject(p) {
     project = p
     projectQuery = ''
-    projectQueryDirty = false
     projectListOpen = false
   }
 
   function onProjectInput(e) {
     projectQuery = e.currentTarget.value
-    projectQueryDirty = true
     projectListOpen = true
     // Highlight the best match, skipping the "default" row while filtering.
     // Compute from the new query: the reactive projectOptions is not updated
@@ -94,7 +103,7 @@
       }
       return
     }
-    if (e.key === 'Escape' && (projectListOpen || projectQueryDirty)) {
+    if (e.key === 'Escape' && projectListOpen) {
       // Close the list (and drop the filter) before closing the dialog.
       e.preventDefault()
       e.stopPropagation()
@@ -245,7 +254,7 @@
             aria-controls="session-project-list"
             aria-activedescendant={projectListOpen ? `session-project-opt-${projectActive}` : undefined}
             value={projectDisplay}
-            placeholder={projectsLoading ? 'loading projects…' : projects.length === 0 ? 'no registered projects found' : DEFAULT_PROJECT_LABEL}
+            placeholder={projectsLoading ? 'loading projects…' : projects.length === 0 ? 'no registered projects found' : (project || DEFAULT_PROJECT_LABEL)}
             disabled={projectsLoading || projects.length === 0}
             on:focus={openProjectList}
             on:click={openProjectList}
@@ -258,7 +267,19 @@
               outline-none transition-colors disabled:opacity-50 placeholder-gray-500
             "
           />
-          <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 text-[10px]">▾</span>
+          {#if projectListOpen && projectQuery}
+            <!-- mousedown+preventDefault keeps focus (and the list) in the input. -->
+            <button
+              type="button"
+              tabindex="-1"
+              aria-label="clear project filter"
+              title="Clear"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 px-1 text-gray-500 hover:text-cyan-300 text-xs font-mono leading-none"
+              on:mousedown|preventDefault={clearProjectQuery}
+            >×</button>
+          {:else}
+            <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 text-[10px]">▾</span>
+          {/if}
           {#if projectListOpen}
             <ul
               id="session-project-list"
@@ -276,7 +297,7 @@
                   on:mousemove={() => { projectActive = i }}
                 >{p || DEFAULT_PROJECT_LABEL}</li>
               {/each}
-              {#if projectOptions.length === 1 && projectQueryDirty}
+              {#if projectOptions.length === 1 && projectQuery}
                 <li class="px-3 py-1.5 text-[10px] font-mono text-gray-600" aria-disabled="true">no projects match “{projectQuery}”</li>
               {/if}
             </ul>
