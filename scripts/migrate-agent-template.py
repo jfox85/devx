@@ -94,7 +94,7 @@ def guard_codex_window(text):
 
 def migrate(text):
     out, mode = _migrate(text)
-    if mode:
+    if mode and not mode.startswith("unsupported"):
         out = guard_codex_window(out)
     return out, mode
 
@@ -110,6 +110,10 @@ def _migrate(text):
         nl = lines[pane_idx][len(bare[pane_idx]):] or "\n"
         before = before_entries(bare[s:e])
         win = WINDOW.match(bare[s])
+        if m.group("cd") and m.group("dir") not in ("{{.Path}}", "{{ .Path }}"):
+            # The agent window always starts in {{.Path}}; don't silently move
+            # an agent that ran in a subdirectory.
+            return text, "unsupported: pane cds to " + m.group("dir")
         if not m.group("cd") and all(SIMPLE_BEFORE.match(b) for b in before):
             lines[pane_idx] = f"{m.group('indent')}{AGENT}{nl}"
             if win.group("name").strip("'\"").lower() in AGENT_NAMES:
@@ -164,6 +168,9 @@ def main(argv):
         after, mode = migrate(before)
         if not mode:
             print(f"skip (no Pi pane): {path}", file=sys.stderr)
+            continue
+        if mode.startswith("unsupported"):
+            print(f"skip ({mode}; migrate by hand): {path}", file=sys.stderr)
             continue
         total += 1
         print(f"# {path}: {mode}", file=sys.stderr)
