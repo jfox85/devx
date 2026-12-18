@@ -424,14 +424,23 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   let server, exiting = false;
   // Permission prompts set the session's Needs-you flag through the same
   // command agy's lifecycle hooks run. Best effort: a failure only loses the flag.
-  const reportPermission = waiting => {
-    if (!options.devx) return;
+  // Hook runs are chained so a quick answer's "settled" can never finish
+  // before the "waiting" it follows and leave a stale flag behind.
+  let hookChain = Promise.resolve();
+  const runHook = event => new Promise(resolve => {
     try {
       const hook = spawn(options.devx, ['agy', 'hook'], { cwd, env, stdio: ['pipe', 'ignore', 'ignore'] });
-      hook.on('error', () => {});
+      const timer = setTimeout(() => { try { hook.kill(); } catch {} }, 10000);
+      hook.on('error', () => { clearTimeout(timer); resolve(); });
+      hook.on('exit', () => { clearTimeout(timer); resolve(); });
       hook.stdin.on('error', () => {});
-      hook.stdin.end(JSON.stringify({ hookEventName: waiting ? 'DevxPermissionWaiting' : 'DevxPermissionSettled' }));
-    } catch {}
+      hook.stdin.end(JSON.stringify({ hookEventName: event }));
+    } catch { resolve(); }
+  });
+  const reportPermission = waiting => {
+    if (!options.devx) return;
+    const event = waiting ? 'DevxPermissionWaiting' : 'DevxPermissionSettled';
+    hookChain = hookChain.then(() => runHook(event));
   };
   const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission });
   const child = spawn(options.agy, ['acp', ...options.agyArgs], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });

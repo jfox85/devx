@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"os"
@@ -53,16 +54,21 @@ func piChatFileRoots(conn *piChatConnection) []string {
 
 var errPiChatFileDenied = errors.New("file is outside this chat's folders")
 
-// resolvePiChatFile returns the real path of an existing regular file under
-// one of roots. Symlinks are resolved first, so a link inside the worktree
-// cannot expose a file outside it.
-func resolvePiChatFile(raw string, roots []string) (string, error) {
+// piChatFile is a validated chat file: its real path, and the real allowed
+// root and slash-separated path beneath it used to open it confined.
+type piChatFile struct{ real, root, rel string }
+
+// resolvePiChatFile checks that raw names an existing regular file under one
+// of roots. Symlinks are resolved first, so a link inside the worktree cannot
+// expose a file outside it. Opening goes through openConfinedFile, which keeps
+// the descriptor inside the root even if the tree changes after this check.
+func resolvePiChatFile(raw string, roots []string) (piChatFile, error) {
 	if !filepath.IsAbs(raw) || strings.ContainsRune(raw, 0) {
-		return "", errPiChatFileDenied
+		return piChatFile{}, errPiChatFileDenied
 	}
 	real, err := filepath.EvalSymlinks(filepath.Clean(raw))
 	if err != nil {
-		return "", errPiChatFileDenied
+		return piChatFile{}, errPiChatFileDenied
 	}
 	for _, root := range roots {
 		if root == "" {
@@ -76,20 +82,21 @@ func resolvePiChatFile(raw string, roots []string) (string, error) {
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 			continue
 		}
-		// Hidden folders (.git, .env files, .devx runtime state) stay private,
-		// except agy's own conversation output folders.
+		// Hidden path parts (.git, .env files, .devx runtime state) stay
+		// private, except DevX artifacts (.artifacts) and agy's generated
+		// conversation output (.system_generated).
 		for _, part := range strings.Split(rel, string(filepath.Separator)) {
 			if strings.HasPrefix(part, ".") && part != ".system_generated" && part != ".artifacts" {
-				return "", errPiChatFileDenied
+				return piChatFile{}, errPiChatFileDenied
 			}
 		}
 		info, err := os.Stat(real)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > piChatFileBytes {
-			return "", errPiChatFileDenied
+			return piChatFile{}, errPiChatFileDenied
 		}
-		return real, nil
+		return piChatFile{real: real, root: realRoot, rel: filepath.ToSlash(rel)}, nil
 	}
-	return "", errPiChatFileDenied
+	return piChatFile{}, errPiChatFileDenied
 }
 
 // ResolveChatFile applies the chat file rules for the desktop app's native
@@ -103,7 +110,8 @@ func ResolveChatFile(ctx context.Context, sessionName string, window int, instan
 	if _, known := piChatFileTypes[strings.ToLower(filepath.Ext(path))]; !known {
 		return "", errPiChatFileDenied
 	}
-	return resolvePiChatFile(path, piChatFileRoots(conn))
+	file, err := resolvePiChatFile(path, piChatFileRoots(conn))
+	return file.real, err
 }
 
 // handlePiChatFile serves a local file linked from a chat message, for the
@@ -120,23 +128,19 @@ func handlePiChatFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 415, map[string]string{"error": "this file type cannot be previewed"})
 		return
 	}
-	real, err := resolvePiChatFile(path, piChatFileRoots(conn))
+	checked, err := resolvePiChatFile(path, piChatFileRoots(conn))
 	if err != nil {
 		writeJSON(w, 404, map[string]string{"error": "file not found in this session"})
 		return
 	}
-	file, err := os.Open(real)
+	file, err := openConfinedFile(checked.root, checked.rel)
 	if err != nil {
 		writeJSON(w, 404, map[string]string{"error": "file not found in this session"})
 		return
 	}
 	defer file.Close()
-	// The path was checked before opening; make sure the opened file is still
-	// that file and its real path still resolves inside an allowed root.
 	info, err := file.Stat()
-	checked, checkErr := os.Stat(real)
-	again, againErr := resolvePiChatFile(path, piChatFileRoots(conn))
-	if err != nil || checkErr != nil || againErr != nil || again != real || !os.SameFile(info, checked) || !info.Mode().IsRegular() || info.Size() > piChatFileBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > piChatFileBytes {
 		writeJSON(w, 404, map[string]string{"error": "file not found in this session"})
 		return
 	}
@@ -144,7 +148,8 @@ func handlePiChatFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'unsafe-inline';")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(real)}))
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(checked.real)}))
 	}
-	http.ServeContent(w, r, "", info.ModTime(), file)
+	// Serve exactly the size that was checked, even if the file grows.
+	http.ServeContent(w, r, "", info.ModTime(), io.NewSectionReader(file, 0, info.Size()))
 }

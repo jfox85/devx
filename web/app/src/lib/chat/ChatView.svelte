@@ -42,8 +42,16 @@
   // file endpoint. localViewer = {items, id} while that viewer is open.
   let localViewer = null
   $: localFileQuery = s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
-  function localItems(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
+  function replyFiles(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
   function openLocalFile(items,id){if(!items.length)return;localViewer={items,id};onViewerOpened()}
+  // An inline chip opens the reply's whole file set, so prev/next work as in
+  // the card strip. The reply is found from the clicked chip's message.
+  function openLinkedFile(node,path,label){
+    const id=node.closest('[data-message-id]')?.getAttribute('data-message-id')
+    const message=id&&(snap?.messages||[]).find(m=>m.id===id)
+    const files=message?replyFiles(message.text):[]
+    openLocalFile(files.some(f=>f.localFile===path)?files:[localFileItem(path,label,localFileQuery)],'local:'+path)
+  }
   function closeLocalFile(){if(!localViewer)return;localViewer=null;onViewerClosed()}
   let artifactOrigin = '', artifactTimer
   async function refreshArtifacts() {
@@ -528,7 +536,7 @@
   {#if !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
-  {@const files=!user && !streaming ? localItems(text) : []}
+  {@const files=!user && !streaming ? replyFiles(text) : []}
   {#if files.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Linked files">{#each files as file (file.id)}
     <button type="button" class="chat-artifact-card" title={file.localFile} aria-label={'View file: '+file.title} on:click={()=>openLocalFile(files,file.id)}>
       <ArtifactThumbnail artifact={file} compact />
@@ -542,7 +550,7 @@
   {#if localPath}
     {@const name=localPath.split('/').pop()}
     {#if localFileQuery && isPreviewableFile(localPath)}
-      <button type="button" class="chat-link" title={localPath} aria-label={'Open file: '+name} on:click={()=>openLocalFile([localFileItem(localPath,token.text,localFileQuery)],'local:'+localPath)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{token.text && !/^file:\/\//i.test(token.text) ? token.text : name}</span></button>
+      <button type="button" class="chat-link" title={localPath} aria-label={'Open file: '+name} on:click={event=>openLinkedFile(event.currentTarget,localPath,token.text)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{token.text && !/^file:\/\//i.test(token.text) ? token.text : name}</span></button>
     {:else}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words" title={localPath}>{token.text && !/^file:\/\//i.test(token.text) ? token.text : name}</code>{/if}
   {:else}
   {@const link=presentedLink(token)}

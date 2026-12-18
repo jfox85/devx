@@ -149,6 +149,9 @@ describe('Antigravity ChatView', () => {
     link.click();await flush()
     expect(document.body.textContent).toContain('implementation_plan.md')
     expect(document.querySelector('[aria-label="close viewer"]')).toBeTruthy()
+    // The inline chip opens the reply's whole file set.
+    expect(document.body.textContent).toContain('1/2')
+    expect(document.querySelector('[aria-label="next artifact"]')).toBeTruthy()
   })
 })
 

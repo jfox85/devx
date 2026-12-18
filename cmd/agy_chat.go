@@ -26,7 +26,10 @@ var agyChatCmd = &cobra.Command{
 
 This pane runs 'agy acp' and serves the session window's Chat view in the
 DevX web app and desktop app: messages, tool calls, permission prompts, stop,
-models, modes (/mode plan) and agy's slash commands.
+models, modes (/mode plan) and agy's slash commands. A permission prompt
+flags the session "agy needs your permission" until it is answered. Local
+file links in replies (worktree files and agy's conversation folder) open in
+the Chat's file viewer.
 
   -c, --continue                    resume this worktree's latest agy conversation
   --dangerously-skip-permissions    approve every tool call without asking

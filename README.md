@@ -347,7 +347,8 @@ Local file links in chat replies (agy writes `[plan.md](file:///…)`) open in t
 chat's file viewer and show as preview cards under the reply, alongside DevX
 artifacts and Agent Library links. Only files inside the session worktree, or
 agy's folder for the current conversation (plans, walkthroughs, screenshots),
-can be previewed; hidden paths such as `.git` and `.env` never are.
+can be previewed. Hidden paths such as `.git`, `.env` and `.devx` never are, except
+DevX artifacts (`.artifacts`) and agy's generated output (`.system_generated`).
 
 ## Gatepost target
 
