@@ -36,7 +36,7 @@ func (s *Service) Tools() []piagent.Tool {
 	if p.Read {
 		out = append(out,
 			piagent.Tool{Name: ToolList, Annotations: ro,
-				Description: "List files explicitly registered as DevX artifacts (reports, screenshots, attachments) in one managed agent's session. Returns opaque artifact ids (dxa_...), title, MIME type, size, content version and SHA-256. Only registered artifacts are visible; there is no general file access.",
+				Description: "List the files (reports, screenshots, attachments) registered as DevX artifacts for one managed agent. Returns opaque artifact ids (dxa_...), title, MIME type, size, content version and SHA-256. Only registered artifacts are visible; there is no general file access.",
 				InputSchema: piagent.Obj(map[string]any{
 					"agent_id": str("Managed agent id (pa_...) from pi_list_sessions"),
 					"type":     str("Optional artifact type filter (report, screenshot, document, log, diff, plan, recording, other)"),
