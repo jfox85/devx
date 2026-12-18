@@ -143,20 +143,29 @@ func TestGoEnvBinPaths_DoesNotShiftGOPATHIntoGOBIN(t *testing.T) {
 	if gopath == "" {
 		t.Fatalf("expected a GOPATH from the toolchain, got gobin=%q gopath=%q", gobin, gopath)
 	}
-	if gobin != "" && gobin != filepath.Join(gopath, "bin") {
-		t.Fatalf("GOBIN with GOENV=off must be empty or the default %q, got %q", filepath.Join(gopath, "bin"), gobin)
+	// The default is the first GOPATH entry's bin.
+	entries := filepath.SplitList(gopath)
+	if len(entries) == 0 {
+		t.Fatalf("GOPATH %q has no entries", gopath)
+	}
+	if def := filepath.Join(entries[0], "bin"); gobin != "" && gobin != def {
+		t.Fatalf("GOBIN with GOENV=off must be empty or the default %q, got %q", def, gobin)
 	}
 	if gobin == gopath {
 		t.Errorf("GOPATH %q leaked into the GOBIN slot", gobin)
 	}
 	// The GOPATH bin dir must end in /bin; a shifted parse loses that suffix.
 	dirs := goBinDirs(t.TempDir())
-	want := filepath.Join(gopath, "bin")
-	if !containsPath(dirs, want) {
-		t.Errorf("GOPATH bin %q missing from %v", want, dirs)
-	}
-	if containsPath(dirs, gopath) {
-		t.Errorf("bare GOPATH %q (missing /bin) leaked into %v", gopath, dirs)
+	for _, entry := range entries {
+		if entry == "" {
+			continue
+		}
+		if want := filepath.Join(entry, "bin"); !containsPath(dirs, want) {
+			t.Errorf("GOPATH bin %q missing from %v", want, dirs)
+		}
+		if containsPath(dirs, entry) {
+			t.Errorf("bare GOPATH %q (missing /bin) leaked into %v", entry, dirs)
+		}
 	}
 }
 

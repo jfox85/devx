@@ -116,20 +116,32 @@ func isDevxWebCommand(command string) bool {
 // when it names a live devx web process, otherwise the devx web process
 // listening on port. found reports whether the PID file was stale.
 func findWebServer(pidPath string, port int) (pid int, stale bool) {
+	listeners := webPortListeners(port)
 	if p, err := readWebPID(pidPath); err == nil {
-		if processAlive(p) && isDevxWebCommand(webProcessArgs(p)) {
+		// The recorded server must be the one on this port: a server started
+		// on another port (DEVX_WEB_PORT) may have written the file since.
+		if processAlive(p) && isDevxWebCommand(webProcessArgs(p)) && containsPID(listeners, p) {
 			return p, false
 		}
 		stale = true
 	} else if !os.IsNotExist(err) {
 		stale = true
 	}
-	for _, p := range webPortListeners(port) {
+	for _, p := range listeners {
 		if isDevxWebCommand(webProcessArgs(p)) {
 			return p, stale
 		}
 	}
 	return 0, stale
+}
+
+func containsPID(pids []int, pid int) bool {
+	for _, p := range pids {
+		if p == pid {
+			return true
+		}
+	}
+	return false
 }
 
 // stopWebServer sends SIGTERM and waits up to wait for the process to exit,

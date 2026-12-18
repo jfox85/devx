@@ -86,6 +86,20 @@ func TestFindWebServerFallsBackToPortListener(t *testing.T) {
 	if pid, stale := findWebServer(path, 7777); pid != self || stale {
 		t.Fatalf("good file: %d %v", pid, stale)
 	}
+	// A live devx web recorded in the file but listening on another port is
+	// not this port's server: the real listener is found instead.
+	other := exec.Command("sleep", "5")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer other.Process.Kill()
+	webProcessArgs = func(int) string { return "devx web" }
+	if err := writeWebPIDFile(path, other.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	if pid, stale := findWebServer(path, 7777); pid != self || !stale {
+		t.Fatalf("other-port server accepted: %d %v", pid, stale)
+	}
 	// Nothing listening and no file.
 	webPortListeners = func(int) []int { return nil }
 	os.Remove(path)
