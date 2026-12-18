@@ -94,8 +94,12 @@ The configured pi_mcp.pi_command and pi_mcp.pi_args are honored.`,
 		if sess.CreatedAt.IsZero() {
 			return fmt.Errorf("session has no creation time; repair its metadata before enabling Chat")
 		}
-		if err := pichat.IgnoreRuntimeFiles(sess.Path); err != nil {
-			return err
+		// A no-worktree session's state dir is not a repository; git would
+		// walk up and edit whatever repository contains it.
+		if !sess.IsNoWorktree() {
+			if err := pichat.IgnoreRuntimeFiles(sess.Path); err != nil {
+				return err
+			}
 		}
 		if sess.IsContainerized() {
 			return runContainerPiChat(cmd, sess, pane, args)

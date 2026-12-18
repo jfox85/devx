@@ -277,7 +277,8 @@ var mcpPiCmd = &cobra.Command{
 	Short: "Serve the managed Pi agent MCP tools over stdio",
 	Long: `Serve Model Context Protocol tools for managed Pi agents over stdin/stdout.
 No network listener is opened. Starting agents requires the project to be
-listed in pi_mcp.allowed_projects in the DevX config. Example MCP config:
+listed in pi_mcp.allowed_projects in the DevX config. Set allowed_projects: ["*"]
+to allow all current and future registered projects. Example MCP config:
 
   {"mcpServers": {"devx-pi": {"command": "devx", "args": ["mcp", "pi"]}}}`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -416,6 +417,9 @@ func (localOnlySessionCreator) Create(name, project, agentID string) (piagent.Cr
 	p, ok := registry.Projects[project]
 	if !ok || p == nil || p.Path == "" {
 		return piagent.CreatedSession{}, fmt.Errorf("project %q is not registered", project)
+	}
+	if p.NoWorktree {
+		return piagent.CreatedSession{}, piagent.Denied("project %q is a no-worktree project; managed agents need a git worktree", project)
 	}
 	sess, err := session.CreateLocalOnlySession(session.LocalOnlyRequest{Name: name, ProjectAlias: project, ProjectPath: p.Path, AgentID: agentID})
 	if err != nil {

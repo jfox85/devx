@@ -63,7 +63,11 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 
 	// Confirm deletion unless force flag is used
 	if !opts.SkipConfirm {
-		fmt.Printf("This will remove session '%s' and its worktree at %s\n", name, sess.Path)
+		if sess.IsNoWorktree() {
+			fmt.Printf("This will remove session '%s' (no worktree; %s is kept)\n", name, sess.WorkDir)
+		} else {
+			fmt.Printf("This will remove session '%s' and its worktree at %s\n", name, sess.Path)
+		}
 		fmt.Print("Are you sure? (y/N): ")
 
 		var response string
@@ -115,7 +119,9 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 				fmt.Printf("Warning: cleanup command failed: %v\n", err)
 			}
 		}
-	} else if !sess.IsLocalOnly() {
+	} else if !sess.IsLocalOnly() && !sess.IsNoWorktree() {
+		// The cleanup command is written for worktrees; a no-worktree session
+		// shares its project directory, so it is never run there.
 		if err := session.RunCleanupCommandForShell(sess); err != nil {
 			fmt.Printf("Warning: cleanup command failed: %v\n", err)
 		}
@@ -136,8 +142,12 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 		}
 	}
 
-	// Remove git worktree
-	if err := removeGitWorktree(sess); err != nil {
+	if sess.IsNoWorktree() {
+		// Only the private state dir is removed; the project dir is shared.
+		if err := session.RemoveNoWorktreeState(sess); err != nil {
+			fmt.Printf("Warning: failed to remove session state dir: %v\n", err)
+		}
+	} else if err := removeGitWorktree(sess); err != nil {
 		fmt.Printf("Warning: failed to remove git worktree: %v\n", err)
 	}
 
