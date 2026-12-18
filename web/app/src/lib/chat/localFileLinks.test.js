@@ -26,5 +26,15 @@ describe('local file links', () => {
     const item = localFileItem('/w/docs/plan.md', 'file:///w/docs/plan.md', { name: 's', window: '1', instance: 'i' })
     expect(item).toMatchObject({ id: 'local:/w/docs/plan.md', title: 'plan.md', file: 'plan.md', type: 'markdown', localFile: '/w/docs/plan.md' })
     expect(item.url).toBe('/api/pi-chat/file?name=s&window=1&instance=i&path=%2Fw%2Fdocs%2Fplan.md')
+    expect(item.chatFile).toEqual({ session: 's', window: '1', instance: 'i', path: '/w/docs/plan.md' })
+  })
+  it('classifies served code and config files as text previews', async () => {
+    const { renderKind, isViewable } = await import('../artifacts/artifactKinds.js')
+    const q = { name: 's', window: '0', instance: 'i' }
+    for (const f of ['a.go', 'a.py', 'a.yaml', 'a.sql', 'a.tsx', 'a.jsx', 'a.html']) expect(renderKind(localFileItem('/w/' + f, '', q)), f).toBe('text')
+    expect(renderKind(localFileItem('/w/a.md', '', q))).toBe('text')
+    expect(renderKind(localFileItem('/w/a.png', '', q))).toBe('image')
+    expect(renderKind(localFileItem('/w/a.pdf', '', q))).toBe('iframe')
+    expect(isViewable(localFileItem('/w/a.tsx', '', q))).toBe(true)
   })
 })

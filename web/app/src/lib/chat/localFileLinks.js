@@ -8,6 +8,8 @@
 
 const MARKER = 'devx-file:'
 const PREVIEWABLE = /\.(png|jpe?g|gif|webp|mp4|webm|mov|pdf|md|txt|log|diff|patch|json|csv|ya?ml|toml|go|m?js|tsx?|jsx|py|sh|kt|swift|css|sql|svelte|html)$/i
+// Served as text/plain by /api/pi-chat/file, so the viewer shows them as text.
+const TEXT = /\.(txt|log|diff|patch|json|csv|ya?ml|toml|go|m?js|tsx?|jsx|py|sh|kt|swift|css|sql|svelte|html)$/i
 
 // localFileHref accepts file:///abs/path (optionally with #L10-L20) and
 // returns the marker href, or null for anything else.
@@ -42,8 +44,10 @@ export function localFileItem(path, title, query) {
     title: title && title !== path && !/^file:\/\//i.test(title) ? title : file,
     file,
     url: '/api/pi-chat/file?' + params.toString(),
-    type: /\.md$/i.test(file) ? 'markdown' : 'file',
+    // 'log' makes the viewer render any served code/config file as text.
+    type: /\.md$/i.test(file) ? 'markdown' : TEXT.test(file) ? 'log' : 'file',
     localFile: path,
+    chatFile: { session: params.get('name'), window: params.get('window'), instance: params.get('instance'), path },
   }
 }
 

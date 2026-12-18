@@ -1,11 +1,13 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -88,6 +90,20 @@ func resolvePiChatFile(raw string, roots []string) (string, error) {
 		return real, nil
 	}
 	return "", errPiChatFileDenied
+}
+
+// ResolveChatFile applies the chat file rules for the desktop app's native
+// Open and Download: path must be a previewable file inside the chat bound to
+// the session window and instance. It returns the real path.
+func ResolveChatFile(ctx context.Context, sessionName string, window int, instance, path string) (string, error) {
+	conn, err := connectPiChat(ctx, sessionName, strconv.Itoa(window))
+	if err != nil || conn.registry.Instance != instance {
+		return "", errPiChatUnavailable
+	}
+	if _, known := piChatFileTypes[strings.ToLower(filepath.Ext(path))]; !known {
+		return "", errPiChatFileDenied
+	}
+	return resolvePiChatFile(path, piChatFileRoots(conn))
 }
 
 // handlePiChatFile serves a local file linked from a chat message, for the
