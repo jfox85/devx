@@ -92,7 +92,7 @@ func TestFindWebServerFallsBackToPortListener(t *testing.T) {
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer other.Process.Kill()
+	defer func() { _ = other.Process.Kill() }()
 	webProcessArgs = func(int) string { return "devx web" }
 	if err := writeWebPIDFile(path, other.Process.Pid); err != nil {
 		t.Fatal(err)
