@@ -137,11 +137,14 @@ func TestGoEnvBinPaths_DoesNotShiftGOPATHIntoGOBIN(t *testing.T) {
 
 	gobin, gopath := goEnvBinPaths()
 
-	if gobin != "" {
-		t.Fatalf("expected an empty GOBIN with GOENV=off, got %q", gobin)
-	}
+	// Go 1.27+ reports an unset GOBIN as its default, $GOPATH/bin, instead of
+	// an empty line; older toolchains print an empty line. Either way GOPATH
+	// must land in its own slot.
 	if gopath == "" {
 		t.Fatalf("expected a GOPATH from the toolchain, got gobin=%q gopath=%q", gobin, gopath)
+	}
+	if gobin != "" && gobin != filepath.Join(gopath, "bin") {
+		t.Fatalf("GOBIN with GOENV=off must be empty or the default %q, got %q", filepath.Join(gopath, "bin"), gobin)
 	}
 	if gobin == gopath {
 		t.Errorf("GOPATH %q leaked into the GOBIN slot", gobin)

@@ -1019,6 +1019,13 @@ devx web status           # check status
 devx web stop             # stop daemon
 ```
 
+`status` and `stop` work however the server was started (foreground, `--daemon`,
+or a launchd/systemd wrapper): the serving process writes
+`~/.config/devx/web.pid` once it owns the port and removes it on exit, and both
+commands fall back to the devx web process listening on `web_port` if the file
+is stale. `--daemon` refuses to start a second server. `stop` waits a few
+seconds for open streams, then forces the server to exit.
+
 **3. Open** `http://localhost:7777` in your browser and enter your `web_secret_token`.
 
 > **Auto-start:** Set `web_autostart: true` to have the web daemon start automatically when you open the TUI.
