@@ -97,7 +97,15 @@ func isDevxWebCommand(command string) bool {
 	fields := strings.Fields(command)
 	for i, f := range fields {
 		if base := filepath.Base(f); base == "devx" || (self != "" && base == self) {
+			// Skip global flags before the subcommand (devx --config X web).
 			rest := fields[i+1:]
+			for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+				takesValue := rest[0] == "--config"
+				rest = rest[1:]
+				if takesValue && len(rest) > 0 {
+					rest = rest[1:]
+				}
+			}
 			return len(rest) >= 1 && rest[0] == "web" && (len(rest) == 1 || strings.HasPrefix(rest[1], "-"))
 		}
 	}

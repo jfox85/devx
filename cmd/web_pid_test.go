@@ -15,6 +15,9 @@ func TestIsDevxWebCommand(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		"/Users/me/go/bin/devx web":           true,
 		"devx web --daemon":                   true,
+		"devx --config /tmp/c.yaml web":       true,
+		"devx --config=/tmp/c.yaml web":       true,
+		"devx --config /tmp/c.yaml web stop":  false,
 		"/Applications/DevX.app/x/devx web":   true,
 		"devx web stop":                       false,
 		"devx web status":                     false,
