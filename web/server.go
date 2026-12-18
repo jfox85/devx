@@ -32,6 +32,10 @@ type Server struct {
 	hub              *sseHub
 	gatepostCfg      target.GatepostRuntimeConfig
 
+	// OnListening, if set, runs once the port is bound and before serving.
+	// devx web uses it to record its PID only after it owns the port.
+	OnListening func()
+
 	// terminalWritesExempt disables the terminal write rate limiter for this
 	// server. Set only by the desktop PrivateServer, where ordinary typing is
 	// forwarded over HTTP rather than the ttyd websocket and would otherwise be
@@ -112,6 +116,9 @@ func (s *Server) Start() error {
 		}
 	}
 	s.startBackground()
+	if s.OnListening != nil {
+		s.OnListening()
+	}
 
 	fmt.Printf("devx web listening on http://%s:%d\n", s.bind, s.port)
 	return s.server.Serve(ln)
