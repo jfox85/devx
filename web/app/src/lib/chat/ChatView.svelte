@@ -23,6 +23,7 @@
   import { providerLogo } from './providerLogos.js'
   import { modelDisplayName } from './modelDisplayName.js'
   import { imageKey } from './chatImages.js'
+  import { localFileLinks, localFileItem, localFilePath, isPreviewableFile } from './localFileLinks.js'
   import { noticeSummary, noticeMetrics, noticeBadge, resultBadge, resultRuns, noticeDuration, continuationSummary } from './subagentNotices.js'
 
   export let sessionName
@@ -37,6 +38,13 @@
   export let onViewerOpened = () => {}
   export let onViewerClosed = () => {}
   let artifacts = [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
+  // Local files linked from a reply (file:///…), previewed through the chat
+  // file endpoint. localViewer = {items, id} while that viewer is open.
+  let localViewer = null
+  $: localFileQuery = s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
+  function localItems(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
+  function openLocalFile(items,id){if(!items.length)return;localViewer={items,id};onViewerOpened()}
+  function closeLocalFile(){if(!localViewer)return;localViewer=null;onViewerClosed()}
   let artifactOrigin = '', artifactTimer
   async function refreshArtifacts() {
     if (artifactsLoading || disposed || document.visibilityState === 'hidden') return
@@ -72,7 +80,7 @@
     onViewerOpened()
     markArtifactsSeen(sessionName).catch(() => {})
   }
-  export function closeViewer() { artifactViewerID = null; libraryCloseNonce++ }
+  export function closeViewer() { artifactViewerID = null; localViewer = null; libraryCloseNonce++ }
   function closeChatArtifact() {
     if (!artifactViewerID) return
     artifactViewerID = null
@@ -492,7 +500,7 @@
   onDestroy(() => {
     disposed = true
     clearInterval(artifactTimer)
-    if (artifactViewerID) onViewerClosed()
+    if (artifactViewerID || localViewer) onViewerClosed()
     if (typeof window !== 'undefined') window.removeEventListener('focus', wakeArtifacts)
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wakeArtifacts)
     clearTimeout(copyTimer)
@@ -520,9 +528,23 @@
   {#if !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
+  {@const files=!user && !streaming ? localItems(text) : []}
+  {#if files.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Linked files">{#each files as file (file.id)}
+    <button type="button" class="chat-artifact-card" title={file.localFile} aria-label={'View file: '+file.title} on:click={()=>openLocalFile(files,file.id)}>
+      <ArtifactThumbnail artifact={file} compact />
+      <span class="chat-artifact-caption"><span class="truncate font-medium">{file.title}</span><span class="text-[11px] text-gray-400 truncate">{file.file}</span></span>
+    </button>
+  {/each}</div>{/if}
 {/snippet}
 
 {#snippet compactLink(token)}
+  {@const localPath=localFilePath(token.href)}
+  {#if localPath}
+    {@const name=localPath.split('/').pop()}
+    {#if localFileQuery && isPreviewableFile(localPath)}
+      <button type="button" class="chat-link" title={localPath} aria-label={'Open file: '+name} on:click={()=>openLocalFile([localFileItem(localPath,token.text,localFileQuery)],'local:'+localPath)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{token.text && !/^file:\/\//i.test(token.text) ? token.text : name}</span></button>
+    {:else}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words" title={localPath}>{token.text && !/^file:\/\//i.test(token.text) ? token.text : name}</code>{/if}
+  {:else}
   {@const link=presentedLink(token)}
   {@const artifact=artifactForHref(token.href,artifacts,artifactOrigin)}
   {#if artifact}
@@ -535,6 +557,7 @@
       </span><span class="chat-link-label">{link.label}</span>
     </a>
   {:else}{token.text}{/if}
+  {/if}
 {/snippet}
 
 {#snippet inline(tokens)}
@@ -1130,6 +1153,9 @@
 
 {#if artifactViewerID}
   <ArtifactViewer {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
+{/if}
+{#if localViewer}
+  <ArtifactViewer {sessionName} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
 {/if}
 
 <style>

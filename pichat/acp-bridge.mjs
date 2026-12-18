@@ -120,12 +120,15 @@ export class AcpConnection {
 }
 
 export class AcpChat {
-  constructor({ instance, onChange = () => {}, log = () => {} }) {
-    this.instance = instance; this.onChange = onChange; this.log = log;
+  constructor({ instance, onChange = () => {}, log = () => {}, onPermissionChange = () => {} }) {
+    this.instance = instance; this.onChange = onChange; this.log = log; this.onPermissionChange = onPermissionChange; this.permissionShown = false;
     this.revision = 0; this.historyGeneration = 0; this.messages = []; this.seq = 0;
     this.sessionId = null; this.runId = null; this.activity = null; this.waiting = null; this.permission = null;
     this.receipts = new Map(); this.tools = new Map(); this.catalogRevision = 0; this.cancelledRun = null; this.permissions = []; this.controlPending = null; this.commands = []; this.models = []; this.currentModel = ''; this.modes = []; this.currentMode = '';
     this.title = ''; this.usage = null; this.agentVersion = ''; this.promptImages = false; this.replaying = false;
+    // Images the user sent from the chat, by message id, for previews. agy
+    // does not replay image content on load, so only this run's sends show.
+    this.sentImages = new Map();
   }
   attach(acp) { this.acp = acp; }
   changed() { this.revision++; this.onChange(); }
@@ -230,6 +233,9 @@ export class AcpChat {
     const p = this.permissions[0];
     this.permission = p ?? null;
     this.waiting = p ? { id: p.id, kind: 'select', title: p.title, message: p.message, options: p.labels } : null;
+    // agy has no hook for permission prompts, so the bridge reports them to
+    // the session's Needs-you flag itself, once per waiting/settled change.
+    if (!!p !== this.permissionShown) { this.permissionShown = !!p; try { this.onPermissionChange(this.permissionShown); } catch {} }
   }
   // Answers the shown request; null cancels every pending request.
   settlePermission(outcome) {
@@ -245,7 +251,7 @@ export class AcpChat {
       state: this.waiting ? 'waiting' : this.runId || this.controlPending ? 'running' : 'idle', run_id: this.runId ?? undefined,
       model: this.currentModel ? `agy/${this.currentModel}` : '', messages: visible,
       ...(this.waiting ? { waiting: { ...this.waiting } } : {}), ...(truncated ? { truncated: true } : {}),
-      capabilities: { commands: true, questions: true, queue: false, models: this.models.length > 0, thinking: false, history: true, images: this.promptImages, text_attachments: true, queue_edit: false, runtime_updates: false, subagents: false, image_previews: false },
+      capabilities: { commands: true, questions: true, queue: false, models: this.models.length > 0, thinking: false, history: true, images: this.promptImages, text_attachments: true, queue_edit: false, runtime_updates: false, subagents: false, image_previews: true },
       history_generation: this.historyGeneration, catalog_revision: this.catalogRevision,
     };
     if (snapshot.state !== 'idle') snapshot.activity = this.messages.some(m => m.role === 'tool' && m.streaming) ? 'working' : this.activity ?? 'working';
@@ -274,6 +280,14 @@ export class AcpChat {
     result.has_more = start > 0 || result.messages.length < end - start;
     return result;
   }
+  // Same shape as the Pi bridge's /image reply.
+  image(query) {
+    const fail = (status, message) => Object.assign(new Error(message), { status });
+    if (query.instance !== this.instance || query.session_id !== this.sessionId || query.history_generation !== this.historyGeneration) throw fail(409, 'Antigravity conversation changed');
+    const image = this.sentImages.get(query.message_id)?.[query.index];
+    if (!image) throw fail(404, 'Image is unavailable');
+    return { instance: this.instance, session_id: this.sessionId, history_generation: this.historyGeneration, message_id: query.message_id, index: query.index, mime_type: image.mimeType, data: image.data };
+  }
   receipt(id) { return this.receipts.get(id)?.receipt; }
   record(c, state, error, result) {
     const receipt = { request_id: c.request_id, state, ...(error ? { error } : {}), ...(result ? { result } : {}) };
@@ -301,7 +315,7 @@ export class AcpChat {
     const created = await this.acp.request('session/new', { cwd, mcpServers: [] });
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(created?.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
     this.sessionId = created.sessionId; this.applySession(created);
-    this.messages = []; this.tools.clear(); this.title = ''; this.historyGeneration++; this.catalogRevision++;
+    this.messages = []; this.tools.clear(); this.sentImages.clear(); this.title = ''; this.historyGeneration++; this.catalogRevision++;
   }
   // Mode, model and /new run as ACP requests; the chat counts as busy until
   // they settle, so a send cannot race a conversation switch.
@@ -327,7 +341,13 @@ export class AcpChat {
         if (c.text.trimStart().startsWith('/')) return reject('Use the command action for slash commands');
         if (!idle) return reject('Antigravity is busy. Wait until it finishes, or stop it.');
         const { prompt, display } = promptContent(c, this.promptImages);
-        this.push({ id: `u:${c.request_id}`, role: 'user', text: display + ((c.images?.length ?? 0) ? `\n[${c.images.length} image${c.images.length > 1 ? 's' : ''}]` : ''), timestamp: new Date().toISOString() });
+        const images = prompt.filter(part => part.type === 'image');
+        const id = `u:${c.request_id}`;
+        this.push({ id, role: 'user', text: display, ...(images.length ? { images: images.map((image, index) => ({ index, mime_type: image.mimeType })) } : {}), timestamp: new Date().toISOString() });
+        if (images.length) {
+          this.sentImages.set(id, images);
+          if (this.sentImages.size > 50) this.sentImages.delete(this.sentImages.keys().next().value);
+        }
         this.runPrompt(prompt);
         const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
       }
@@ -378,7 +398,7 @@ export class AcpChat {
 }
 
 function parseArgs(argv) {
-  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '' };
+  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '', devx: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--agy') out.agy = argv[++i];
@@ -386,6 +406,7 @@ function parseArgs(argv) {
     else if (a === '--continue') out.continueLatest = true;
     else if (a === '--conversation') out.conversation = argv[++i];
     else if (a === '--handoff-file') out.handoffFile = argv[++i];
+    else if (a === '--devx') out.devx = argv[++i];
     else throw new Error(`unknown argument ${a}`);
   }
   return out;
@@ -401,7 +422,18 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const socket = `/tmp/devx-pi-chat-${randomBytes(16).toString('hex')}.sock`;
   const registry = join(dir, `${pane.slice(1)}.json`);
   let server, exiting = false;
-  const chat = new AcpChat({ instance, log: say });
+  // Permission prompts set the session's Needs-you flag through the same
+  // command agy's lifecycle hooks run. Best effort: a failure only loses the flag.
+  const reportPermission = waiting => {
+    if (!options.devx) return;
+    try {
+      const hook = spawn(options.devx, ['agy', 'hook'], { cwd, env, stdio: ['pipe', 'ignore', 'ignore'] });
+      hook.on('error', () => {});
+      hook.stdin.on('error', () => {});
+      hook.stdin.end(JSON.stringify({ hookEventName: waiting ? 'DevxPermissionWaiting' : 'DevxPermissionSettled' }));
+    } catch {}
+  };
+  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission });
   const child = spawn(options.agy, ['acp', ...options.agyArgs], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
   let stderrTail = '';
   child.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-4000); });
@@ -445,7 +477,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     try {
       if (req.method === 'GET' && url.pathname === '/snapshot') return reply(200, chat.snapshot());
       if (req.method === 'GET' && url.pathname === '/capabilities') return reply(200, chat.capabilities());
-      if (req.method === 'GET' && url.pathname === '/image') return reply(404, { error: 'Image previews are not available for Antigravity' });
+      if (req.method === 'GET' && url.pathname === '/image') {
+        const p = url.searchParams, keys = ['instance', 'session_id', 'history_generation', 'message_id', 'index'];
+        if (keys.some(k => p.getAll(k).length !== 1) || [...p.keys()].some(k => !keys.includes(k)) || !/^\d+$/.test(p.get('history_generation')) || !/^[0-7]$/.test(p.get('index'))) return reply(400, { error: 'Invalid image target' });
+        try { return reply(200, chat.image({ instance: p.get('instance'), session_id: p.get('session_id'), history_generation: Number(p.get('history_generation')), message_id: p.get('message_id'), index: Number(p.get('index')) })); }
+        catch (error) { return reply(error.status ?? 409, { error: error.message }); }
+      }
       if (req.method === 'GET' && url.pathname === '/history') return reply(200, chat.historyPage({ before: url.searchParams.get('before') ?? undefined, limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 50 }));
       if (req.method === 'GET' && url.pathname === '/commands') { const r = chat.receipt(url.searchParams.get('request_id')); return reply(r ? 200 : 404, r ?? { error: 'Request not recorded; do not automatically resend' }); }
       if (req.method === 'POST' && url.pathname === '/commands') {

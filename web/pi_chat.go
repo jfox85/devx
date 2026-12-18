@@ -197,6 +197,7 @@ var errPiChatUnavailable = errors.New("Pi chat is unavailable for this pane")
 
 func registerPiChatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/pi-chat/image", handlePiChatImage)
+	mux.HandleFunc("GET /api/pi-chat/file", handlePiChatFile)
 	mux.HandleFunc("GET /api/pi-chat/capabilities", handlePiChatCapabilities)
 	mux.HandleFunc("GET /api/pi-chat/history", handlePiChatHistory)
 	mux.HandleFunc("GET /api/pi-chat", handlePiChatDiscovery)

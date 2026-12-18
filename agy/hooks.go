@@ -22,6 +22,16 @@ const (
 	ReasonWaiting  = "agy is waiting for your input"
 	ReasonQuestion = "agy has a question for you"
 	ReasonError    = "agy stopped with an error"
+	// ReasonPermission is set by the agy Chat bridge, not an agy hook: agy has
+	// no hook for permission prompts, but the bridge receives them over ACP.
+	ReasonPermission = "agy needs your permission"
+)
+
+// Synthetic events the agy Chat bridge sends through devx agy hook while a
+// permission request waits in the DevX Chat. agy itself never sends them.
+const (
+	EventPermissionWaiting = "DevxPermissionWaiting"
+	EventPermissionSettled = "DevxPermissionSettled"
 )
 
 // HookEvent is the subset of agy's hook stdin payload DevX reads. agy sends
@@ -55,6 +65,10 @@ func Decide(ev HookEvent) Action {
 		return Action{}
 	}
 	switch ev.HookEventName {
+	case EventPermissionWaiting:
+		return Action{Set: true, Reason: ReasonPermission}
+	case EventPermissionSettled:
+		return Action{Clear: true}
 	case "SessionStart":
 		return Action{Clear: true}
 	case "PreInvocation":
@@ -91,7 +105,7 @@ func Decide(ev HookEvent) Action {
 // OwnsReason reports whether reason is a flag set by the agy integration.
 func OwnsReason(reason string) bool {
 	switch reason {
-	case ReasonWaiting, ReasonQuestion, ReasonError:
+	case ReasonWaiting, ReasonQuestion, ReasonError, ReasonPermission:
 		return true
 	}
 	return false

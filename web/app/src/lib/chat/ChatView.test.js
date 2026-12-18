@@ -129,6 +129,27 @@ describe('Antigravity ChatView', () => {
     // No follow-up queue for agy: a busy agent offers Stop, never Queue.
     expect(buttonByText(target,'Queue')).toBeFalsy()
   })
+  it('turns local file links into previews and never into raw file:// hrefs',async()=>{
+    const {target,ES}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    const text='Wrote [Implementation plan](file:///Users/me/.gemini/antigravity-cli/brain/c1/implementation_plan.md) and saved file:///tmp/x.md. See [shot](file:///Users/me/w/shot.png) and [tool](file:///Users/me/w/tool.bin).'
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:2,capabilities,messages:[{id:'a1',role:'assistant',text}]}));await flush()
+    expect([...target.querySelectorAll('a')].some(a=>/^(file|devx-file):/i.test(a.getAttribute('href')||''))).toBe(false)
+    expect(target.textContent).not.toContain('](file:')
+    const link=byLabel(target,'Open file: implementation_plan.md')
+    expect(link.textContent).toContain('Implementation plan')
+    // An unpreviewable type stays a plain name.
+    expect(byLabel(target,'Open file: tool.bin')).toBeNull()
+    expect(target.textContent).toContain('tool')
+    const strip=byLabel(target,'Linked files')
+    expect([...strip.querySelectorAll('button')].map(b=>b.getAttribute('aria-label'))).toEqual(['View file: Implementation plan','View file: shot'])
+    const img=strip.querySelector('img')
+    const url=new URL(img.getAttribute('src'),'http://x')
+    expect(url.pathname).toBe('/api/pi-chat/file')
+    expect(Object.fromEntries(url.searchParams)).toEqual({name:'alpha',window:'0',instance:BINDING.instance,path:'/Users/me/w/shot.png'})
+    link.click();await flush()
+    expect(document.body.textContent).toContain('implementation_plan.md')
+    expect(document.querySelector('[aria-label="close viewer"]')).toBeTruthy()
+  })
 })
 
 describe('ChatView', () => {

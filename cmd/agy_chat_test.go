@@ -14,7 +14,7 @@ func TestAgyChatArgs(t *testing.T) {
 		t.Fatalf("parse = %+v, %v", o, err)
 	}
 	got := strings.Join(agyChatBridgeArgs("/b.mjs", "agy", "/w", "", "/h", o), " ")
-	if got != "/b.mjs --agy agy --handoff-file /h --agy-arg --dangerously-skip-permissions --continue" {
+	if got != "/b.mjs --agy agy --handoff-file /h --devx "+devxExecutable()+" --agy-arg --dangerously-skip-permissions --continue" {
 		t.Fatalf("args = %s", got)
 	}
 	// After a terminal hand-off the chat resumes that exact conversation.

@@ -13,7 +13,8 @@ import { downloadName, downloadURL } from './artifactKinds.js'
 // not block the new tab.
 export async function openArtifactExternally(sessionName, a) {
   if (!a) return ''
-  const native = a.externalLibrary ? openExternalResult(a.originalURL) : desktopOpen(sessionName, a.id)
+  // Local chat files have no artifact id; open their preview URL instead.
+  const native = a.localFile ? null : a.externalLibrary ? openExternalResult(a.originalURL) : desktopOpen(sessionName, a.id)
   if (native) {
     await native
     return ''
@@ -28,7 +29,7 @@ export async function downloadArtifactFile(sessionName, a) {
     const opened = openExternalResult(a.originalURL)
     if (opened) { await opened; return 'Opened Agent Library in your browser to download the file.' }
   }
-  const native = !a.externalLibrary && desktopDownload(sessionName, a.id)
+  const native = !a.externalLibrary && !a.localFile && desktopDownload(sessionName, a.id)
   if (native) {
     const saved = await native
     return saved ? `Saved to ${saved}` : ''
