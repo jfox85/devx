@@ -26,7 +26,10 @@ var agyChatCmd = &cobra.Command{
 
 This pane runs 'agy acp' and serves the session window's Chat view in the
 DevX web app and desktop app: messages, tool calls, permission prompts, stop,
-models, modes (/mode plan) and agy's slash commands.
+models, modes (/mode plan) and agy's slash commands. A permission prompt
+flags the session "agy needs your permission" until it is answered. Local
+file links in replies (worktree files and agy's conversation folder) open in
+the Chat's file viewer.
 
   -c, --continue                    resume this worktree's latest agy conversation
   --dangerously-skip-permissions    approve every tool call without asking
@@ -68,7 +71,7 @@ func parseAgyChatArgs(args []string) (agyChatOptions, error) {
 func agyChatBridgeArgs(bridge, bin, worktree, conversation, handoffFile string, o agyChatOptions) []string {
 	// agy acp has no --settings flag and does not stop at the folder-trust
 	// prompt, so unlike the TUI it needs no per-run trusted workspace.
-	out := []string{bridge, "--agy", bin, "--handoff-file", handoffFile}
+	out := []string{bridge, "--agy", bin, "--handoff-file", handoffFile, "--devx", devxExecutable()}
 	if o.yolo {
 		out = append(out, "--agy-arg", "--dangerously-skip-permissions")
 	}
@@ -146,6 +149,9 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 	defer os.Remove(handoffFile)
 
 	env := append(os.Environ(),
+		// The bridge reports permission prompts through devx agy hook, and agy
+		// passes this to its own hooks, so both flag this session.
+		"SESSION_NAME="+name,
 		"DEVX_PI_CHAT_DIR="+filepath.Join(sess.Path, ".devx", "pi-chat"),
 		"DEVX_PI_CHAT_WORKTREE="+sess.Path,
 		"DEVX_PI_CHAT_SESSION_INSTANCE="+sess.InstanceID,

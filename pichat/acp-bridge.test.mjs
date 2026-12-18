@@ -297,3 +297,40 @@ test('catalog revision changes when commands or mode change', async () => {
   assert.ok(r1 > r0 && chat.snapshot().catalog_revision > r1);
   assert.match(chat.capabilities().commands.find(c => c.name === 'mode').description, /Current: plan/);
 });
+
+test('permission prompts report Needs-you once per waiting change', async () => {
+  const reports = [];
+  const chat = new AcpChat({ instance: 'inst-1', onPermissionChange: waiting => reports.push(waiting) });
+  const acp = fakeAcp();
+  chat.attach(acp);
+  await chat.start({ cwd: '/w', continueLatest: false });
+  chat.command({ instance: 'inst-1', session_id: chat.sessionId, request_id: uuid(900), action: 'send', text: 'go' }, { cwd: '/w' });
+  const ask = () => chat.requestPermission({ sessionId: chat.sessionId, toolCall: {}, options: [{ optionId: 'allow', name: 'Allow' }] }, () => {});
+  ask(); ask();
+  assert.deepEqual(reports, [true], 'a second queued request does not report again');
+  chat.command({ instance: 'inst-1', session_id: chat.sessionId, request_id: uuid(901), action: 'answer', prompt_id: chat.waiting.id, value: 'Allow' }, { cwd: '/w' });
+  assert.deepEqual(reports, [true], 'still waiting on the next request');
+  chat.command({ instance: 'inst-1', session_id: chat.sessionId, request_id: uuid(902), action: 'answer', prompt_id: chat.waiting.id, value: 'Allow' }, { cwd: '/w' });
+  assert.deepEqual(reports, [true, false]);
+  ask();
+  acp.finishPrompt({ stopReason: 'end_turn' });
+  await tick();
+  assert.deepEqual(reports, [true, false, true, false], 'the end of the turn settles a pending request');
+});
+
+test('sent images get previews until the conversation changes', async () => {
+  const { chat, cmd, acp } = await started();
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  assert.equal(cmd('send', { text: 'look', images: [{ type: 'image', mimeType: 'image/png', data: png }] }).state, 'accepted');
+  const message = chat.snapshot().messages.at(-1);
+  assert.deepEqual(message.images, [{ index: 0, mime_type: 'image/png' }]);
+  assert.equal(message.text, 'look', 'no [1 image] placeholder once previews exist');
+  assert.equal(chat.snapshot().capabilities.image_previews, true);
+  const query = { instance: 'inst-1', session_id: chat.sessionId, history_generation: chat.historyGeneration, message_id: message.id, index: 0 };
+  assert.deepEqual(chat.image(query), { ...query, mime_type: 'image/png', data: png });
+  assert.throws(() => chat.image({ ...query, index: 1 }), e => e.status === 404);
+  assert.throws(() => chat.image({ ...query, history_generation: query.history_generation + 1 }), e => e.status === 409);
+  acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
+  assert.equal(cmd('command', { text: '/new' }).state, 'unknown'); await tick(); await tick();
+  assert.throws(() => chat.image({ ...query, session_id: chat.sessionId, history_generation: chat.historyGeneration }), e => e.status === 404);
+});

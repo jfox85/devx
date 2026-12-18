@@ -36,6 +36,8 @@ func TestDecide(t *testing.T) {
 		{"question flags", HookEvent{HookEventName: "PreToolUse", ToolCall: ask}, Action{Set: true, Reason: ReasonQuestion}},
 		{"answered question clears", HookEvent{HookEventName: "PostToolUse", ToolCall: ask}, Action{Clear: true}},
 		{"other tool ignored", HookEvent{HookEventName: "PreToolUse", ToolCall: other}, Action{}},
+		{"chat permission flags", HookEvent{HookEventName: EventPermissionWaiting}, Action{Set: true, Reason: ReasonPermission}},
+		{"chat permission settled clears", HookEvent{HookEventName: EventPermissionSettled}, Action{Clear: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

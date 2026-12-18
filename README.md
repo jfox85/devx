@@ -326,7 +326,8 @@ existing templates to `{{yamlQuote .AgentCommand}}`. Without `--apply` it only p
   does the same by hand). The session is flagged "agy is waiting for your input"
   when agy finishes a turn, and "agy has a question for you" when it asks. The
   flag clears when the next turn starts. agy permission prompts have no hook, so
-  they are not flagged.
+  in the terminal UI they are not flagged; under `devx agy chat` the chat bridge
+  flags them as "agy needs your permission".
 
 `devx agy chat [-c] [--dangerously-skip-permissions]` (agent `agy-chat`) runs agy
 behind the web and desktop Chat view instead of the terminal UI. The pane runs
@@ -341,6 +342,13 @@ quit. Chat needs Node.js on PATH. It works for host sessions only; container
 sessions run the agy terminal UI instead. Pi-only features (follow-up queue,
 thinking-level picker, subagents panel) are hidden for agy. Choose the model's
 effort level by picking a High, Medium or Low model.
+
+Local file links in chat replies (agy writes `[plan.md](file:///…)`) open in the
+chat's file viewer and show as preview cards under the reply, alongside DevX
+artifacts and Agent Library links. Only files inside the session worktree, or
+agy's folder for the current conversation (plans, walkthroughs, screenshots),
+can be previewed. Hidden paths such as `.git`, `.env` and `.devx` never are, except
+DevX artifacts (`.artifacts`) and agy's generated output (`.system_generated`).
 
 ## Gatepost target
 
