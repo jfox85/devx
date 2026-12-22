@@ -111,6 +111,7 @@
   // The first click of a double-click opens the session, which moves its row to
   // the top, so the second click lands on whatever took its place. Match the
   // two clicks by time and position, not by row, and rename the first one's.
+  // Whatever is there now must not get the click: it could be Done or Delete.
   const DOUBLE_CLICK_MS = 500
   const DOUBLE_CLICK_PX = 6
   let lastTitleClick = null // { name, at, x, y }
@@ -121,6 +122,9 @@
       : null
     selectSession(session)
   }
+  // The owner scrolled, so the next click is meant for what is there now. Not
+  // the scroll event: the row moving can fire that by itself.
+  function forgetTitleClick() { lastTitleClick = null }
   function catchSecondClick(event) {
     const first = lastTitleClick
     lastTitleClick = null
@@ -990,7 +994,7 @@
 <svelte:window on:keydown={handleKeydown} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div data-session-sidebar class="flex flex-col h-full bg-[#0e1522]" on:click|capture={catchSecondClick}>
+<div data-session-sidebar class="flex flex-col h-full bg-[#0e1522]" on:click|capture={catchSecondClick} on:wheel|passive={forgetTitleClick} on:touchmove|passive={forgetTitleClick}>
 
   <!-- Header -->
   <div class="flex items-center justify-between px-3.5 h-12 lg:h-11 border-b border-[#233044] shrink-0">

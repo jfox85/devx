@@ -11,12 +11,14 @@ async function mockAPI(page) {
   let sessions = structuredClone(fixtures)
   const renames = []
   let failNext = false
+  let hold = null
   await page.addInitScript(() => localStorage.setItem('devx_authed', '1'))
-  await page.route('**/api/**', route => {
+  await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
     let json = {}
     if (url.pathname === '/api/events') return route.abort()
     if (url.pathname === '/api/sessions/rename') {
+      if (hold) await hold
       if (failNext) {
         failNext = false
         return route.fulfill({ status: 500, json: { error: 'could not save the name' } })
@@ -38,7 +40,11 @@ async function mockAPI(page) {
     return route.fulfill({ json })
   })
   await page.route(/^https?:\/\/[^/]+\/terminal\//, route => route.fulfill({ contentType: 'text/html', body: '<html><body><textarea class="xterm-helper-textarea"></textarea></body></html>' }))
-  return { renames, failNextRename: () => { failNext = true } }
+  return {
+    renames,
+    failNextRename: () => { failNext = true },
+    holdRename: () => { let release; hold = new Promise(resolve => { release = resolve }); return release },
+  }
 }
 
 test.describe('rename a session — mobile', () => {
@@ -74,6 +80,23 @@ test.describe('rename a session — mobile', () => {
     expect(api.renames).toEqual([{ name: 'beta', displayName: long }])
     await header.getByRole('button', { name: 'Back to session list' }).click()
     await expect(page.locator('[data-session-row="beta"]')).toHaveText(long)
+  })
+
+  test('the name cannot be changed or cancelled while it is being saved', async ({ page }) => {
+    const api = await mockAPI(page)
+    const header = await openBeta(page)
+    await header.getByRole('button', { name: 'Rename Beta' }).click()
+    const input = header.getByRole('textbox', { name: 'Rename Beta' })
+    await input.fill('Search page')
+    const release = api.holdRename()
+    await input.press('Enter')
+    await expect(header.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    await page.keyboard.type(' lost')
+    await page.keyboard.press('Escape')
+    await expect(input).toHaveValue('Search page')
+    release()
+    await expect(header.getByText('Search page', { exact: true })).toBeVisible()
+    expect(api.renames).toEqual([{ name: 'beta', displayName: 'Search page' }])
   })
 
   test('a failed rename keeps what was typed, and cancel restores the name', async ({ page }) => {
@@ -116,6 +139,18 @@ test.describe('rename a session — desktop', () => {
     await page.keyboard.press('Enter')
     await expect(page.locator('[data-session-row="gamma"]')).toHaveText('Billing fix')
     expect(api.renames).toEqual([{ name: 'gamma', displayName: 'Billing fix' }])
+  })
+
+  test('scrolling between two clicks makes them separate clicks', async ({ page }) => {
+    await mockAPI(page)
+    await page.goto('/')
+    const box = await page.locator('[data-session-row="gamma"]').boundingBox()
+    await page.mouse.click(box.x + 20, box.y + box.height / 2)
+    await page.mouse.wheel(0, 40)
+    await page.mouse.down({ clickCount: 2 })
+    await page.mouse.up({ clickCount: 2 })
+    await page.waitForTimeout(200)
+    await expect(page.getByRole('textbox', { name: /^Rename/ })).toHaveCount(0)
   })
 
   test('the rename button edits the name without opening the session', async ({ page }) => {

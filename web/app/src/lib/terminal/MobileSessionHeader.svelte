@@ -62,7 +62,7 @@
   function handleKeydown(event) {
     event.stopPropagation()
     if (event.isComposing || event.keyCode === 229) return
-    if (event.key === 'Escape') { event.preventDefault(); close() }
+    if (event.key === 'Escape') { event.preventDefault(); if (!saving) close() }
   }
 
   function focusAndSelect(node) {
@@ -76,6 +76,7 @@
     <form class="flex items-center h-11 pl-3" data-keeps-focus on:submit|preventDefault={save}>
       <input
         bind:value
+        readonly={saving}
         use:focusAndSelect
         on:keydown={handleKeydown}
         aria-label={`Rename ${title}`}
