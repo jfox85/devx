@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -129,5 +130,91 @@ detached
 
 	if worktrees[0].Branch != "" {
 		t.Errorf("expected empty branch for detached HEAD, got %s", worktrees[0].Branch)
+	}
+}
+
+func TestNameInUseSeesLocalBranchesRemoteBranchesAndWorktrees(t *testing.T) {
+	_, cloneDir, runGit := initGitRepoWithRemote(t)
+	// A branch that exists only on the remote.
+	runGit(cloneDir, "checkout", "-b", "pushed-only")
+	runGit(cloneDir, "push", "origin", "pushed-only")
+	runGit(cloneDir, "checkout", "-")
+	runGit(cloneDir, "branch", "-D", "pushed-only")
+	runGit(cloneDir, "fetch", "origin")
+	// A local branch, and a leftover worktree directory.
+	runGit(cloneDir, "branch", "local-only")
+	if err := os.MkdirAll(filepath.Join(cloneDir, ".worktrees", "leftover"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("git", "-C", cloneDir, "branch", "--show-current").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := strings.TrimSpace(string(out))
+
+	for name, want := range map[string]bool{
+		"pushed-only": true,
+		"local-only":  true,
+		"leftover":    true,
+		current:       true,
+		"brand-new":   false,
+	} {
+		got, err := NameInUse(cloneDir, name)
+		if err != nil || got != want {
+			t.Errorf("NameInUse(%q) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if _, err := NameInUse(t.TempDir(), "anything"); err == nil {
+		t.Error("expected an error outside a git repository")
+	}
+}
+
+func TestCreateNewWorktreeNeverLandsOnABranchThatAlreadyExists(t *testing.T) {
+	bareDir, cloneDir, runGit := initGitRepoWithRemote(t)
+	out, err := exec.Command("git", "-C", cloneDir, "branch", "--show-current").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainBranch := strings.TrimSpace(string(out))
+
+	// Somebody else pushes a branch this clone has never fetched.
+	other := t.TempDir()
+	runGit(other, "clone", bareDir, ".")
+	runGit(other, "config", "user.email", "test@test.com")
+	runGit(other, "config", "user.name", "Test")
+	runGit(other, "checkout", "-b", "pushed-elsewhere")
+	runGit(other, "commit", "--allow-empty", "-m", "theirs")
+	runGit(other, "push", "origin", "pushed-elsewhere")
+
+	if _, err := CreateNewWorktree(cloneDir, "pushed-elsewhere"); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
+		t.Fatalf("err = %v; a branch pushed by someone else must be refused", err)
+	}
+	if _, err := os.Stat(filepath.Join(cloneDir, ".worktrees", "pushed-elsewhere")); err == nil {
+		t.Fatal("a refused name must not leave a worktree")
+	}
+
+	// A clone that only tracks its main branch cannot see other remote
+	// branches in its own refs; origin is asked directly.
+	runGit(other, "checkout", "-b", "unseen")
+	runGit(other, "commit", "--allow-empty", "-m", "theirs too")
+	runGit(other, "push", "origin", "unseen")
+	runGit(cloneDir, "config", "remote.origin.fetch", "+refs/heads/"+mainBranch+":refs/remotes/origin/"+mainBranch)
+	if _, err := CreateNewWorktree(cloneDir, "unseen"); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
+		t.Fatalf("err = %v; a remote branch outside the fetch refspec must be refused", err)
+	}
+
+	for _, taken := range []string{mainBranch} {
+		if _, err := CreateNewWorktree(cloneDir, taken); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
+			t.Fatalf("%s: err = %v", taken, err)
+		}
+	}
+
+	path, err := CreateNewWorktree(cloneDir, "brand-new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := exec.Command("git", "-C", path, "branch", "--show-current").Output()
+	if err != nil || strings.TrimSpace(string(head)) != "brand-new" {
+		t.Fatalf("branch = %q err = %v", head, err)
 	}
 }

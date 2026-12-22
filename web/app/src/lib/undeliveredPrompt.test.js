@@ -1,0 +1,104 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createUndeliveredPrompts } from './undeliveredPrompt.js'
+
+function fakeStorage() {
+  const data = new Map()
+  return { getItem: key => data.has(key) ? data.get(key) : null, setItem: (key, value) => data.set(key, String(value)), removeItem: key => data.delete(key) }
+}
+
+test('a prompt that could not be sent waits for its session and survives a reload', () => {
+  const storage = fakeStorage()
+  const announced = []
+  const prompts = createUndeliveredPrompts(storage, name => announced.push(name))
+  prompts.set('fix-login', 'Fix the login redirect')
+  assert.equal(prompts.get('fix-login'), 'Fix the login redirect')
+  assert.deepEqual(announced, ['fix-login'])
+  // A new page load reads the same storage.
+  const reloaded = createUndeliveredPrompts(storage)
+  assert.equal(reloaded.get('fix-login'), 'Fix the login redirect')
+  assert.equal(reloaded.get('other'), '')
+  reloaded.clear('fix-login')
+  assert.equal(createUndeliveredPrompts(storage).get('fix-login'), '')
+})
+
+test('prompts for sessions that no longer exist are dropped', () => {
+  const storage = fakeStorage()
+  const prompts = createUndeliveredPrompts(storage)
+  prompts.set('kept', 'a')
+  prompts.set('gone', 'b')
+  prompts.prune(['kept', 'unrelated'])
+  assert.equal(prompts.get('kept'), 'a')
+  assert.equal(prompts.get('gone'), '')
+})
+
+test('broken or missing storage never throws', () => {
+  const broken = { getItem() { throw new Error('denied') }, setItem() { throw new Error('full') }, removeItem() {} }
+  const prompts = createUndeliveredPrompts(broken)
+  prompts.set('a', 'text')
+  assert.equal(prompts.get('a'), 'text') // still held for this page
+  const garbage = fakeStorage()
+  garbage.setItem('devx_undelivered_prompts_v1', '{not json')
+  assert.equal(createUndeliveredPrompts(garbage).get('a'), '')
+  assert.equal(createUndeliveredPrompts(null).get('a'), '')
+})
+
+test('a prompt is held from the moment a start is requested, and offered only once released', () => {
+  const storage = fakeStorage()
+  const announced = []
+  const prompts = createUndeliveredPrompts(storage, name => announced.push(name), () => 1_000)
+  prompts.hold('fix-login', 'Fix the login redirect')
+  // Held: the start may still deliver it, so no composer shows it yet.
+  assert.equal(prompts.get('fix-login'), '')
+  assert.deepEqual(announced, [])
+  // A reload in the middle of the start finds it and can resume watching.
+  const reloaded = createUndeliveredPrompts(storage, name => announced.push(name), () => 2_000)
+  assert.deepEqual(reloaded.pending(), [{ name: 'fix-login', prompt: 'Fix the login redirect' }])
+  // The session is not listed yet; pruning must not drop a start in progress.
+  reloaded.prune(['other'])
+  assert.equal(reloaded.pending().length, 1)
+  // The start could not deliver it: now it is offered.
+  reloaded.set('fix-login', 'Fix the login redirect')
+  assert.equal(reloaded.get('fix-login'), 'Fix the login redirect')
+  assert.deepEqual(reloaded.pending(), [])
+  assert.deepEqual(announced, ['fix-login'])
+})
+
+test('a held prompt for a start nobody is following is given up after a while', () => {
+  const storage = fakeStorage()
+  let now = 1_000
+  const prompts = createUndeliveredPrompts(storage, () => {}, () => now)
+  prompts.hold('fix-login', 'Fix the login redirect')
+  now += 31 * 60_000
+  prompts.prune(['other'])
+  assert.deepEqual(prompts.pending(), [])
+})
+
+test('a prompt DevX could not confirm is marked, and one the owner sent is dropped', () => {
+  const prompts = createUndeliveredPrompts(fakeStorage())
+  prompts.set('a', 'Fix the login redirect', { unconfirmed: true })
+  prompts.set('b', 'Add a toggle')
+  assert.equal(prompts.unconfirmed('a'), true)
+  assert.equal(prompts.unconfirmed('b'), false)
+  // The owner typed and sent the same prompt themselves: nothing waits any more.
+  prompts.sent('a', '  Fix the login redirect\n')
+  assert.equal(prompts.get('a'), '')
+  // Sending something else leaves the waiting prompt alone.
+  prompts.sent('b', 'Something different')
+  assert.equal(prompts.get('b'), 'Add a toggle')
+})
+
+test('a prompt the owner sent while the start was still trying is not handed back later', () => {
+  const prompts = createUndeliveredPrompts(fakeStorage())
+  prompts.hold('a', 'Fix the login redirect')
+  // The owner opened the session and sent it themselves.
+  prompts.sent('a', 'Fix the login redirect')
+  // Then the start gave up without knowing.
+  prompts.set('a', 'Fix the login redirect', { unconfirmed: true })
+  assert.equal(prompts.get('a'), '')
+  // A different prompt for the same name is still offered.
+  prompts.hold('b', 'one')
+  prompts.sent('b', 'two')
+  prompts.set('b', 'one')
+  assert.equal(prompts.get('b'), 'one')
+})

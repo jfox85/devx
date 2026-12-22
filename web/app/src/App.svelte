@@ -1,13 +1,14 @@
 <!-- web/app/src/App.svelte -->
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { isLoggedIn, subscribeToEvents, unflagSession, getUsage, getSettings, pinSession, unpinSession } from './api.js'
+  import { isLoggedIn, subscribeToEvents, markSessionSeen, getUsage, getSettings, pinSession, unpinSession } from './api.js'
   import { requestNotificationPermission, notifyFlag } from './lib/notifications.js'
   import Login from './lib/Login.svelte'
   import SessionList from './lib/SessionList.svelte'
   import Terminal from './lib/Terminal.svelte'
   import QuickSwitcher from './lib/QuickSwitcher.svelte'
   import { markSwitchStart } from './lib/stores/sessionUiState.js'
+  import { nextNeedingYou } from './lib/sessionOrdering.js'
   import ImageToast from './lib/ImageToast.svelte'
   import FlagToast from './lib/FlagToast.svelte'
   import ShareTarget from './lib/ShareTarget.svelte'
@@ -37,6 +38,7 @@
 
   // Bumped on any flag SSE event to trigger an immediate sidebar reload.
   let sessionRefreshTrigger = 0
+  let handoffRequest = null
   // Set to the session name on flag events to trigger a flash animation.
   let flashSession = null
   let artifactEvent = null
@@ -187,7 +189,45 @@
 
   // Keep the active session object fresh as SessionList polls: status, attention
   // flag, and unseen artifact counts update live instead of freezing at open time.
+  // The latest session list, for working out where "send and go to next" leads.
+  let allSessions = []
+  // Sessions answered with send-and-next, by name, with the flag time that
+  // was answered. Their flag stays set until the next poll sees the agent
+  // working, so without this "next" could lead straight back to them. A
+  // newer flag on the same session brings it back.
+  let answered = {}
+  $: candidates = allSessions.filter(item => !(item.name in answered) || (item.attention_at || '') !== answered[item.name])
+  // The session to open after answering the one that is open: the next row of
+  // Needs you. null when nothing else is waiting.
+  $: nextSession = nextNeedingYou(candidates, activeSession?.name || null)
+
+  // Opens the next session that needs you, after a composer in `from` had its
+  // prompt accepted. Nothing happens if the owner has meanwhile gone to
+  // another session themselves. Announces where it went, or that there is
+  // nowhere to go.
+  let nextNotice = ''
+  function say(message) {
+    nextNotice = ''
+    tick().then(() => { nextNotice = message })
+  }
+  function openNextSession(from) {
+    if (!from || activeSession?.name !== from) return false
+    const current = allSessions.find(item => item.name === from)
+    answered = { ...answered, [from]: current?.attention_at || '' }
+    const remaining = allSessions.filter(item => !(item.name in answered) || (item.attention_at || '') !== answered[item.name])
+    const next = nextNeedingYou(remaining, from)
+    if (!next) {
+      say('Sent. Nothing else needs you.')
+      return false
+    }
+    markSwitchStart(next.name)
+    openTerminal(next)
+    say(`Sent. Opened ${next.display_name || next.name}.`)
+    return true
+  }
+
   function handleSessionsLoaded(list) {
+    allSessions = list
     if (!activeSession) return
     const match = list.find(s => s.name === activeSession.name)
     if (!match) return
@@ -228,9 +268,14 @@
       setTimeout(focus,0)
       setTimeout(focus,250)
     })
-    if (session.attention_flag) {
-      unflagSession(session.name).catch(() => {})
-    }
+    if (session.attention_flag) acknowledgeSession(session.name)
+  }
+
+  // Opening a session marks its flag seen. The server clears a finished turn
+  // or a new artifact, and keeps a question or permission request flagged
+  // until it is answered or dismissed.
+  function acknowledgeSession(name) {
+    markSessionSeen(name).then(() => { sessionRefreshTrigger++ }).catch(() => {})
   }
 
   // Opens a terminal by session name — used by notification click handlers
@@ -246,8 +291,8 @@
       activeSession = { name }
       view = 'terminal'
     }
-    // Always clear the flag — we don't have the full object to check attention_flag.
-    unflagSession(name).catch(() => {})
+    // Always acknowledge — we don't have the full object to check attention_flag.
+    acknowledgeSession(name)
   }
 
   function goHome() {
@@ -322,6 +367,7 @@
 </script>
 
 <svelte:window on:paste={handleGlobalPaste} on:keydown={handleGlobalKeydown} />
+<div class="sr-only" aria-live="polite">{nextNotice}</div>
 
 {#if !loggedIn}
   <Login />
@@ -339,13 +385,13 @@
       {view === 'terminal' ? 'hidden lg:flex lg:w-72 xl:w-80' : 'flex w-full lg:w-72 xl:w-80'}
       border-r border-[#1e2d4a]
     ">
-      <SessionList onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} onSessionsLoaded={handleSessionsLoaded} />
+      <SessionList onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
     </div>
 
     <!-- Terminal / empty state -->
     <div class="flex-1 flex flex-col min-w-0 {view === 'sessions' ? 'hidden lg:flex' : 'flex'}">
       {#if activeSession}
-        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} {usage} usageEnabled={!!usageEnabled} />
+        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={() => { sessionRefreshTrigger++; goHome() }} />
       {:else}
         <!-- Desktop: no session selected yet -->
         <div class="flex-1 flex flex-col items-center justify-center text-gray-700 select-none">

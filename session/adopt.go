@@ -26,6 +26,10 @@ func AdoptManagedAgent(name, agentID string) (*Session, error) {
 			return fmt.Errorf("session %q not found: %w", name, ErrAdoptNotAllowed)
 		case s.IsLocalOnly():
 			return fmt.Errorf("session %q is an MCP-created local-only session: %w", name, ErrAdoptNotAllowed)
+		case s.IsNoWorktree():
+			// Managed agents run in sess.Path, which for these sessions is the
+			// DevX state dir rather than the directory the session works in.
+			return fmt.Errorf("session %q is a no-worktree session; managed agents are not supported there: %w", name, ErrAdoptNotAllowed)
 		case s.IsContainerized():
 			return fmt.Errorf("session %q runs in a %s container; only host sessions can be adopted: %w", name, s.TargetType(), ErrAdoptNotAllowed)
 		case s.ManagedAgent != "" && s.ManagedAgent != agentID:

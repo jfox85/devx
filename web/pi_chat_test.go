@@ -29,6 +29,27 @@ type piChatFixture struct {
 	snapshot    atomic.Value
 	image       atomic.Value
 	lastCommand atomic.Value
+	// postState and getState override the receipt state the fixture answers
+	// with for POST and GET /commands; unset means "accepted".
+	postState atomic.Value
+	getState  atomic.Value
+	// snapshots counts how often the conversation was read.
+	snapshots atomic.Int32
+	// noCommands makes POST /commands answer 404, like a bridge that cannot
+	// take commands.
+	noCommands atomic.Bool
+	// noCommandsInWindow makes POST /commands answer 404 when the last
+	// connection was made to this tmux window, like a bridge there that
+	// cannot take commands while another window's can.
+	noCommandsInWindow atomic.Value
+	lastWindow         atomic.Value
+}
+
+func fixtureState(v *atomic.Value) string {
+	if state, ok := v.Load().(string); ok {
+		return state
+	}
+	return "accepted"
 }
 
 func setupPiChat(t *testing.T) *piChatFixture {
@@ -78,12 +99,17 @@ func setupPiChat(t *testing.T) *piChatFixture {
 				t.Errorf("write Pi chat fixture: %v", err)
 			}
 		case "/snapshot":
+			f.snapshots.Add(1)
 			if _, err := io.WriteString(w, f.snapshot.Load().(string)); err != nil {
 				t.Errorf("write Pi chat fixture: %v", err)
 			}
 		case "/commands":
 			if r.Method == http.MethodPost {
 				f.calls.Add(1)
+				if win, ok := f.noCommandsInWindow.Load().(string); f.noCommands.Load() || (ok && f.lastWindow.Load() == win) {
+					http.NotFound(w, r)
+					return
+				}
 				var body map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Errorf("decode command fixture: %v", err)
@@ -91,11 +117,11 @@ func setupPiChat(t *testing.T) *piChatFixture {
 					return
 				}
 				f.lastCommand.Store(body)
-				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": "accepted"}); err != nil {
+				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": fixtureState(&f.postState)}); err != nil {
 					t.Errorf("encode receipt fixture: %v", err)
 				}
 			} else {
-				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": r.URL.Query().Get("request_id"), "state": "accepted"}); err != nil {
+				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": r.URL.Query().Get("request_id"), "state": fixtureState(&f.getState)}); err != nil {
 					t.Errorf("encode receipt fixture: %v", err)
 				}
 			}

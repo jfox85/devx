@@ -24,20 +24,20 @@ func TestDecide(t *testing.T) {
 		ev   HookEvent
 		want Action
 	}{
-		{"session start clears", HookEvent{HookEventName: "SessionStart"}, Action{Clear: true}},
-		{"turn start clears", HookEvent{HookEventName: "PreInvocation", InvocationNum: intPtr(0)}, Action{Clear: true}},
+		{"session start clears and is idle", HookEvent{HookEventName: "SessionStart"}, Action{Clear: true, Idle: true}},
+		{"turn start clears and is working", HookEvent{HookEventName: "PreInvocation", InvocationNum: intPtr(0)}, Action{Clear: true, Working: true}},
 		{"follow-up model call ignored", HookEvent{HookEventName: "PreInvocation", InvocationNum: intPtr(3)}, Action{}},
 		{"normal stop flags", HookEvent{HookEventName: "Stop", TerminationReason: "NO_TOOL_CALL", FullyIdle: boolPtr(true)}, Action{Set: true, Reason: ReasonWaiting}},
 		{"stop with background work ignored", HookEvent{HookEventName: "Stop", TerminationReason: "NO_TOOL_CALL", FullyIdle: boolPtr(false)}, Action{}},
-		{"user cancel ignored", HookEvent{HookEventName: "Stop", TerminationReason: "USER_CANCELED", FullyIdle: boolPtr(true)}, Action{}},
+		{"user cancel stops working without a flag", HookEvent{HookEventName: "Stop", TerminationReason: "USER_CANCELED", FullyIdle: boolPtr(true)}, Action{Idle: true}},
 		{"error flags", HookEvent{HookEventName: "Stop", TerminationReason: "ERROR"}, Action{Set: true, Reason: ReasonError}},
 		{"subagent stop ignored", HookEvent{HookEventName: "Stop", ConversationID: "child", RootConversationID: "root", TerminationReason: "NO_TOOL_CALL"}, Action{}},
 		{"root stop flags", HookEvent{HookEventName: "Stop", ConversationID: "root", RootConversationID: "root", TerminationReason: "NO_TOOL_CALL"}, Action{Set: true, Reason: ReasonWaiting}},
 		{"question flags", HookEvent{HookEventName: "PreToolUse", ToolCall: ask}, Action{Set: true, Reason: ReasonQuestion}},
-		{"answered question clears", HookEvent{HookEventName: "PostToolUse", ToolCall: ask}, Action{Clear: true}},
+		{"answered question clears and resumes", HookEvent{HookEventName: "PostToolUse", ToolCall: ask}, Action{Clear: true, Working: true}},
 		{"other tool ignored", HookEvent{HookEventName: "PreToolUse", ToolCall: other}, Action{}},
 		{"chat permission flags", HookEvent{HookEventName: EventPermissionWaiting}, Action{Set: true, Reason: ReasonPermission}},
-		{"chat permission settled clears", HookEvent{HookEventName: EventPermissionSettled}, Action{Clear: true}},
+		{"chat permission settled clears and resumes", HookEvent{HookEventName: EventPermissionSettled}, Action{Clear: true, Working: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

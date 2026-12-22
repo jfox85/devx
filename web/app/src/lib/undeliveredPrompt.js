@@ -1,0 +1,101 @@
+// Prompts DevX could not hand to a new session's agent. They wait here, by
+// session name, until that session's composer shows them. Kept in
+// sessionStorage so a reload does not lose the prompt.
+//
+// A prompt is held from the moment its start is requested, so a reload in the
+// middle of a slow start still has it. A held prompt is not shown anywhere:
+// the start may yet deliver it. It is offered to the composer only once the
+// start reports that it could not.
+
+const KEY = 'devx_undelivered_prompts_v1'
+// How long a held prompt is kept for a start nobody is following any more.
+const HELD_FOR_MS = 30 * 60_000
+
+export function createUndeliveredPrompts(storage, announce = () => {}, now = () => Date.now()) {
+  // name -> { prompt, held?, at?, unconfirmed? }. Older pages stored a bare string.
+  let entries = {}
+  try {
+    const parsed = JSON.parse(storage?.getItem(KEY) || '{}')
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [name, value] of Object.entries(parsed)) {
+        if (typeof value === 'string') entries[name] = { prompt: value }
+        else if (value && typeof value.prompt === 'string') entries[name] = value
+      }
+    }
+  } catch { entries = {} }
+
+  function save() {
+    try {
+      if (Object.keys(entries).length) storage?.setItem(KEY, JSON.stringify(entries))
+      else storage?.removeItem(KEY)
+    } catch { /* still held in memory for this page */ }
+  }
+
+  function drop(name) {
+    if (!(name in entries)) return
+    const { [name]: _dropped, ...rest } = entries
+    entries = rest
+    save()
+  }
+
+  const offered = name => (entries[name] && !entries[name].held ? entries[name] : null)
+
+  return {
+    // get is the prompt waiting to be shown in this session's composer.
+    get: name => offered(name)?.prompt || '',
+    // unconfirmed: DevX does not know whether the agent got this prompt, so
+    // sending it again may repeat it.
+    unconfirmed: name => !!offered(name)?.unconfirmed,
+    // hold keeps a prompt while its start is in progress.
+    hold(name, prompt) {
+      if (!name || !prompt) return
+      entries = { ...entries, [name]: { prompt, held: true, at: now() } }
+      save()
+    },
+    // pending lists the held prompts, for resuming their starts after a reload.
+    pending: () => Object.entries(entries).filter(([, entry]) => entry.held && !entry.sentByOwner).map(([name, entry]) => ({ name, prompt: entry.prompt })),
+    // set offers a prompt to the session's composer.
+    set(name, prompt, { unconfirmed = false } = {}) {
+      if (!name || !prompt) return
+      // The owner already sent it while the start was still trying.
+      if (entries[name]?.sentByOwner && entries[name].prompt === prompt) { drop(name); return }
+      entries = { ...entries, [name]: unconfirmed ? { prompt, unconfirmed: true } : { prompt } }
+      save()
+      announce(name)
+    },
+    clear: drop,
+    // sent: the owner sent this text in that session. If it is the waiting
+    // prompt, nothing waits any more.
+    sent(name, text) {
+      const entry = entries[name]
+      if (!entry || entry.prompt.trim() !== String(text || '').trim()) return
+      // A held prompt is remembered as sent, so the start's later report
+      // does not hand it back; an offered one is simply done.
+      if (entry.held) { entries = { ...entries, [name]: { ...entry, sentByOwner: true } }; save() }
+      else drop(name)
+    },
+    // prune drops prompts whose session is gone. Call it only with a complete
+    // list. A held prompt belongs to a session that may not be listed yet, so
+    // it is kept until its start has clearly been abandoned.
+    prune(names) {
+      const alive = new Set(names)
+      const kept = Object.fromEntries(Object.entries(entries).filter(([name, entry]) =>
+        entry.held ? now() - (entry.at || 0) < HELD_FOR_MS : alive.has(name)))
+      if (Object.keys(kept).length === Object.keys(entries).length) return
+      entries = kept
+      save()
+    },
+  }
+}
+
+// The event a composer listens for to pick up a prompt that arrived while it
+// was already on screen.
+export const UNDELIVERED_PROMPT_EVENT = 'devx:undelivered-prompt'
+
+function browserStorage() {
+  try { return globalThis.sessionStorage } catch { return null }
+}
+
+export const undeliveredPrompts = createUndeliveredPrompts(browserStorage(), name => {
+  globalThis.window?.dispatchEvent?.(new CustomEvent(UNDELIVERED_PROMPT_EVENT, { detail: { name } }))
+})

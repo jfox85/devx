@@ -19,6 +19,10 @@ import (
 
 var (
 	forceFlag bool
+	// rmIfMissingFlag removes the session only if its worktree folder is
+	// still gone; the web's Remove uses it so a restore that lands in
+	// between is never undone.
+	rmIfMissingFlag bool
 )
 
 var sessionRmCmd = &cobra.Command{
@@ -32,6 +36,7 @@ var sessionRmCmd = &cobra.Command{
 func init() {
 	sessionCmd.AddCommand(sessionRmCmd)
 	sessionRmCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Force removal without confirmation")
+	sessionRmCmd.Flags().BoolVar(&rmIfMissingFlag, "if-missing", false, "Remove only if the session's worktree folder is gone and its tmux is not running")
 }
 
 func runSessionRm(cmd *cobra.Command, args []string) error {
@@ -39,6 +44,7 @@ func runSessionRm(cmd *cobra.Command, args []string) error {
 		SkipConfirm:      forceFlag,
 		DiscardArtifacts: forceFlag,
 		SyncRoutes:       true,
+		OnlyIfMissing:    rmIfMissingFlag,
 	})
 }
 
@@ -46,6 +52,9 @@ type removeSessionOptions struct {
 	SkipConfirm      bool
 	DiscardArtifacts bool
 	SyncRoutes       bool
+	// OnlyIfMissing refuses unless the worktree folder is gone and tmux is
+	// not running, checked on the record just loaded.
+	OnlyIfMissing bool
 }
 
 func removeSessionByName(name string, opts removeSessionOptions) error {
@@ -60,10 +69,17 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 	if !exists {
 		return fmt.Errorf("session '%s' not found", name)
 	}
+	if opts.OnlyIfMissing && !session.WorktreeGone(sess) {
+		return fmt.Errorf("session '%s' has its worktree folder (or its tmux is running); not removed", name)
+	}
 
 	// Confirm deletion unless force flag is used
 	if !opts.SkipConfirm {
-		fmt.Printf("This will remove session '%s' and its worktree at %s\n", name, sess.Path)
+		if sess.IsNoWorktree() {
+			fmt.Printf("This will remove session '%s' (no worktree; %s is kept)\n", name, sess.WorkDir)
+		} else {
+			fmt.Printf("This will remove session '%s' and its worktree at %s\n", name, sess.Path)
+		}
 		fmt.Print("Are you sure? (y/N): ")
 
 		var response string
@@ -92,10 +108,18 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 		fmt.Printf("Warning: failed to kill web tmux session: %v\n", err)
 	}
 
+	// A worktree folder that is gone stays gone: the steps below that work
+	// in it (artifact archive, cleanup command, worktree removal) are skipped
+	// rather than recreating the folder.
+	_, statErr := os.Stat(sess.Path)
+	worktreeGone := !sess.IsContainerized() && sess.Path != "" && os.IsNotExist(statErr)
+
 	// Archive retained artifacts before cleanup or worktree deletion. Archive
 	// failures must block normal removal so retention=archive artifacts are not
 	// silently lost. --force is the explicit discard path.
-	if archiveDir, count, err := artifactpkg.ArchiveSessionArtifacts(sess); err != nil {
+	if worktreeGone {
+		fmt.Printf("Worktree folder %s is gone; skipping artifacts, cleanup command and worktree removal\n", sess.Path)
+	} else if archiveDir, count, err := artifactpkg.ArchiveSessionArtifacts(sess); err != nil {
 		if !opts.DiscardArtifacts {
 			return fmt.Errorf("failed to archive retained artifacts; rerun single-session rm with --force to discard and remove session anyway: %w", err)
 		}
@@ -115,7 +139,9 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 				fmt.Printf("Warning: cleanup command failed: %v\n", err)
 			}
 		}
-	} else if !sess.IsLocalOnly() {
+	} else if !sess.IsLocalOnly() && !sess.IsNoWorktree() && !worktreeGone {
+		// The cleanup command is written for worktrees; a no-worktree session
+		// shares its project directory, so it is never run there.
 		if err := session.RunCleanupCommandForShell(sess); err != nil {
 			fmt.Printf("Warning: cleanup command failed: %v\n", err)
 		}
@@ -136,8 +162,18 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 		}
 	}
 
-	// Remove git worktree
-	if err := removeGitWorktree(sess); err != nil {
+	if sess.IsNoWorktree() {
+		// Only the private state dir is removed; the project dir is shared.
+		if err := session.RemoveNoWorktreeState(sess); err != nil {
+			fmt.Printf("Warning: failed to remove session state dir: %v\n", err)
+		}
+	} else if worktreeGone {
+		// Git's record of the folder is left alone. If it was on a detached
+		// HEAD, that record is all that points at its commits.
+		if hint := session.DetachedWorktreeHint(sess); hint != "" {
+			fmt.Printf("Warning: the worktree was on a detached HEAD, and its commits may be on no branch. %s\n", hint)
+		}
+	} else if err := removeGitWorktree(sess); err != nil {
 		fmt.Printf("Warning: failed to remove git worktree: %v\n", err)
 	}
 

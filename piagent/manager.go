@@ -99,7 +99,8 @@ type Config struct {
 	PiArgs []string
 	// PassEnv names environment variables copied into the launch script.
 	PassEnv []string
-	// AllowedProjects is the allowlist for start. Empty denies all starts.
+	// AllowedProjects is the allowlist for start. "*" allows every project,
+	// including projects registered later. Empty denies all starts.
 	AllowedProjects []string
 	// LaunchPolicyErr, when set, means the owner's launch policy could not
 	// be loaded. Start, launch and relaunch then fail closed with this error;
@@ -167,8 +168,17 @@ func validateIdemKey(k string) error {
 }
 
 func (m *Manager) projectAllowed(p string) bool {
-	for _, a := range m.Config.AllowedProjects {
-		if a == p {
+	return ProjectAllowed(m.Config.AllowedProjects, p)
+}
+
+// ProjectAllowed checks an owner's project allowlist. Only the complete "*"
+// entry is a wildcard; other entries match project aliases exactly.
+func ProjectAllowed(allowed []string, project string) bool {
+	if project == "" {
+		return false
+	}
+	for _, a := range allowed {
+		if a == "*" || a == project {
 			return true
 		}
 	}

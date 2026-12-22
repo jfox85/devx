@@ -10,6 +10,7 @@
   import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
   import LibraryGallery from '../artifacts/LibraryGallery.svelte'
   import TableScroll from './TableScroll.svelte'
+  import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
@@ -20,7 +21,7 @@
   import { createInlineComposer } from './inlineComposer.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
-  import { providerLogo } from './providerLogos.js'
+  import ModelPicker from './ModelPicker.svelte'
   import { modelDisplayName } from './modelDisplayName.js'
   import { imageKey } from './chatImages.js'
   import { localFileLinks, localFileItem, localFilePath, isPreviewableFile } from './localFileLinks.js'
@@ -37,6 +38,11 @@
   export let deps = {}
   export let onViewerOpened = () => {}
   export let onViewerClosed = () => {}
+  // Send and go to next: the session that needs the owner after this one
+  // (null when none), and the callback that opens it.
+  export let nextSession = null
+  export let onSendNext = () => {}
+  $: nextLabel = nextSession ? `Send, then open ${nextSession.display_name || nextSession.name}` : ''
   let artifacts = [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
   // Local files linked from a reply (file:///…), previewed through the chat
   // file endpoint. localViewer = {items, id} while that viewer is open.
@@ -144,7 +150,7 @@
   let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsGeneration = 0
-  let settingsOpen = false, modelProvider = '', modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
+  let settingsOpen = false, chosenModel = '', chosenThinking = '', settingsTrigger
   let imageViewer=null, imageViewerElement
   $: imageOwnerStamp=JSON.stringify([s.binding?.instance,s.binding?.session_id,snap?.history_generation])
   $: if(imageViewer && imageViewer.owner!==imageOwnerStamp)closeImageViewer(false)
@@ -178,11 +184,7 @@
   $: activeCommandId = paletteVisible && suggestions[selectedCommand] ? commandListId+'-'+selectedCommand : undefined
   $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
   $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
-  const providerNames = {anthropic:'Anthropic',openai:'OpenAI',google:'Google', 'anthropic-cli':'Anthropic CLI', 'openai-codex':'OpenAI Codex', 'github-copilot':'GitHub Copilot', 'amazon-bedrock':'Amazon Bedrock', 'google-gemini-cli':'Gemini CLI', 'google-antigravity':'Google Antigravity', agy:'Antigravity', xai:'xAI', groq:'Groq', mistral:'Mistral', openrouter:'OpenRouter'}
-  const providerLabel = provider => Object.hasOwn(providerNames, provider) ? providerNames[provider] : provider
 
-  $: modelProviders = [...new Set((s.catalog?.models || []).map(model=>model.provider))]
-  $: activeProvider = modelProviders.includes(modelProvider) ? modelProvider : modelProviders[0] || ''
   $: currentModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)
   $: headerModel = currentModel ? modelDisplayName(currentModel) : snap?.model?.split('/').slice(1).join('/') || snap?.model
   $: currentPiProvider = currentModel?.provider || snap?.model?.split('/')[0] || ''
@@ -190,7 +192,6 @@
   $: modelVersion = /^(.*?)\s+(\d+(?:\.\d+)*(?:-[\w.-]+)?)$/.exec(compactModel)
   $: connectionLabel = waiting ? 'Needs you' : status.label
   $: connectionAttention = waiting || s.phase!=='live'
-  $: visibleModels = (s.catalog?.models || []).filter(model => `${modelDisplayName(model)} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.trim().toLowerCase()) && (modelQuery.trim() || model.provider===activeProvider))
   $: if (inlineQuestion?.id && inlineQuestion.id !== focusedPrompt) {
     focusedPrompt = inlineQuestion.id; answerText = ''; answerChoice = null
     tick().then(() => { const element=questionElement; element?.focus() })
@@ -290,10 +291,16 @@
     return true
   }
 
-  async function submit() {
+  async function submit(next = false) {
     if (!$chat.canSend || preparing) return
     stickToBottom = true
-    await chat.send()
+    const sending = $chat.draft
+    const from = sessionName
+    const accepted = await chat.send()
+    if (accepted) undeliveredPrompts.sent(from, sending)
+    // Move on only once Pi has taken the message; if it did not, stay here so
+    // the owner sees why.
+    if (next === true && accepted && !disposed) { onSendNext(from); return }
     await tick()
     autoGrow()
   }
@@ -318,6 +325,14 @@
       if((older || newer) && s.promptHistory?.length){e.preventDefault();recallPrompt(older?'older':'newer');return}
     }
     if (e.key !== 'Enter' || e.isComposing) return
+    // Alt+Enter = send, then open the next session that needs you.
+    // Only when the button would show: while Pi works a message queues or
+    // redirects it, and the owner should stay to see what happens.
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      e.preventDefault()
+      if (nextSession && !queueInsteadOfStop && !running) submit(true)
+      return
+    }
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
     // Touch keyboards: Enter is a newline; send with the button. Desktop:
     // Enter sends, Shift+Enter is a newline. Cmd/Ctrl+Enter always sends.
@@ -368,6 +383,26 @@
     if(!disposed&&failures.length)chat.showError([...new Set(failures)].join(' '))
   }
   export function insertText(text) {chat.setDraft($chat.draft+text);tick().then(()=>inputEl?.focus())}
+
+  // A first prompt DevX could not deliver to this session waits in
+  // undeliveredPrompts; show it once the chat can take a draft, and only in an
+  // empty box.
+  // A handed-back prompt DevX could not confirm may already be in Pi's queue
+  // or conversation: say so before the owner sends it again.
+  let undeliveredWarning = false
+  function takeUndelivered() {
+    const waiting = undeliveredPrompts.get(sessionName)
+    if (!waiting || !$chat.binding || $chat.draft) return
+    undeliveredWarning = undeliveredPrompts.unconfirmed(sessionName)
+    chat.setDraft(waiting)
+    undeliveredPrompts.clear(sessionName)
+    tick().then(autoGrow)
+  }
+  const handleUndelivered = event => { if (event.detail?.name === sessionName) takeUndelivered() }
+  // Once when the chat is first ready, then only on the event: re-running on
+  // every change would refill the box the moment the owner sends or clears it.
+  let tookOnBinding = false
+  $: if ($chat.binding && !tookOnBinding) { tookOnBinding = true; takeUndelivered() }
   function chooseFiles(event){const files=Array.from(event.currentTarget.files || []);event.currentTarget.value='';actionsOpen=false;addFiles(files)}
   function handlePaste(event){
     const files=Array.from(event.clipboardData?.files || [])
@@ -441,16 +476,8 @@
     if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}
     else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}
   }
-  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';modelProvider=snap?.model?.split('/')[0] || '';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>(settingsElement?.querySelector('input[type=search]') || settingsElement?.querySelector('select,button'))?.focus())}
+  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';settingsOpen=true;chat.loadCatalog()}
   function closeSettings(){settingsGeneration++;settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
-  function settingsKeydown(event){
-    if(event.key==='Escape'){event.preventDefault();closeSettings();return}
-    if(event.key!=='Tab')return
-    const buttons=Array.from(settingsElement?.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled])')||[])
-    const first=buttons[0],last=buttons.at(-1)
-    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}
-    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
-  }
   async function applySettings(){
     const binding={...$chat.binding}, generation=settingsGeneration
     const requested={model:chosenModel,thinking:chosenThinking}
@@ -499,6 +526,7 @@
     document.addEventListener('visibilitychange', handleVisibility)
     window.addEventListener('storage', handleHistoryStorage)
     window.addEventListener('pagehide', handlePageHide)
+    window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
     if (navigator.onLine === false) chat.offline()
@@ -510,6 +538,7 @@
     clearInterval(artifactTimer)
     if (artifactViewerID || localViewer) onViewerClosed()
     if (typeof window !== 'undefined') window.removeEventListener('focus', wakeArtifacts)
+    if (typeof window !== 'undefined') window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wakeArtifacts)
     clearTimeout(copyTimer)
     chat.destroy()
@@ -1015,7 +1044,7 @@
   <!-- Composer -->
   <form
     class="shrink-0 bg-[#0a0e1a] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-    on:submit|preventDefault={submit}
+    on:submit|preventDefault={() => submit()}
   >
     <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing}>
       <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
@@ -1036,6 +1065,18 @@
         </button>
       {/if}
     </div>
+    {#if undeliveredWarning && s.draft}
+      <div class="max-w-[44rem] mx-auto flex items-center justify-between gap-2 pt-1.5 text-[12px] text-amber-300/90">
+        <span>This may already have been sent. Check the conversation before sending it again.</span>
+        <button type="button" on:click={() => undeliveredWarning = false} aria-label="dismiss may-already-have-been-sent warning" class="shrink-0 min-h-[44px] sm:min-h-0 px-2 text-amber-500 hover:text-amber-200">×</button>
+      </div>
+    {/if}
+    {#if nextSession && s.canSend && !preparing && !queueInsteadOfStop}
+      <div class="max-w-[44rem] mx-auto flex justify-end pt-1.5">
+        <button type="button" on:click={() => submit(true)} aria-label={nextLabel} title={`${nextLabel} (Alt+Enter)`}
+          class="min-h-[44px] sm:min-h-0 max-w-full truncate px-3 sm:py-1 rounded-full border border-amber-500/30 text-[12px] text-amber-200 hover:text-amber-50 hover:border-amber-400/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">Send + next: {nextSession.display_name || nextSession.name}</button>
+      </div>
+    {/if}
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
   </form>
   {#if promptHistoryOpen}
@@ -1106,38 +1147,22 @@
   {#if settingsOpen}
     <div class="absolute inset-0 z-50 flex items-start justify-start p-3 pt-16 sm:p-4 sm:pt-16 bg-black/30">
       <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeSettings}></button>
-      <section bind:this={settingsElement} on:keydown={settingsKeydown} tabindex="-1" class="relative flex w-full max-w-[420px] max-h-full min-h-0 overflow-hidden rounded-2xl border border-white/10 bg-[#1c1c1f] shadow-2xl" role="dialog" aria-modal="true" aria-label="Session settings">
-        {#if flags.models && modelProviders.length}
-          <nav aria-label="Model providers" class="shrink-0 w-[52px] flex flex-col items-center gap-1 overflow-y-auto bg-black/25 py-3 border-r border-white/5">
-            {#each modelProviders as provider}
-              <button type="button" aria-label={'Provider '+providerLabel(provider)} aria-pressed={activeProvider===provider && !modelQuery.trim()} aria-description={'Pi provider '+provider} title={providerLabel(provider)+' · '+provider} class={'relative shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(activeProvider===provider && !modelQuery.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{modelProvider=provider;modelQuery=''}}><img src={providerLogo(provider)} alt="" aria-hidden="true" class={'w-5 h-5 mx-auto brightness-0 invert '+(activeProvider===provider && !modelQuery.trim() ? 'opacity-100' : 'opacity-60')} />{#if provider==='anthropic-cli'}<span aria-hidden="true" class="absolute right-0 bottom-0 text-[8px] leading-3 px-0.5 rounded bg-[#303035] text-gray-300">CLI</span>{/if}</button>
-            {/each}
-          </nav>
-        {/if}
-        <div class="flex flex-col flex-1 min-w-0 min-h-0">
-          <header class="shrink-0 flex items-start gap-2 pl-4 pr-2 pt-3 pb-2">
-            <div class="flex-1 min-w-0"><h2 class="text-[15px] font-medium truncate">{modelQuery.trim() ? 'Search models' : flags.models ? providerLabel(activeProvider) || 'Models' : 'Model settings'}</h2>{#if isPi}<p aria-label="Pi provider" class="text-[11px] text-gray-400 break-all">{#if modelQuery.trim()}All Pi providers{:else}Pi provider: <code>{activeProvider || currentPiProvider}</code>{/if}</p>{/if}<p aria-label="{agentLabel} version" class="text-[12px] text-gray-500 truncate">{s.catalog?.agent_version ? (isPi ? 'Pi '+s.catalog.agent_version : s.catalog.agent_version) : s.catalogLoading ? 'Reading '+agentLabel+' version…' : agentLabel+' · Version unavailable'}</p></div>
-            <button type="button" class="shrink-0 w-11 h-11 -mt-1 rounded-lg text-gray-400 hover:bg-white/5" aria-label="Close session settings" on:click={closeSettings}>×</button>
-          </header>
-          {#if flags.models}<div class="shrink-0 px-2 pb-2"><input type="search" aria-label="Search models" placeholder="Search models" bind:value={modelQuery} class="block w-full min-w-0 h-11 rounded-xl px-3 bg-white/[0.06] placeholder:text-gray-500 text-[16px] sm:text-[14px] outline-none focus:ring-1 focus:ring-white/25" /></div>{/if}
-          <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2">
+      <ModelPicker
+        bind:chosen={chosenModel}
+        models={s.catalog?.models || []}
+        current={snap?.model || ''}
+        showModels={flags.models}
+        {isPi}
+        detailLabel="{agentLabel} version"
+        detail={s.catalog?.agent_version ? (isPi ? 'Pi '+s.catalog.agent_version : s.catalog.agent_version) : s.catalogLoading ? 'Reading '+agentLabel+' version…' : agentLabel+' · Version unavailable'}
+        busy={!!(s.catalogLoading || s.catalogError)}
+        onClose={closeSettings}
+      >
+        <svelte:fragment slot="status">
             {#if s.catalogLoading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{/if}
             {#if s.catalogError}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={()=>chat.loadCatalog()}>Try again</button>{/if}
-            {#if flags.models}
-              {#if modelQuery.trim()}<p class="px-2 pb-2 text-[12px] text-gray-400">Across all providers</p>{/if}
-              <fieldset class="min-w-0 border-0 p-0 m-0"><legend class="sr-only">Model</legend>
-                {#each visibleModels as model (model.provider+'/'+model.id)}
-                  <label class={'flex items-center gap-2.5 px-2 py-2 min-h-[44px] rounded-lg cursor-pointer hover:bg-white/5 '+(chosenModel===model.provider+'/'+model.id ? 'text-white' : 'text-gray-300')}>
-                    <input type="radio" aria-description={'Pi provider '+model.provider} name={commandListId+'-model'} aria-label={modelDisplayName(model)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosenModel} class="shrink-0 w-4 h-4 accent-white" />
-                    <span class="min-w-0 flex-1"><span class="block text-[14px] leading-5 break-words">{modelDisplayName(model)}</span>{#if modelQuery.trim()}<span class="block text-[11px] text-gray-500 break-words">{providerLabel(model.provider)} · <code>{model.provider}</code></span>{/if}</span>
-                    {#if model.provider+'/'+model.id===snap?.model}<span class="shrink-0 text-[10px] text-gray-500">Current</span>{/if}
-                  </label>
-                {/each}
-              </fieldset>
-              {#if !visibleModels.length && !s.catalogLoading && !s.catalogError}<p role="status" class="px-3 py-6 text-[13px] text-gray-400">{modelQuery.trim() ? 'No models found' : 'No models available'}</p>{/if}
-            {/if}
-          </div>
-          <footer class="shrink-0 border-t border-white/10 p-3 space-y-2">
+        </svelte:fragment>
+        <svelte:fragment slot="footer">
             <div aria-label="Model controls" class="flex items-center justify-between gap-2">
               {#if flags.thinking && s.catalog?.thinking_levels?.length}
                 <label class="flex items-center flex-1 min-w-0 gap-2 text-[12px] text-gray-400">Effort
@@ -1152,9 +1177,8 @@
             {#if snap?.state!=='idle'}<p class="text-[11px] text-gray-500">Available when {agentLabel} is idle</p>{/if}
             {#if s.controlPending}<p role="status" class="text-[12px] text-gray-400">Applying settings…</p>{/if}
             {#if s.error}<p role="alert" class="text-[13px] text-amber-200 break-words">{s.error}</p>{/if}
-          </footer>
-        </div>
-      </section>
+        </svelte:fragment>
+      </ModelPicker>
     </div>
   {/if}
 </section>

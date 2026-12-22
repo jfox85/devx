@@ -251,6 +251,79 @@ func RemoteBranchExists(repoPath, branchName string) (bool, error) {
 	return true, nil
 }
 
+// NameInUseMessage is the text of the error for a name that must be new but
+// is already in use. The web server looks for it in a failed create.
+const NameInUseMessage = "already exists; pick another name"
+
+// CreateNewWorktree creates a worktree on a branch that must not exist yet:
+// not locally, not on origin, and not as a leftover directory. Unlike
+// CreateWorktree it never reuses or adopts anything, so a name picked for the
+// owner cannot start an agent on code somebody else put there.
+func CreateNewWorktree(repoPath, name string) (string, error) {
+	worktreePath := filepath.Join(repoPath, ".worktrees", name)
+	if err := PruneWorktrees(repoPath); err != nil {
+		fmt.Printf("Warning: failed to prune worktrees: %v\n", err)
+	}
+	// Fetch so a branch somebody pushed is seen. A failed fetch is not fatal:
+	// origin is still asked directly below, and the last-known refs checked.
+	if err := FetchOrigin(repoPath); err != nil {
+		fmt.Printf("Warning: could not fetch from origin: %v\n", err)
+	}
+	inUse, err := NameInUse(repoPath, name)
+	if err != nil {
+		return "", fmt.Errorf("could not check whether %q is free: %w", name, err)
+	}
+	if !inUse {
+		// A clone that tracks only some branches has no ref for the others.
+		inUse = branchOnOrigin(repoPath, name)
+	}
+	if inUse {
+		return "", fmt.Errorf("a branch or worktree named %q %s", name, NameInUseMessage)
+	}
+	// -b fails if the branch appeared in the meantime; nothing is adopted.
+	cmd := exec.Command("git", "worktree", "add", "-b", name, worktreePath)
+	cmd.Dir = repoPath
+	if output, err := cmd.CombinedOutput(); err != nil {
+		if strings.Contains(string(output), "already exists") {
+			return "", fmt.Errorf("a branch or worktree named %q %s", name, NameInUseMessage)
+		}
+		return "", fmt.Errorf("failed to create worktree: %w\n%s", err, output)
+	}
+	return worktreePath, nil
+}
+
+// branchOnOrigin asks origin itself whether it has the branch. It reports
+// false when origin cannot be reached or there is no origin; the caller has
+// already checked the refs it has.
+func branchOnOrigin(repoPath, name string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+name)
+	cmd.Dir = repoPath
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	return cmd.Run() == nil
+}
+
+// NameInUse reports whether a new session called name would reuse something
+// that already exists in the repository: a local branch, a branch on origin
+// (as last fetched) or a directory under .worktrees. A name picked for the
+// owner must be free of all three, so a new session never starts on code
+// somebody else put there.
+func NameInUse(repoPath, name string) (bool, error) {
+	if local, err := BranchExists(repoPath, name); err != nil || local {
+		return local, err
+	}
+	if remote, err := RemoteBranchExists(repoPath, name); err != nil || remote {
+		return remote, err
+	}
+	if _, err := os.Stat(filepath.Join(repoPath, ".worktrees", name)); err == nil {
+		return true, nil
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	return false, nil
+}
+
 // BranchExists checks if a branch exists in the repository
 func BranchExists(repoPath, branchName string) (bool, error) {
 	cmd := exec.Command("git", "show-ref", "--verify", "--quiet", fmt.Sprintf("refs/heads/%s", branchName))

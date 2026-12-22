@@ -1,8 +1,14 @@
 <!-- web/app/src/lib/NewSessionModal.svelte -->
 <script>
-  import { onMount, createEventDispatcher } from 'svelte'
-  import { createSession, getSettings, listProjects } from '../api.js'
+  import { onMount, createEventDispatcher, tick } from 'svelte'
+  import { createSession, startSession, getSettings, listModels, listProjects } from '../api.js'
   import { trapTab } from './focusTrap.js'
+  import { portal } from './portal.js'
+  import { guessProject } from './guessProject.js'
+  import ModelPicker from './chat/ModelPicker.svelte'
+  import { modelFromRef } from './chat/modelDisplayName.js'
+  import { providerLabel } from './chat/providerNames.js'
+  import { providerLogo } from './chat/providerLogos.js'
   import { agentHotkeyIndex, filterProjects } from './projectFilter.js'
 
   const dispatch = createEventDispatcher()
@@ -10,16 +16,38 @@
   const LAST_PROJECT_KEY = 'devx_last_project'
   const YOLO_KEY = 'devx_agent_yolo'
 
-  let name = ''
-  let project = localStorage.getItem(LAST_PROJECT_KEY) || ''
-  let targetOverride = ''
+  // What the box opens with: a handoff to review, or a failed start being
+  // retried. { prompt, project, agent, model, target, name, title, handoff }
+  export let initial = {}
+
+  let prompt = initial.prompt || ''
+  let promptEl
+  let name = initial.name || ''
+  let project = initial.project ?? (localStorage.getItem(LAST_PROJECT_KEY) || '')
+  let targetOverride = initial.target || ''
   let defaultTarget = 'host'
   let projects = []
   let projectTargets = {}
   let agents = []
   let defaultAgent = 'pi'
   let projectAgents = {}
-  let agentOverride = ''
+  let agentOverride = initial.agent || ''
+  let noWorktree = []
+  let model = initial.model || ''
+  let models = []
+  let defaultModel = ''
+  let modelPickerOpen = false
+  let pickedModel = ''
+  let modelButton
+  // A project the owner picked, or a handoff or retry came with, is never
+  // changed. Otherwise the box follows a project named in the prompt, and
+  // goes back to the last-used one when the prompt stops naming it.
+  let projectNames = {}
+  let projectSettled = initial.project !== undefined
+  let usualProject = project
+  let projectGuessed = false
+  // Settings most sessions never change; the closed row says what is set.
+  let advancedOpen = false
   let yolo = localStorage.getItem(YOLO_KEY) === '1'
   let projectsLoading = true
   let projectLoadError = ''
@@ -39,15 +67,39 @@
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '')
   const hotkeyLabel = (i) => (isMac ? '⌥' : 'Alt+') + (i + 1)
 
+  // Written out here, above everything that depends on project, so the agent
+  // and target always belong to the project shown.
+  $: if (!projectSettled && !projectsLoading) {
+    const guess = guessProject(prompt, projects, projectNames, noWorktree)
+    projectGuessed = !!guess && guess !== usualProject
+    project = guess || usualProject
+  }
   $: effectiveDefaultTarget = projectTargets[project] || defaultTarget
-  $: selectedTarget = targetOverride || effectiveDefaultTarget
+  // A project without a worktree runs Pi on this machine and nothing else.
+  $: piOnly = noWorktree.includes(project)
+  $: selectedTarget = piOnly ? 'host' : targetOverride || effectiveDefaultTarget
   $: effectiveDefaultAgent = projectAgents[project] || defaultAgent
-  $: selectedAgent = agentOverride || effectiveDefaultAgent
+  $: selectedAgent = piOnly ? 'pi' : agentOverride || effectiveDefaultAgent
   $: selectedAgentInfo = agents.find(a => a.name === selectedAgent)
   $: yoloAvailable = !!selectedAgentInfo?.yolo
+  $: advancedSummary = [selectedTarget, name.trim() ? `branch ${name.trim()}` : '', yoloAvailable && yolo ? 'no permission prompts' : ''].filter(Boolean).join(' · ')
   // '' (default / current directory) is always the first option.
   $: projectOptions = ['', ...filterProjects(projects, projectListOpen ? projectQuery : '')]
   $: if (projectActive >= projectOptions.length) projectActive = Math.max(0, projectOptions.length - 1)
+  $: shownModel = model || defaultModel ? modelFromRef(model || defaultModel) : null
+
+  function openModelPicker() {
+    pickedModel = model || defaultModel
+    modelPickerOpen = true
+  }
+  function closeModelPicker() {
+    modelPickerOpen = false
+    tick().then(() => modelButton?.focus())
+  }
+  function useModel(ref) {
+    model = ref === defaultModel ? '' : ref
+    closeModelPicker()
+  }
   $: projectDisplay = projectListOpen ? projectQuery : (project || '')
 
   function highlightChosenProject() {
@@ -68,8 +120,14 @@
     projectInputEl?.focus()
   }
 
-  function chooseProject(p) {
-    project = p
+  // chosen: the owner picked p, even if it was already shown. Otherwise this
+  // only closes the list.
+  function chooseProject(p, chosen = false) {
+    if (chosen) {
+      projectSettled = true
+      projectGuessed = false
+      project = p
+    }
     projectQuery = ''
     projectListOpen = false
   }
@@ -97,7 +155,7 @@
       e.preventDefault()
       e.stopPropagation()
       if (projectListOpen) {
-        chooseProject(projectOptions[projectActive] ?? project)
+        chooseProject(projectOptions[projectActive] ?? project, true)
       } else if (!loading) {
         handleSubmit()
       }
@@ -117,26 +175,34 @@
   }
 
   onMount(async () => {
-    // Explicitly focus the name field — autofocus alone fails when an iframe held focus.
+    // Explicitly focus the prompt — autofocus alone fails when an iframe held focus.
     // Retry after layout because desktop Wails/ttyd can reclaim focus briefly.
-    focusName()
-    setTimeout(refocusNameIfLost, 0)
-    setTimeout(refocusNameIfLost, 80)
+    focusPrompt()
+    setTimeout(refocusPromptIfLost, 0)
+    setTimeout(refocusPromptIfLost, 80)
     try {
       const settings = await getSettings()
       defaultTarget = settings.default_session_target || 'host'
       agents = settings.agents || []
       defaultAgent = settings.default_agent || 'pi'
     } catch { /* settings are optional; keep fallback */ }
+    listModels().then(data => { models = data.models || []; defaultModel = data.default || '' }).catch(() => { /* Pi's default still works */ })
     try {
       const projectData = await listProjects()
       projects = projectData.projects || []
       projectTargets = projectData.targets || {}
       projectAgents = projectData.agents || {}
+      noWorktree = projectData.no_worktree || []
+      projectNames = projectData.names || {}
       // If the remembered project is no longer in the list, clear it
-      if (project && !projects.includes(project)) project = ''
+      if (project && !projects.includes(project)) {
+        // A handoff was written for that project: say so, never swap it.
+        if (initial.handoff) error = `Project “${project}” is not registered. Pick another one.`
+        else project = ''
+      }
       // If nothing remembered but there's only one project, pre-select it
       if (!project && projects.length === 1) project = projects[0]
+      usualProject = project
     } catch (e) {
       projectLoadError = e.message || 'could not load projects'
     } finally {
@@ -144,22 +210,47 @@
     }
   })
 
-  async function handleSubmit() {
+  $: hasPrompt = prompt.trim() !== ''
+  $: emptySession = !hasPrompt && name.trim() !== ''
+
+  // With a prompt, the server names the session from it, creates it, starts
+  // the agent and sends the prompt; the dialog closes at once and the list
+  // shows the session starting. open=false leaves it running in the background.
+  // With only a branch name it creates an empty session, as before.
+  async function handleSubmit(open = true) {
     if (loading) return
-    if (!name.trim()) { error = 'session name is required'; return }
+    const text = prompt.trim()
+    const branch = name.trim()
+    if (!text && !branch) {
+      error = 'Enter a prompt to start. A branch name alone creates an empty session.'
+      promptEl?.focus()
+      return
+    }
+    if (initial.handoff && !projects.includes(project)) {
+      error = project ? `Project “${project}” is not registered. Pick another one.` : 'Pick a project for this handoff.'
+      projectInputEl?.focus()
+      return
+    }
     loading = true
     error = ''
     progress = []
+    const options = {
+      target: selectedTarget,
+      agent: agents.length ? selectedAgent : undefined,
+      yolo: yoloAvailable && yolo,
+      model: selectedAgent === 'pi' ? model.trim() : '',
+    }
     try {
-      const created = await createSession(name.trim(), project || undefined, {
-        target: selectedTarget,
-        agent: agents.length ? selectedAgent : undefined,
-        yolo: yoloAvailable && yolo,
-        onProgress: (msgs) => { progress = msgs }
-      })
-      if (project) localStorage.setItem(LAST_PROJECT_KEY, project)
-      localStorage.setItem(YOLO_KEY, yolo ? '1' : '0')
-      dispatch('created', created)
+      if (text) {
+        const started = await startSession(text, project || undefined, { ...options, name: branch || undefined, title: initial.title, handoff: initial.handoff })
+        rememberChoices()
+        const again = { prompt: text, project, agent: agentOverride, model, target: targetOverride, name: branch, title: initial.title, handoff: initial.handoff }
+        dispatch('started', { ...started, prompt: text, project, open, again })
+      } else {
+        const created = await createSession(branch, project || undefined, { ...options, onProgress: (msgs) => { progress = msgs } })
+        rememberChoices()
+        dispatch('created', created)
+      }
       dispatch('close')
     } catch (e) {
       error = e.message
@@ -169,21 +260,48 @@
     }
   }
 
-  function focusName() {
-    nameInputEl?.focus()
-    nameInputEl?.select()
+  function rememberChoices() {
+    // A handoff's project is its writer's choice, not the owner's habit.
+    if (project && !initial.handoff) localStorage.setItem(LAST_PROJECT_KEY, project)
+    localStorage.setItem(YOLO_KEY, yolo ? '1' : '0')
+  }
+
+  function focusPrompt() {
+    promptEl?.focus()
   }
 
   // Retries must not yank focus back if the user already tabbed onward.
-  function refocusNameIfLost() {
+  function refocusPromptIfLost() {
     const active = document.activeElement
     if (active && active !== modalEl && modalEl?.contains(active)) return
-    focusName()
+    focusPrompt()
+  }
+
+  // Enter starts, Shift+Enter adds a line. On touch keyboards Enter always
+  // adds a line, because there is no Shift+Enter to reach for.
+  // The backdrop closes the dialog only for a press that also began on it. A
+  // text selection dragged out of the prompt ends with a click on the backdrop,
+  // and that must not throw the prompt away.
+  let pressedBackdrop = false
+
+  function onPromptKeydown(e) {
+    // keyCode 229: WebKit reports the Enter that confirms an input-method
+    // candidate with isComposing already false.
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey) return
+    if (window.matchMedia?.('(pointer: coarse)').matches) return
+    e.preventDefault()
+    e.stopPropagation()
+    handleSubmit(true)
   }
 
   function handleModalKeydown(e) {
     if (e.key === 'Escape') {
       dispatch('close')
+      return
+    }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault()
+      if (!loading) handleSubmit(!hasPrompt)
       return
     }
     const hk = agentHotkeyIndex(e)
@@ -192,7 +310,7 @@
       if (hk < agents.length) agentOverride = agents[hk].name
       return
     }
-    if (e.key === 'Enter' && e.target?.tagName !== 'SELECT' && e.target?.tagName !== 'TEXTAREA') {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && e.target?.tagName !== 'SELECT' && e.target?.tagName !== 'TEXTAREA' && !e.target?.closest?.('button')) {
       e.preventDefault()
       if (!loading) handleSubmit()
       return
@@ -204,37 +322,49 @@
 <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
 <div
   bind:this={modalEl}
-  class="fixed inset-0 bg-black/70 flex items-end sm:items-center justify-center z-50 p-4"
-  role="dialog" aria-modal="true" tabindex="-1"
-  on:click|self={() => dispatch('close')}
+  use:portal
+  class="fixed inset-0 bg-black/70 flex items-end sm:items-center justify-center z-[1100] p-4"
+  role="dialog" aria-modal="true" aria-label="New session" tabindex="-1"
+  on:pointerdown={event => { pressedBackdrop = event.target === event.currentTarget }}
+  on:click|self={() => { if (pressedBackdrop) dispatch('close') }}
   on:keydown={handleModalKeydown}
 >
-  <div class="w-full max-w-sm max-h-[90dvh] overflow-y-auto bg-[#0d1117] border border-[#1e2d4a]">
+  <div class="w-full max-w-xl max-h-[90dvh] overflow-y-auto bg-[#0d1117] border border-[#1e2d4a] rounded-lg">
     <!-- Modal title bar -->
     <div class="flex items-center justify-between px-4 py-2 border-b border-[#1e2d4a]">
-      <span class="text-cyan-400 text-xs font-mono font-bold tracking-widest">new session</span>
+      <span class="text-cyan-400 text-xs font-mono font-bold tracking-widest">{initial.handoff ? 'start from a handoff' : 'new session'}</span>
       <button
         on:click={() => dispatch('close')}
-        class="text-gray-600 hover:text-gray-400 font-mono text-xs"
+        aria-label="Close"
+        class="text-gray-600 hover:text-gray-400 font-mono text-xs min-h-11 min-w-11 lg:min-h-0 lg:min-w-0 -mr-3 lg:mr-0"
       >×</button>
     </div>
 
-    <form on:submit|preventDefault={handleSubmit} class="p-4 space-y-3">
+    <form on:submit|preventDefault={() => handleSubmit(true)} class="p-4 space-y-3">
       <div>
-        <label for="session-name" class="block text-gray-600 text-[11px] font-mono mb-1">
-          branch / session name
+        {#if initial.handoff}
+          <p class="mb-2 text-[12px] font-sans text-[#9daec5]">Written in <span class="font-mono text-gray-300">{initial.handoff.session}</span>, which carries on by itself. Nothing runs until you press start.</p>
+        {/if}
+        <label for="session-prompt" class="block text-gray-200 text-lg font-sans font-semibold mb-2">
+          {initial.handoff ? initial.title : 'What do you want to work on?'}
         </label>
-        <input
-          id="session-name"
-          bind:this={nameInputEl}
-          bind:value={name}
-          placeholder="feature/my-branch"
+        <textarea
+          id="session-prompt"
+          bind:this={promptEl}
+          bind:value={prompt}
+          on:keydown={onPromptKeydown}
+          rows={initial.handoff ? 12 : 5}
+          aria-describedby="session-prompt-hint"
+          placeholder="Describe a task, a bug, or a question…"
           class="
-            w-full bg-transparent border border-[#1e2d4a] focus:border-cyan-800
-            text-gray-300 text-xs font-mono px-3 py-2
-            outline-none transition-colors placeholder-gray-700
+            w-full bg-[#101a29] border border-[#34435b] focus:border-cyan-600 rounded-lg
+            text-gray-100 text-base lg:text-sm font-sans leading-relaxed px-3.5 py-3
+            outline-none transition-colors placeholder-gray-500 resize-y min-h-28
           "
-        />
+        ></textarea>
+        <p id="session-prompt-hint" class="mt-1 text-gray-500 text-[11px] font-sans">
+          The agent starts on this.{initial.handoff ? '' : ' The session is named from it.'} <span class="hidden lg:inline">Shift+Enter adds a line.</span>
+        </p>
       </div>
 
       <div>
@@ -262,8 +392,8 @@
             on:keydown={onProjectKeydown}
             on:blur={onProjectBlur}
             class="
-              w-full bg-[#0a0e1a] border border-[#1e2d4a] focus:border-cyan-800
-              text-gray-300 text-xs font-mono px-3 py-2 pr-7
+              w-full min-h-11 lg:min-h-0 bg-[#0a0e1a] border border-[#1e2d4a] focus:border-cyan-800
+              text-gray-300 text-base lg:text-xs font-mono px-3 py-2 pr-7
               outline-none transition-colors disabled:opacity-50 placeholder-gray-500
             "
           />
@@ -295,7 +425,7 @@
                   role="option"
                   aria-selected={i === projectActive}
                   class="px-3 py-1.5 text-xs font-mono cursor-pointer {i === projectActive ? 'bg-cyan-950/50 text-cyan-300' : 'text-gray-400'} {p === project ? 'font-bold' : ''}"
-                  on:mousedown|preventDefault={() => chooseProject(p)}
+                  on:mousedown|preventDefault={() => chooseProject(p, true)}
                   on:mousemove={() => { projectActive = i }}
                 >{p || DEFAULT_PROJECT_LABEL}</li>
               {/each}
@@ -305,37 +435,12 @@
             </ul>
           {/if}
         </div>
+        {#if projectGuessed}<p role="status" class="mt-1 text-[11px] font-sans text-cyan-300/80">Picked from your prompt. Change it if that's wrong.</p>{/if}
         {#if projectLoadError}
           <p class="mt-1 text-yellow-600 text-[10px] font-mono leading-relaxed">
             Could not load projects: {projectLoadError}
           </p>
         {/if}
-      </div>
-
-      <div>
-        <div class="flex items-center justify-between mb-1">
-          <span class="block text-gray-600 text-[11px] font-mono">session type</span>
-          <span class="text-gray-700 text-[10px] font-mono">default: {effectiveDefaultTarget}</span>
-        </div>
-        <div class="grid grid-cols-3 gap-2" role="radiogroup" aria-label="session type">
-          {#each [
-            ['host', 'host'],
-            ['gatepost', 'gatepost'],
-            ['docker', 'docker'],
-          ] as [value, label]}
-            <label class="flex items-center gap-2 border border-[#1e2d4a] px-2 py-2 text-[11px] font-mono cursor-pointer transition-colors {selectedTarget === value ? 'text-cyan-300 border-cyan-800 bg-cyan-950/20' : 'text-gray-500 hover:text-gray-300 hover:border-gray-700'}">
-              <input
-                type="radio"
-                name="session-target"
-                value={value}
-                checked={selectedTarget === value}
-                on:change={() => { targetOverride = value }}
-                class="accent-cyan-600"
-              />
-              <span>{label}</span>
-            </label>
-          {/each}
-        </div>
       </div>
 
       {#if agents.length > 0}
@@ -349,12 +454,13 @@
               <select
                 id="session-agent"
                 value={selectedAgent}
+                disabled={piOnly}
                 aria-keyshortcuts={agents.slice(0, 9).map((_, i) => `Alt+${i + 1}`).join(' ')}
                 on:change={(e) => { agentOverride = e.currentTarget.value }}
                 on:keydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSubmit() } }}
                 class="
-                  w-full h-full bg-[#0a0e1a] border border-[#1e2d4a] focus:border-cyan-800
-                  text-gray-300 text-xs font-mono px-3 py-2 pr-7
+                  w-full h-full min-h-11 lg:min-h-0 bg-[#0a0e1a] border border-[#1e2d4a] focus:border-cyan-800
+                  text-gray-300 text-base lg:text-xs font-mono px-3 py-2 pr-7
                   outline-none transition-colors appearance-none
                 "
               >
@@ -364,19 +470,116 @@
               </select>
               <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 text-[10px]">▾</span>
             </div>
+          </div>
+          {#if piOnly}<p class="mt-1 text-gray-500 text-[11px] font-sans">This project has no worktree: Pi runs in its folder.</p>{/if}
+        </div>
+      {/if}
+
+      {#if selectedAgent === 'pi'}
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <span id="session-model-label" class="block text-gray-600 text-[11px] font-mono">model</span>
+            <span class="text-gray-700 text-[10px] font-mono">optional</span>
+          </div>
+          <button
+            type="button"
+            id="session-model"
+            bind:this={modelButton}
+            on:click={openModelPicker}
+            aria-haspopup="dialog"
+            aria-expanded={modelPickerOpen}
+            aria-labelledby="session-model-label session-model"
+            title={model || defaultModel}
+            class="w-full flex items-center gap-2 min-h-11 lg:min-h-0 bg-[#0a0e1a] border border-[#1e2d4a] hover:border-[#2d3c51] focus-visible:border-cyan-800 text-gray-300 text-base lg:text-xs font-mono px-3 py-2 text-left outline-none transition-colors"
+          >
+            {#if shownModel}
+              <img src={providerLogo(shownModel.provider)} alt="" aria-hidden="true" class="shrink-0 w-4 h-4 brightness-0 invert opacity-70" />
+              <span class="min-w-0 truncate">{shownModel.name}</span>
+              <span class="min-w-0 truncate text-[10px] text-gray-500">{[providerLabel(shownModel.provider), model ? '' : 'default'].filter(Boolean).join(' · ')}</span>
+            {:else}<span>Pi's default</span>{/if}
+            <span aria-hidden="true" class="ml-auto shrink-0 text-gray-600 text-[10px]">▾</span>
+          </button>
+        </div>
+      {/if}
+
+      <div class="border-t border-[#1e2d4a] pt-2">
+        <button
+          type="button"
+          id="session-advanced"
+          aria-expanded={advancedOpen}
+          aria-controls="session-advanced-panel"
+          on:click={() => { advancedOpen = !advancedOpen }}
+          class="w-full flex items-center gap-2 min-h-11 lg:min-h-0 py-1 text-left text-[11px] font-mono text-gray-500 hover:text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+        >
+          <span aria-hidden="true">{advancedOpen ? '▾' : '▸'}</span>
+          <span>advanced</span>
+          {#if !advancedOpen}<span class="min-w-0 truncate text-[10px] {yoloAvailable && yolo ? 'text-amber-300' : 'text-gray-600'}">{advancedSummary}</span>{/if}
+        </button>
+        {#if advancedOpen}
+          <div id="session-advanced-panel" class="mt-2 space-y-3">
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <span class="block text-gray-600 text-[11px] font-mono">session type</span>
+              <span class="text-gray-700 text-[10px] font-mono">default: {effectiveDefaultTarget}</span>
+            </div>
+            <div class="grid grid-cols-3 gap-2" role="radiogroup" aria-label="session type">
+              {#each [
+                ['host', 'host'],
+                ['gatepost', 'gatepost'],
+                ['docker', 'docker'],
+              ] as [value, label]}
+                <label class="flex items-center gap-2 min-h-11 lg:min-h-0 border border-[#1e2d4a] px-2 py-2 text-[11px] font-mono cursor-pointer transition-colors {selectedTarget === value ? 'text-cyan-300 border-cyan-800 bg-cyan-950/20' : 'text-gray-500 hover:text-gray-300 hover:border-gray-700'}">
+                  <input
+                    type="radio"
+                    name="session-target"
+                    value={value}
+                    checked={selectedTarget === value}
+                    disabled={piOnly && value !== 'host'}
+                    on:change={() => { targetOverride = value }}
+                    class="accent-cyan-600"
+                  />
+                  <span>{label}</span>
+                </label>
+              {/each}
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label for="session-name" class="block text-gray-600 text-[11px] font-mono">branch</label>
+              <span class="text-gray-700 text-[10px] font-mono">optional</span>
+            </div>
+            <input
+              id="session-name"
+              bind:this={nameInputEl}
+              bind:value={name}
+              autocapitalize="none"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder={hasPrompt ? 'auto from prompt' : 'feature/my-branch'}
+              class="
+                w-full min-h-11 lg:min-h-0 bg-transparent border border-[#1e2d4a] focus:border-cyan-800
+                text-gray-300 text-base lg:text-xs font-mono px-3 py-2
+                outline-none transition-colors placeholder-gray-700
+              "
+            />
+          </div>
+
+            {#if agents.length > 0}
             <label
-              class="shrink-0 flex items-center gap-2 border border-[#1e2d4a] px-2 text-[11px] font-mono whitespace-nowrap {yoloAvailable ? (yolo ? 'text-cyan-300 border-cyan-800 cursor-pointer' : 'text-gray-500 hover:text-gray-300 cursor-pointer') : 'text-gray-700 cursor-not-allowed'}"
+              class="shrink-0 flex items-center gap-2 min-h-11 lg:min-h-0 border border-[#1e2d4a] px-2 text-[11px] font-mono whitespace-nowrap {yoloAvailable ? (yolo ? 'text-cyan-300 border-cyan-800 cursor-pointer' : 'text-gray-500 hover:text-gray-300 cursor-pointer') : 'text-gray-700 cursor-not-allowed'}"
               title={yoloAvailable ? 'Start the agent with its permission prompts disabled' : 'This agent has no mode without permission prompts'}
             >
               <input id="session-agent-yolo" type="checkbox" bind:checked={yolo} disabled={!yoloAvailable} class="accent-cyan-600" />
-              <span>no prompts</span>
+              <span>run without permission prompts</span>
             </label>
+              {#if selectedAgentInfo}
+                <p class="text-gray-700 text-[10px] font-mono break-all">runs: {selectedAgentInfo.command}{yoloAvailable && yolo ? ' (no prompts)' : ''}</p>
+              {/if}
+            {/if}
           </div>
-          {#if selectedAgentInfo}
-            <p class="mt-1 text-gray-700 text-[10px] font-mono break-all">runs: {selectedAgentInfo.command}{yoloAvailable && yolo ? ' (no prompts)' : ''}</p>
-          {/if}
-        </div>
-      {/if}
+        {/if}
+      </div>
 
       {#if progress.length > 0}
         <div class="border border-[#1e2d4a] bg-[#080c14] p-2 max-h-24 overflow-y-auto">
@@ -387,21 +590,44 @@
       {/if}
 
       {#if error}
-        <p class="text-red-500 text-xs font-mono">{error}</p>
+        <p role="alert" class="text-red-500 text-xs font-mono">{error}</p>
       {/if}
 
       <div class="flex gap-2 pt-1">
         <button
           type="button"
           on:click={() => dispatch('close')}
-          class="flex-1 border border-[#1e2d4a] hover:border-gray-600 text-gray-600 hover:text-gray-400 py-2 text-xs font-mono transition-colors"
+          class="border border-[#1e2d4a] hover:border-gray-600 text-gray-600 hover:text-gray-400 px-4 py-2 min-h-11 lg:min-h-0 text-xs font-mono transition-colors rounded-md"
         >cancel</button>
+        <button
+          type="button"
+          disabled={loading || !hasPrompt}
+          title="Start it and stay where you are (Cmd/Ctrl+Enter)"
+          on:click={() => handleSubmit(false)}
+          class="flex-1 border border-[#2d3c51] hover:border-[#405572] text-gray-300 hover:text-white py-2 min-h-11 lg:min-h-0 text-xs font-mono transition-colors disabled:opacity-40 rounded-md"
+        >start in background</button>
         <button
           type="submit"
           disabled={loading}
-          class="flex-1 border border-cyan-900 hover:border-cyan-700 text-cyan-500 hover:text-cyan-300 py-2 text-xs font-mono transition-colors disabled:opacity-40"
-        >{loading ? 'creating...' : '[ create ]'}</button>
+          class="flex-1 bg-cyan-400 hover:bg-cyan-300 text-[#06222b] py-2 min-h-11 lg:min-h-0 text-xs font-mono font-bold transition-colors disabled:opacity-40 rounded-md"
+        >{loading ? 'starting...' : emptySession ? 'create empty session' : 'start'}</button>
       </div>
     </form>
   </div>
+
+  {#if modelPickerOpen}
+    <!-- Its keys stay its own: Escape closes the picker, not the start box. -->
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <div class="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-6 bg-black/50" on:keydown|stopPropagation>
+      <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeModelPicker}></button>
+      <ModelPicker bind:chosen={pickedModel} models={models.map(modelFromRef)} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" onClose={closeModelPicker}>
+        <svelte:fragment slot="footer">
+          <div class="flex items-center justify-between gap-2">
+            <button type="button" class="min-h-[44px] px-3 rounded-lg text-[13px] text-gray-400 hover:text-gray-200" on:click={() => useModel('')}>Use default</button>
+            <button type="button" class="min-h-[44px] px-4 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!pickedModel} on:click={() => useModel(pickedModel)}>Use model</button>
+          </div>
+        </svelte:fragment>
+      </ModelPicker>
+    </div>
+  {/if}
 </div>

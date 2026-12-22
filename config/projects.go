@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/viper"
 )
@@ -16,6 +17,35 @@ type Project struct {
 	Description      string `json:"description,omitempty"`
 	DefaultBranch    string `json:"default_branch,omitempty"`
 	AutoPullOnCreate bool   `json:"auto_pull_on_create,omitempty"`
+	// NoWorktree makes sessions of this project run directly in the project
+	// directory (shared by all its sessions) instead of a new git worktree.
+	// The directory does not need to be a git repository.
+	NoWorktree bool `json:"no_worktree,omitempty"`
+}
+
+// FindProjectForDir returns the registered project that contains dir: the
+// one with the longest path equal to dir or an ancestor of it. A no-worktree
+// project only matches its own directory, never its descendants, so
+// registering a catch-all directory such as ~/projects does not capture the
+// unregistered repositories inside it.
+func (r *ProjectRegistry) FindProjectForDir(dir string) (string, *Project) {
+	dir = filepath.Clean(dir)
+	bestAlias, bestLen := "", -1
+	var best *Project
+	for alias, p := range r.Projects {
+		if p == nil || p.Path == "" {
+			continue
+		}
+		root := filepath.Clean(p.Path)
+		match := dir == root
+		if !match && !p.NoWorktree {
+			match = strings.HasPrefix(dir, root+string(filepath.Separator)) || root == string(filepath.Separator)
+		}
+		if match && (len(root) > bestLen || (len(root) == bestLen && alias < bestAlias)) {
+			bestAlias, bestLen, best = alias, len(root), p
+		}
+	}
+	return bestAlias, best
 }
 
 // ProjectRegistry manages multiple projects

@@ -49,11 +49,15 @@ type HookEvent struct {
 	} `json:"toolCall"`
 }
 
-// Action is what a hook event means for the session's attention flag.
+// Action is what a hook event means for the session's attention flag and its
+// working state. Working means agy started or resumed a turn; Idle means it
+// stopped without needing the user.
 type Action struct {
-	Set    bool
-	Clear  bool
-	Reason string
+	Set     bool
+	Clear   bool
+	Working bool
+	Idle    bool
+	Reason  string
 }
 
 // Decide maps an agy hook event to a session attention change. It returns a
@@ -68,13 +72,14 @@ func Decide(ev HookEvent) Action {
 	case EventPermissionWaiting:
 		return Action{Set: true, Reason: ReasonPermission}
 	case EventPermissionSettled:
-		return Action{Clear: true}
+		// The prompt was answered and agy carries on with the turn.
+		return Action{Clear: true, Working: true}
 	case "SessionStart":
-		return Action{Clear: true}
+		return Action{Clear: true, Idle: true}
 	case "PreInvocation":
 		// Fires before every model call; invocation 0 starts a user turn.
 		if ev.InvocationNum == nil || *ev.InvocationNum == 0 {
-			return Action{Clear: true}
+			return Action{Clear: true, Working: true}
 		}
 	case "PreToolUse":
 		if ev.ToolCall != nil && ev.ToolCall.Name == "ask_question" {
@@ -82,7 +87,7 @@ func Decide(ev HookEvent) Action {
 		}
 	case "PostToolUse":
 		if ev.ToolCall != nil && ev.ToolCall.Name == "ask_question" {
-			return Action{Clear: true}
+			return Action{Clear: true, Working: true}
 		}
 	case "Stop":
 		if ev.FullyIdle != nil && !*ev.FullyIdle {
@@ -92,7 +97,7 @@ func Decide(ev HookEvent) Action {
 		switch ev.TerminationReason {
 		case "USER_CANCELED":
 			// The user is at the terminal; no need to call them back.
-			return Action{}
+			return Action{Idle: true}
 		case "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED":
 			return Action{Set: true, Reason: ReasonError}
 		default:
