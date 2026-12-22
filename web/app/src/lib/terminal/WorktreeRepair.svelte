@@ -18,7 +18,7 @@
   $: main = (diagnosis?.main_branch || 'main').replace(/^origin\//, '')
   $: commits = `${diagnosis?.ahead} commit${diagnosis?.ahead === 1 ? '' : 's'}`
   $: agentMade = !!diagnosis?.local_only_agent
-  $: canRestore = !agentMade && (diagnosis?.kind === 'unmerged_branch' || diagnosis?.kind === 'remote_branch' || (diagnosis?.kind === 'nothing_left' && diagnosis?.local_branch))
+  $: canRestore = !agentMade && (diagnosis?.kind === 'unmerged_branch' || diagnosis?.kind === 'remote_branch' || diagnosis?.local_branch)
   $: workLeft = diagnosis?.kind !== 'nothing_left'
 
   async function act(action) {

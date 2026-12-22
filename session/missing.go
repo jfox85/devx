@@ -144,6 +144,11 @@ func diagnoseMissing(s *Session) (MissingWorktree, bool) {
 	}
 	if local {
 		result.LocalBranch = true
+		// The branch can be restored even if its merge status is unknown.
+		unknown := func(reason string) (MissingWorktree, bool) {
+			result.Kind, result.Reason = MissingUnknown, reason
+			return result, true
+		}
 		if main == "" {
 			return unknown("the repository has no main or master branch to compare with")
 		}

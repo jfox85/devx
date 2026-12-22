@@ -177,6 +177,16 @@ func TestAMissingMainBranchMeansUnknownNotMerged(t *testing.T) {
 	sess := &Session{Name: "feature", Branch: "feature", Path: filepath.Join(t.TempDir(), "gone"), ProjectPath: repo}
 	if got, _ := DiagnoseMissingWorktree(sess); got.Kind != MissingUnknown {
 		t.Fatalf("no main or master to compare with: %+v", got)
+	} else if !got.LocalBranch {
+		t.Fatalf("the branch is there, whatever its merge status: %+v", got)
+	}
+	// Not knowing whether it is merged is no reason not to bring it back.
+	path, err := RestoreMissingWorktree(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(path, "b")); err != nil {
+		t.Fatalf("the branch's work is not in the restored worktree: %v", err)
 	}
 	// The session's branch being the main branch itself: never "nothing left".
 	sess.Branch = "develop"

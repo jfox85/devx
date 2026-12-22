@@ -115,6 +115,19 @@ test('a worktree that disappears after the first check still shows the repair pa
   await expect(page.getByRole('region', { name: 'Worktree missing' })).toBeVisible()
 })
 
+test('a branch whose merge status is unknown can still be restored', async ({ page }) => {
+  const api = await mockAPI(page)
+  await page.route(/\/api\/sessions\/repair\?name=healthy$/, route => route.request().method() === 'GET'
+    ? route.fulfill({ json: { kind: 'unknown', local_branch: true, reason: 'the repository has no main or master branch to compare with' } })
+    : route.fallback())
+  await page.goto('/')
+  await page.getByRole('button', { name: /^Healthy/ }).click()
+  const panel = page.getByRole('region', { name: 'Worktree missing' })
+  await expect(panel).toContainText("can't tell what is left")
+  await panel.getByRole('button', { name: 'Restore worktree' }).click()
+  await expect.poll(() => api.calls).toEqual(['restore healthy'])
+})
+
 test('an agent-made session or one DevX cannot read says so, and removal asks again', async ({ page }) => {
   const api = await mockAPI(page)
   await page.route(/\/api\/sessions\/repair\?name=healthy$/, route => route.request().method() === 'GET'
