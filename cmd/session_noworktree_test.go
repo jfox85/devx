@@ -8,6 +8,7 @@ import (
 
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/session"
+	"github.com/spf13/viper"
 )
 
 func TestNoWorktreeSessionLifecycle(t *testing.T) {
@@ -168,5 +169,32 @@ func TestAProjectMayBeAFolderInsideARepositoryOrABareOne(t *testing.T) {
 	}
 	if insideGitRepo(t.TempDir()) {
 		t.Error("a plain folder does not")
+	}
+}
+
+func TestNoWorktreeSessionNeedsNoDockerWhenDockerIsTheDefaultTarget(t *testing.T) {
+	requireIsolatedTestEnv(t)
+	registry, err := config.LoadProjectRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.AddProject("nowt-nodocker", &config.Project{Name: "x", Path: t.TempDir(), NoWorktree: true}); err != nil {
+		t.Fatal(err)
+	}
+	oldTarget := viper.Get("target")
+	t.Cleanup(func() {
+		viper.Set("target", oldTarget)
+		projectFlag, noTmuxFlag = "", false
+		rootCmd.SetArgs([]string{"session", "rm", "nowt-nd", "-f"})
+		_ = rootCmd.Execute()
+		if r, err := config.LoadProjectRegistry(); err == nil {
+			_ = r.RemoveProject("nowt-nodocker")
+		}
+	})
+	viper.Set("target", "docker")
+	t.Setenv("PATH", t.TempDir()) // no docker to be found
+	rootCmd.SetArgs([]string{"session", "create", "nowt-nd", "--project", "nowt-nodocker", "--no-tmux"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("a session that runs on the host asked for Docker: %v", err)
 	}
 }

@@ -136,13 +136,6 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Check Docker availability before any side effects
-	if targetType == "docker" || targetType == "gatepost" {
-		if err := target.CheckAvailable(); err != nil {
-			return err
-		}
-	}
-
 	// Load project registry
 	registry, err := config.LoadProjectRegistry()
 	if err != nil {
@@ -215,6 +208,14 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	}
 	if sessionExists && existingSession.IsNoWorktree() {
 		return fmt.Errorf("session '%s' is a no-worktree session of project '%s'; remove it first with 'devx session rm %s'", name, existingSession.ProjectAlias, name)
+	}
+
+	// Check Docker availability before any side effects. No-worktree
+	// sessions, handled above, always run on the host.
+	if targetType == "docker" || targetType == "gatepost" {
+		if err := target.CheckAvailable(); err != nil {
+			return err
+		}
 	}
 
 	if project != nil && !insideGitRepo(projectPath) {
