@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jfox85/devx/session"
 )
 
 func TestPiChatFilePreview(t *testing.T) {
@@ -68,5 +70,48 @@ func TestPiChatFilePreview(t *testing.T) {
 	w := piChatRequest(t, "GET", f.target("/api/pi-chat/file")+"&instance=other-instance&path="+url.QueryEscape(plan), "")
 	if w.Code != 409 {
 		t.Fatalf("stale instance must be refused: %d", w.Code)
+	}
+}
+
+func TestPiChatFilePreviewInANoWorktreeSession(t *testing.T) {
+	f := setupPiChat(t)
+	work := t.TempDir()
+	write := func(path string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	report := write(filepath.Join(work, "reports", "report.md"))
+	hidden := write(filepath.Join(work, ".env.md"))
+	outside := write(filepath.Join(t.TempDir(), "outside.md"))
+	link := filepath.Join(work, "link.md")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) int {
+		return piChatRequest(t, "GET", f.target("/api/pi-chat/file")+"&instance=launch-a&path="+url.QueryEscape(path), "").Code
+	}
+	if code := get(report); code != 404 {
+		t.Fatalf("not this session's folder yet: %d", code)
+	}
+	store, err := session.LoadSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateSession(f.sess.Name, func(s *session.Session) { s.WorkDir = work }); err != nil {
+		t.Fatal(err)
+	}
+	if code := get(report); code != 200 {
+		t.Fatalf("a file in the folder the session works in: %d", code)
+	}
+	for name, path := range map[string]string{"hidden": hidden, "outside": outside, "symlink escape": link} {
+		if code := get(path); code != 404 {
+			t.Fatalf("%s must be refused: %d", name, code)
+		}
 	}
 }

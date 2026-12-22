@@ -169,6 +169,9 @@ type piChatConnection struct {
 	registry  piChatRegistry
 	binding   piChatBinding
 	container *piChatContainer
+	// workDir is the folder a no-worktree session runs in, from DevX's own
+	// session record; "" for other sessions.
+	workDir string
 }
 
 type piChatManagedState struct {
@@ -271,7 +274,7 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 	if err != nil || !created.Equal(sess.CreatedAt) || !validPiChatSocket(registry.Socket) {
 		return nil, errPiChatUnavailable
 	}
-	conn := &piChatConnection{registry: registry, binding: piChatBinding{Instance: registry.Instance, SessionID: registry.SessionID, PaneID: fields[0], WindowID: fields[1]}}
+	conn := &piChatConnection{registry: registry, workDir: sess.WorkDir, binding: piChatBinding{Instance: registry.Instance, SessionID: registry.SessionID, PaneID: fields[0], WindowID: fields[1]}}
 	return conn, nil
 }
 

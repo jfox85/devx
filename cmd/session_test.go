@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jfox85/devx/session"
 )
 
 func initTempRepo(t *testing.T) string {
@@ -190,5 +192,49 @@ func TestTmuxpConfigGeneration(t *testing.T) {
 	// Verify windows section exists
 	if !strings.Contains(configStr, "windows:") {
 		t.Error("tmuxp config should contain windows section")
+	}
+}
+
+func TestCreateSessionNewBranchOnlyRefusesANameAlreadyInUse(t *testing.T) {
+	requireIsolatedTestEnv(t)
+	repo := initTempRepo(t)
+	oldDir, _ := os.Getwd()
+	_ = os.Chdir(repo)
+	t.Cleanup(func() {
+		_ = os.Chdir(oldDir)
+		newBranchOnlyFlag, reuseFlag, noTmuxFlag, targetFlag = false, false, false, ""
+		for _, name := range []string{"already-here", "brand-new"} {
+			rootCmd.SetArgs([]string{"session", "rm", name, "-f"})
+			_ = rootCmd.Execute()
+		}
+	})
+	branch := exec.Command("git", "branch", "already-here")
+	branch.Dir = repo
+	if out, err := branch.CombinedOutput(); err != nil {
+		t.Fatalf("git branch: %v\n%s", err, out)
+	}
+
+	rootCmd.SetArgs([]string{"session", "create", "already-here", "--no-tmux", "--target", "host", "--new-branch-only"})
+	err := rootCmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), session.NameInUseMessage) {
+		t.Fatalf("expected a refusal for an existing branch, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(repo, ".worktrees", "already-here")); statErr == nil {
+		t.Fatal("a refused create must not leave a worktree")
+	}
+
+	rootCmd.SetArgs([]string{"session", "create", "brand-new", "--no-tmux", "--target", "host", "--new-branch-only"})
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("a free name should be created: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(repo, ".worktrees", "brand-new")); statErr != nil {
+		t.Fatalf("worktree missing: %v", statErr)
+	}
+
+	// The session now exists. Asking for a new branch and for reuse at once
+	// is a contradiction, not a quiet reuse.
+	rootCmd.SetArgs([]string{"session", "create", "brand-new", "--no-tmux", "--target", "host", "--new-branch-only", "--reuse"})
+	if err := rootCmd.Execute(); err == nil || !strings.Contains(err.Error(), "cannot be combined") {
+		t.Fatalf("--new-branch-only --reuse on an existing session: %v", err)
 	}
 }

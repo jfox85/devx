@@ -103,6 +103,9 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 	if sess == nil {
 		return fmt.Errorf("session not found")
 	}
+	if sess.IsNoWorktree() {
+		return errAgyNoWorktree
+	}
 	pane := os.Getenv("TMUX_PANE")
 	if err := validatePiChatLaunch(sess, pane, os.Getenv("DEVX_PI_AGENT_ID")); err != nil {
 		return err

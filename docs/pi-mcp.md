@@ -463,6 +463,15 @@ pi_mcp:
 
 MCP client config: `{"mcpServers": {"devx-pi": {"command": "devx", "args": ["mcp", "pi"]}}}`
 
+To allow every current and future registered project, use
+`allowed_projects: ["*"]`. Quote the asterisk so YAML treats it as a string.
+Only the complete `"*"` entry is a wildcard; other entries match aliases
+exactly. Missing or empty lists still deny every start. Sessions must still
+belong to registered projects, and artifact session restrictions, exclusions
+and upload settings still apply. `pi_list_sessions` reports the `"*"` entry
+in `allowed_projects` to indicate this policy. Restart existing `devx mcp pi`
+processes after changing the launch policy; artifact policy reloads per call.
+
 **Only the owner's file sets the launch policy.** `allowed_projects`,
 `pi_command`, `pi_args` and `pass_env` are read directly from the owner's
 global DevX config (`~/.config/devx/config.yaml`, or the file given with

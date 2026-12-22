@@ -1,0 +1,2 @@
+const providerNames = {anthropic:'Anthropic',openai:'OpenAI',google:'Google', 'anthropic-cli':'Anthropic CLI', 'openai-codex':'OpenAI Codex', 'github-copilot':'GitHub Copilot', 'amazon-bedrock':'Amazon Bedrock', 'google-gemini-cli':'Gemini CLI', 'google-antigravity':'Google Antigravity', agy:'Antigravity', xai:'xAI', groq:'Groq', mistral:'Mistral', openrouter:'OpenRouter'}
+export const providerLabel = provider => Object.hasOwn(providerNames, provider) ? providerNames[provider] : provider

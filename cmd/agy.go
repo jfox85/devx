@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/config"
@@ -112,6 +111,10 @@ func init() {
 	agyInitHooksCmd.Flags().BoolVarP(&agyInitHooksQuiet, "quiet", "q", false, "print nothing")
 }
 
+// errAgyNoWorktree: DevX tells agy to trust the session's folder, and here
+// that is a folder other sessions share, with other repositories inside it.
+var errAgyNoWorktree = errors.New("this session has no worktree of its own, and only Pi is set up to run there; run agy directly to use it without DevX")
+
 func runAgy(cmd *cobra.Command, args []string) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		return cmd.Help()
@@ -120,6 +123,9 @@ func runAgy(cmd *cobra.Command, args []string) error {
 	if name := session.GetCurrentSessionName(); name != "" {
 		if store, err := session.LoadSessions(); err == nil {
 			if sess := store.Sessions[name]; sess != nil {
+				if sess.IsNoWorktree() {
+					return errAgyNoWorktree
+				}
 				worktree = sess.Path
 				// The user is starting agy here, so an earlier agy "waiting"
 				// flag is stale. agy fires no hook when it resumes a
@@ -177,10 +183,7 @@ func clearAgyAttention(store *session.SessionStore, name string) bool {
 	cleared := false
 	err := store.UpdateSession(name, func(s *session.Session) {
 		if s.AttentionFlag && agy.OwnsReason(s.AttentionReason) {
-			s.AttentionFlag = false
-			s.AttentionReason = ""
-			s.AttentionSource = ""
-			s.AttentionTime = time.Time{}
+			s.ResetAttention()
 			cleared = true
 		}
 	})
@@ -200,7 +203,7 @@ func runAgyHook(stdin io.Reader, stdout io.Writer) {
 		return
 	}
 	action := agy.Decide(ev)
-	if !action.Set && !action.Clear {
+	if !action.Set && !action.Clear && !action.Idle {
 		return
 	}
 	name := strings.TrimSpace(os.Getenv("SESSION_NAME"))
@@ -218,8 +221,17 @@ func runAgyHook(stdin io.Reader, stdout io.Writer) {
 	if sess == nil {
 		return
 	}
-	if action.Clear {
-		if sess.AttentionFlag && agy.OwnsReason(sess.AttentionReason) && clearAgyAttention(store, name) {
+	if action.Clear || action.Idle {
+		changed := false
+		if action.Clear && sess.AttentionFlag && agy.OwnsReason(sess.AttentionReason) {
+			changed = clearAgyAttention(store, name)
+		}
+		// Record the working state after the clear, so a flag another tool set
+		// is still never cleared by agy. Whether there is a working mark to
+		// end is decided under the store's lock, not from the copy read above:
+		// a turn start written a moment ago must not be missed.
+		changed = session.SetAgentWorkingKeepingFlag(name, action.Working) == nil && (action.Working || !sess.WorkingSince.IsZero()) || changed
+		if changed {
 			notifyWebServer(name, false, "")
 		}
 		return
@@ -227,8 +239,8 @@ func runAgyHook(stdin io.Reader, stdout io.Writer) {
 	if sess.AttentionFlag && sess.AttentionReason == action.Reason {
 		return
 	}
-	if session.SetAttentionFlagWithSource(name, action.Reason, "agy") == nil {
-		notifyWebServer(name, true, action.Reason)
+	if applied, err := session.FlagAttention(name, action.Reason, "agy", ""); err == nil {
+		notifyWebServer(name, applied, action.Reason)
 	}
 }
 

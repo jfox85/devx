@@ -140,8 +140,28 @@ func (s *Server) ConfigureUsage(opts UsageOptions) error {
 // the same instance, which a Stop→Start cycle (e.g. desktop's Shutdown
 // followed by a later Start) would otherwise hit.
 func (s *Server) startBackground() {
+	s.resumeStarts()
+	doneCommands.start()
 	s.bgMu.Lock()
 	defer s.bgMu.Unlock()
+	if s.autoDoneCancel == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		done, previous := make(chan struct{}), s.autoDoneLast
+		s.autoDoneCancel, s.autoDoneDone, s.autoDoneLast = cancel, done, done
+		go func() {
+			defer close(done)
+			// A run that outlived the last shutdown finishes first, so two
+			// never file at once.
+			if previous != nil {
+				select {
+				case <-previous:
+				case <-ctx.Done():
+					return
+				}
+			}
+			s.autoDoneLoop(ctx)
+		}()
+	}
 	if s.usageOpts == nil || s.usageCancel != nil {
 		return
 	}
@@ -176,11 +196,18 @@ func (s *Server) startBackground() {
 // Shutdown's doc comment).
 func (s *Server) cancelBackground() {
 	s.bgMu.Lock()
-	cancel := s.usageCancel
+	cancel, cancelAutoDone := s.usageCancel, s.autoDoneCancel
 	s.bgMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	if cancelAutoDone != nil {
+		cancelAutoDone()
+	}
+	running := doneCommands.stop()
+	s.bgMu.Lock()
+	s.doneCommandsRunning = running
+	s.bgMu.Unlock()
 }
 
 // waitBackground waits for the background workers to exit, or until ctx
@@ -188,15 +215,24 @@ func (s *Server) cancelBackground() {
 // builds a fresh poller rather than reusing the stopped one.
 func (s *Server) waitBackground(ctx context.Context) {
 	s.bgMu.Lock()
-	done := s.usageDone
+	done, autoDone := s.usageDone, s.autoDoneDone
 	s.usageCancel, s.usageDone, s.usage = nil, nil, nil
+	s.autoDoneCancel, s.autoDoneDone = nil, nil
 	s.bgMu.Unlock()
-	if done == nil {
-		return
-	}
-	select {
-	case <-done:
-	case <-ctx.Done():
+	s.bgMu.Lock()
+	running := s.doneCommandsRunning
+	s.doneCommandsRunning = nil
+	s.bgMu.Unlock()
+	waitDoneCommands(ctx, running)
+	for _, ch := range []<-chan struct{}{done, autoDone} {
+		if ch == nil {
+			continue
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 

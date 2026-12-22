@@ -433,6 +433,23 @@ describe('compact model picker',()=>{
  it('shows provider navigation, selected model rows and effort without issuing commands',async()=>{
   const m=await ready();expect(byLabel(m.target,'Model providers')).toBeTruthy();expect(byLabel(m.target,'Pi version').textContent).toBe('Pi 1.6.1');expect(byLabel(m.target,'Provider Anthropic').querySelector('img')).toBeTruthy();expect(byLabel(m.target,'Model controls').contains(buttonByText(m.target,'Apply'))).toBe(true);expect(byLabel(m.target,'Claude Opus · Anthropic').checked).toBe(true);expect(byLabel(m.target,'Search models')).toBeTruthy();expect(byLabel(m.target,'Thinking level').value).toBe('medium');byLabel(m.target,'Provider OpenAI').click();await flush();expect(byLabel(m.target,'GPT Codex · OpenAI')).toBeTruthy();expect(byLabel(m.target,'Claude Opus · Anthropic')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
  })
+ it('refreshes the Pi catalog on reopen and finds new Claude and Astra models across providers',async()=>{
+  let available=models
+  const m=await ready(()=>json({...BINDING,models:available,commands:[],thinking_levels:['medium']}))
+  byLabel(m.target,'Close session settings').click();await flush()
+  const added=[
+   {provider:'anthropic-cli',id:'claude-opus-5-6',name:'Claude Opus 5.6'},
+   {provider:'anthropic-cli',id:'claude-sonnet-5-6',name:'Claude Sonnet 5.6'},
+   {provider:'openai-codex',id:'gpt-6.3-astra',name:'GPT-6.3 Astra'}
+  ]
+  available=[...models,...added]
+  byLabel(m.target,'Session settings').click();await flush()
+  for(const model of added){
+   type(byLabel(m.target,'Search models'),model.name);await flush()
+   expect(m.target.textContent).toContain(model.name)
+  }
+  expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
  it('searches across providers, gives an empty state, and dismisses without applying the draft',async()=>{
   const m=await ready();type(byLabel(m.target,'Search models'),'codex');await flush();expect(byLabel(m.target,'GPT Codex · OpenAI')).toBeTruthy();type(byLabel(m.target,'Search models'),'no such model');await flush();expect(m.target.textContent).toContain('No models found');byLabel(m.target,'Close session settings').click();await flush();expect(m.target.querySelector('[role="dialog"]')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
  })

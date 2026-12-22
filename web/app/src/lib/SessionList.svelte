@@ -1,11 +1,16 @@
 <!-- web/app/src/lib/SessionList.svelte -->
 <script>
   import { onMount, tick } from 'svelte'
-  import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession } from '../api.js'
+  import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
   import { markPrewarmed, markSwitchStart, pruneComposerSessions } from './stores/sessionUiState.js'
   import NewSessionModal from './NewSessionModal.svelte'
+  import { handoffWaiting, startFromHandoff, waitingHandoff } from './handoff.js'
   import StaleReviewPanel from './StaleReviewPanel.svelte'
-  import { buildSessionSections, loadSessionView, saveSessionView, relativeActivity } from './sessionOrdering.js'
+  import { buildSidebar, loadPinnedFolded, savePinnedFolded, loadSessionView, saveSessionView, relativeActivity, attentionLabel, staysUntilAnswered, isWorking, hasUnread, isSnoozed, needsOwner } from './sessionOrdering.js'
+  import SidebarIcon from './SidebarIcon.svelte'
+  import { snoozeChoices, snoozeLabel, snoozeUntil } from './snooze.js'
+  import { undeliveredPrompts } from './undeliveredPrompt.js'
+  import { followFirstPrompt } from './firstPromptWatch.js'
   import { openExternal as openExternalDesktop } from './desktopBridge.js'
 
   export let onOpenTerminal
@@ -38,8 +43,27 @@
   let showStatusHelp = false
   let sessionView = loadSessionView()
   let pendingPins = {}
+  let pendingDone = {}
+  // Folding Pinned away brings Recent up. A search always shows matches.
+  let pinnedFolded = loadPinnedFolded()
+  function togglePinned() {
+    pinnedFolded = !pinnedFolded
+    savePinnedFolded(localStorage, pinnedFolded)
+  }
+  let openShelf = null       // 'working' | 'background' | 'done' | null; one shelf open at a time
   let liveMessage = ''
   let activityNow = Date.now()
+  // Sessions started from a prompt that are not ready yet, newest first:
+  // { name, title, prompt, project, open, error }. A failed one stays until
+  // retried or dismissed, so a typed prompt is never lost.
+  let startingSessions = []
+  let newSessionInitial = {} // what the start box opens with
+  let destroyed = false
+  // Actions in flight; list reloads wait for them (see mutate).
+  let pendingMutations = 0
+  // Whether the error on screen came from loading the list, so a later
+  // successful load may clear it. An action's error stays until dismissed.
+  let loadFailed = false
 
   // Hover/focus prewarm with a short debounce so list scanning doesn't fire a
   // request per row. Prewarm is read-only with respect to tmux (it only starts
@@ -88,7 +112,7 @@
       }
       await load({ background: true })
     } catch (e) {
-      error = e.message
+      actionError(e.message)
     }
     editingName = null
   }
@@ -101,30 +125,245 @@
   async function load({ background = false } = {}) {
     const requestID = ++loadRequestID
     if (!background) loading = true
-    error = ''
+    // A background reload follows every action and every poll. It must not
+    // wipe the message an action just put up ("Too late to undo"); only a
+    // load the owner asked for, or a load error of its own, replaces it.
+    if (!background) { error = ''; loadFailed = false }
     try {
       const data = await listSessionsWithSummary()
       if (requestID !== loadRequestID) return
+      // While an action is in flight its optimistic change is the truth; a
+      // poll that read the server before the write landed would undo it.
+      if (pendingMutations > 0) return
+      if (loadFailed) { error = ''; loadFailed = false }
       sessions = data.sessions || []
       // Safe here specifically because GET /api/sessions returns every session
       // (session.LoadSessions() with no filter/pagination) — never a partial or
       // recent-only view. If that ever changes, this prune call must move to
       // wherever the client next holds a truly complete session list.
       pruneComposerSessions(sessions.map(s => s.name))
+      // A prompt waiting for a session that is still being created must survive.
+      undeliveredPrompts.prune([...sessions.map(s => s.name), ...startingSessions.map(s => s.name)])
       onSessionsLoaded?.(sessions)
       staleSummary = data.stale_summary || null
       if (!showStaleReview) staleReviewSummary = null
     }
-    catch (e) { if (requestID === loadRequestID) error = e.message }
+    catch (e) { if (requestID === loadRequestID) { error = e.message; loadFailed = true } }
     finally { if (requestID === loadRequestID) loading = false }
   }
 
+  // announce reads a message to a screen reader. The region is emptied first,
+  // so the same message twice in a row is spoken twice.
+  async function announce(message) {
+    liveMessage = ''
+    await tick()
+    liveMessage = message
+  }
+
+  // actionError shows an action's failure. Unlike a load error it is not
+  // cleared by the next good poll, and there is nothing to retry.
+  function actionError(message) {
+    error = message
+    loadFailed = false
+    announce(message)
+  }
+
+  // mutate runs one optimistic action: polls are held off while it is in
+  // flight, and a failure puts back only what this action changed.
+  async function mutate(name, optimistic, request, failure) {
+    const before = sessions.find(item => item.name === name)
+    const changed = optimistic(before || { name })
+    loadRequestID++
+    pendingMutations++
+    sessions = sessions.map(item => item.name === name ? { ...item, ...changed } : item)
+    try {
+      const result = await request()
+      // Another action's error stays until the owner dismisses it.
+      return { ok: true, result }
+    } catch (e) {
+      // Restore only the fields this action touched, on this session.
+      const restore = Object.fromEntries(Object.keys(changed).map(key => [key, before?.[key]]))
+      sessions = sessions.map(item => item.name === name ? { ...item, ...restore } : item)
+      actionError(e.message || failure)
+      return { ok: false }
+    } finally {
+      pendingMutations--
+    }
+  }
+
   function openNewSession() { showNewSession = true }
+
+  // Open the start box on a handoff, for the owner to check and start. With no
+  // artifact given (the sidebar's review button), the waiting one is looked up.
+  export let handoffRequest = null // { session, artifact } from the artifact pane
+  $: if (handoffRequest) reviewHandoff(handoffRequest.session, handoffRequest.artifact)
+  async function reviewHandoff(sessionName, artifact = null) {
+    try {
+      if (!artifact) artifact = waitingHandoff(await listArtifacts(sessionName))
+      if (!artifact) throw new Error('That handoff was already started or removed')
+      const prompt = await getArtifactText(artifact)
+      if (destroyed) return
+      newSessionInitial = startFromHandoff(sessionName, artifact, prompt)
+      showNewSession = true
+    } catch (e) {
+      actionError(e.message || 'Could not open the handoff')
+    }
+  }
+
+  // Closing the dialog never throws a prompt away: a failed start being
+  // retried stays in the Starting list until a new start replaces it.
+  function closeNewSession() {
+    showNewSession = false
+    newSessionInitial = {}
+    retryingStart = null
+  }
+
+  // The dialog closes as soon as the server has named the session. This
+  // follows the rest: wait for the worktree, open it if asked, then report
+  // what happened to the first prompt.
+  async function handleStarted(event) {
+    const start = { ...event.detail, title: event.detail.display_name || event.detail.name, error: '' }
+    // A retry that got this far replaces the failed start it came from.
+    const replaced = retryingStart
+    retryingStart = null
+    startingSessions = [start, ...startingSessions.filter(s => s.name !== start.name && s.name !== replaced)]
+    liveMessage = `Starting ${start.title}`
+    // Held from now, so a reload during the start can still hand it back.
+    if (replaced) undeliveredPrompts.clear(replaced)
+    if (start.prompt) undeliveredPrompts.hold(start.name, start.prompt, { title: start.title, again: start.again })
+    // Where the owner was when they pressed start. If they have moved on by
+    // the time the session is ready, it is offered instead of opened.
+    const startedFrom = activeSessionName
+    try {
+      await waitForSessionCreate(start.name)
+    } catch (e) {
+      // Only the server saying the create failed is a failure. Otherwise this
+      // page lost track of it; if the session is there, it was made, and
+      // "edit and retry" would make a second one.
+      if (!e?.createFailed) {
+        await load({ background: true })
+        if (destroyed) return
+        if (sessions.some(s => s.name === start.name)) {
+          startingSessions = startingSessions.filter(s => s.name !== start.name)
+          watchFirstPrompt(start)
+          return
+        }
+      }
+      startingSessions = startingSessions.map(s => s.name === start.name ? { ...s, error: e.message || 'could not create the session' } : s)
+      undeliveredPrompts.fail(start.name, e.message || 'could not create the session')
+      liveMessage = `Could not start ${start.title}`
+      // The session may exist half-made; show it if so.
+      load({ background: true })
+      return
+    }
+    if (destroyed) return
+    startingSessions = startingSessions.filter(s => s.name !== start.name)
+    await load({ background: true })
+    const sess = sessions.find(s => s.name === start.name) || { name: start.name, display_name: start.title }
+    if (start.open && activeSessionName !== start.name) {
+      if (activeSessionName === startedFrom && !showNewSession) selectSession(sess)
+      else offerReady(sess, start.title)
+    }
+    watchFirstPrompt(start)
+  }
+
+  // Sessions that became ready after the owner moved on: say so, with a way
+  // in. One offer per session, newest first; each goes once the owner opens
+  // that session some other way, or dismisses it.
+  let readyOffers = []
+  function offerReady(sess, title) {
+    readyOffers = [{ session: sess, title }, ...readyOffers.filter(offer => offer.session.name !== sess.name)]
+    announce(`${title} is ready`)
+  }
+  function dismissReady(name) {
+    readyOffers = readyOffers.filter(offer => offer.session.name !== name)
+  }
+  function openReady(offer) {
+    dismissReady(offer.session.name)
+    selectSession(sessions.find(s => s.name === offer.session.name) || offer.session)
+  }
+  $: if (activeSessionName && readyOffers.some(offer => offer.session.name === activeSessionName)) dismissReady(activeSessionName)
+
+  // If DevX could not hand the prompt to the agent, put it in that session's
+  // composer so it is one keypress from sent, and say so. When DevX does not
+  // know what happened, keep asking for a while: if the server sends it after
+  // all, the composer copy is taken back out.
+  async function watchFirstPrompt(start) {
+    const status = await followFirstPrompt({
+      getStatus: () => getStartStatus(start.name),
+      // Longer than the server's own wait for the agent (90 s plus settling).
+      deadline: 150_000,
+      lateFor: 10 * 60_000,
+      isCancelled: () => destroyed,
+      onHandBack(status, known) {
+        undeliveredPrompts.set(start.name, start.prompt, { unconfirmed: !known })
+        const why = known
+          ? status.message
+          : 'DevX could not confirm the prompt was sent. Check the session; the prompt is in the composer.'
+        showNotice(`${start.title}: ${why || 'the prompt was not sent. It is in the composer.'}`, 12_000)
+        load({ background: true })
+      },
+      onLateSent() {
+        // The composer takes it back out, unless the owner has edited it.
+        undeliveredPrompts.retract(start.name, start.prompt)
+        showNotice(`${start.title}: the prompt reached the agent after all.`, 12_000)
+        load({ background: true })
+      },
+    })
+    if (!status) return
+    if (status.state === 'sent') {
+      undeliveredPrompts.clear(start.name)
+      load({ background: true })
+    } else if (status.state === 'skipped') {
+      undeliveredPrompts.clear(start.name)
+      showNotice(`${start.title}: ${status.message || 'the session already had this prompt, so it was not sent again.'}`, 12_000)
+      load({ background: true })
+    }
+  }
+
+  // After a reload, a start this tab was following: wait for the session to
+  // exist first, as before the reload, then for the prompt.
+  async function resumeStart(held) {
+    const start = { ...held, title: held.title || held.name }
+    try {
+      await waitForSessionCreate(held.name)
+    } catch (e) {
+      if (destroyed) return
+      if (e?.createFailed) {
+        // The create failed: nothing was sent. Offer the prompt for a retry.
+        undeliveredPrompts.fail(held.name, e.message || 'could not create the session')
+        startingSessions = [{ ...start, error: e.message || 'could not create the session' }, ...startingSessions]
+        return
+      }
+      // Lost track of it; whatever the server knows is checked below.
+    }
+    if (destroyed) return
+    load({ background: true })
+    watchFirstPrompt(start)
+  }
+
+  // The failed start stays listed until the retry succeeds, so closing the
+  // dialog by accident cannot lose the prompt.
+  let retryingStart = null
+  function retryStart(start) {
+    retryingStart = start.name
+    newSessionInitial = start.again || { prompt: start.prompt }
+    showNewSession = true
+  }
+
+  function dismissStart(start) {
+    undeliveredPrompts.clear(start.name)
+    startingSessions = startingSessions.filter(s => s.name !== start.name)
+  }
 
   const POLL_INTERVAL = 5000
 
   onMount(() => {
     load()
+    // Starts that failed before a reload, still waiting for a retry.
+    startingSessions = undeliveredPrompts.failures().map(start => ({ ...start, title: start.title || start.name }))
+    // Starts this tab was following before a reload: find out how each ended.
+    for (const held of undeliveredPrompts.pending()) resumeStart(held)
 
     // Poll for session changes (e.g. new sessions created in the terminal).
     // Background polls skip the loading spinner to avoid flickering the list.
@@ -143,6 +382,9 @@
     window.addEventListener('devx:focusSessionList', focusSearch)
     window.addEventListener('devx:newSession', openNewSession)
     return () => {
+      destroyed = true
+      clearTimeout(undoTimer)
+      clearTimeout(noticeTimer)
       clearInterval(pollTimer)
       clearInterval(activityTimer)
       clearTimeout(prewarmTimer)
@@ -159,8 +401,18 @@
     searchInputEl?.select()
   }
 
-  $: sections = buildSessionSections(sessions, searchQuery, sessionView)
-  $: displayOrdered = sections.flatMap(section => section.sessions)
+  $: sidebar = buildSidebar(sessions, searchQuery, sessionView, { activeSessionName })
+  // A start whose session is already in the list is shown once, as that row.
+  // A failed start stays in Starting so its prompt can be retried.
+  $: listedNames = new Set(sessions.map(item => item.name))
+  $: visibleStarting = startingSessions.filter(start => start.error || !listedNames.has(start.name))
+  $: sections = sidebar.sections
+  $: shelves = sidebar.shelves
+  $: openShelfSessions = shelves.find(shelf => shelf.kind === openShelf)?.sessions || []
+  // Keyboard order follows what is on screen: the list, then the open shelf.
+  $: hidePinned = pinnedFolded && searchQuery.trim() === ''
+  // Rows folded away are skipped by the arrow keys too.
+  $: displayOrdered = [...sections.filter(section => !(hidePinned && section.kind === 'pinned')).flatMap(section => section.sessions), ...openShelfSessions]
   $: selectedIndex = Math.max(0, displayOrdered.findIndex(s => s.name === selectedSessionName))
 
   // Immediate background reload when parent bumps refreshTrigger (e.g. on SSE flag event)
@@ -203,6 +455,9 @@
       const next = displayOrdered[Math.max(selectedIndex - 1, 0)]
       if (next) { selectedSessionName = next.name; schedulePrewarm(next.name) }
     } else if (e.key === 'Enter' && !inOtherInput && !inOtherControl) {
+      // Not on a held key, and not while an input method is composing: a
+      // repeat or a candidate-confirming Enter must never open a session.
+      if (e.repeat || e.isComposing || e.keyCode === 229) return
       if (displayOrdered[selectedIndex]) selectSession(displayOrdered[selectedIndex])
     } else if (e.shiftKey && (e.key === 'p' || e.key === 'P') && !inOtherInput && !inOtherControl && document.activeElement !== searchInputEl && document.activeElement?.tagName !== 'SELECT') {
       e.preventDefault()
@@ -210,6 +465,8 @@
     } else if ((e.key === 'u' || e.key === 'U') && !e.metaKey && !e.ctrlKey && !e.altKey && !inOtherInput && !inOtherControl && document.activeElement !== searchInputEl) {
       e.preventDefault()
       window.dispatchEvent(new CustomEvent('devx:showUsage'))
+    } else if (e.key === 'Escape' && snoozeMenuFor) {
+      closeSnoozeMenu()
     } else if (e.key === 'Escape') {
       searchQuery = ''
       searchInputEl?.blur()
@@ -238,18 +495,22 @@
     // Supersede any poll that started before this mutation so stale server data
     // cannot overwrite the optimistic state.
     loadRequestID++
+    pendingMutations++
     selectedSessionName = session.name
     pendingPins = { ...pendingPins, [session.name]: true }
     sessions = sessions.map(item => item.name === session.name ? { ...item, pinned: nextPinned } : item)
+    let saved = false
     try {
       if (nextPinned) await pinSession(session.name)
       else await unpinSession(session.name)
+      saved = true
       liveMessage = `${nextPinned ? 'Pinned' : 'Unpinned'} ${session.display_name || session.name}`
-      await load({ background: true })
     } catch (e) {
       sessions = sessions.map(item => item.name === session.name ? { ...item, pinned: !nextPinned } : item)
-      error = e.message || `Couldn't ${nextPinned ? 'pin' : 'unpin'} session`
+      actionError(e.message || `Couldn't ${nextPinned ? 'pin' : 'unpin'} session`)
     } finally {
+      pendingMutations--
+      if (saved) await load({ background: true })
       const next = { ...pendingPins }
       delete next[session.name]
       pendingPins = next
@@ -259,6 +520,257 @@
         document.querySelector(`[data-pin-session="${escaped}"]`)?.focus()
       }
     }
+  }
+
+  // Done files the session on the Done shelf; its worktree, branch and tmux
+  // stay. Reopen brings it back to Recent.
+  // Mark done, Dismiss and Snooze are one click, so each can be taken back for
+  // a few seconds: { label, message, undo }. undo() resolves to whether the
+  // session was put back. Only the latest is offered.
+  const UNDO_SECONDS = 5
+  // The server keeps an undo for 15 seconds. Holding the bar open with the
+  // pointer or focus never goes past this, so Undo never just says "too late".
+  const UNDO_MAX_SECONDS = 13
+  let undoOffer = null
+  let undoTimer = null
+  let undoButtonEl = null
+  let undoHeld = false   // pointer or focus is on the bar: do not take it away
+  // A keyboard action moves focus to Undo while the key is still down. Undo
+  // ignores that key, its repeats and a second tap straight after, until the
+  // key has been let go and a moment has passed.
+  let undoArmedAt = 0
+  let undoAwaitingKeyup = false
+  // Whether Enter or Space is down right now, anywhere on the page. Read when
+  // focus reaches Undo: a quick press is often over before the server answers,
+  // and then there is no release to wait for.
+  let activationKeyDown = false
+  function trackActivationKey(event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    activationKeyDown = event.type === 'keydown'
+    if (event.type === 'keyup' && undoAwaitingKeyup) { undoAwaitingKeyup = false; undoArmedAt = Date.now() }
+  }
+
+  function armUndoTimer(seconds = UNDO_SECONDS) {
+    clearTimeout(undoTimer)
+    undoTimer = setTimeout(() => {
+      const expired = !undoOffer || Date.now() - undoOffer.offeredAt >= UNDO_MAX_SECONDS * 1000
+      if (undoHeld && !expired) armUndoTimer(1)
+      else expireUndo()
+    }, seconds * 1000)
+  }
+
+  // expireUndo takes the bar away. If focus was on it, it goes back into the
+  // list rather than to the page.
+  function expireUndo() {
+    const hadFocus = !!undoButtonEl && document.activeElement === undoButtonEl
+    clearUndoOffer()
+    if (hadFocus) tick().then(() => (displayOrdered.length ? focusRow(selectedSessionName || displayOrdered[0].name) : searchInputEl?.focus()))
+  }
+
+  // focusRow moves keyboard focus to a session's row, wherever it now is.
+  async function focusRow(name) {
+    await tick()
+    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(name) : name
+    const row = document.querySelector(`[data-session-row="${escaped}"]`)
+    if (row) { selectedSessionName = name; row.focus() }
+    else searchInputEl?.focus()
+  }
+
+  // Whether moving focus now would pull it away from something the owner
+  // went on to: only when it is on the page itself, or still in this list.
+  function focusIsOurs() {
+    const active = document.activeElement
+    if (showNewSession || snoozeMenuFor) return false
+    return !active || active === document.body || (!!active.closest?.('[data-session-sidebar]') && active !== searchInputEl)
+  }
+
+  function handleUndoKeydown(event) {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    if (event.repeat || undoAwaitingKeyup || Date.now() - undoArmedAt < 400) event.preventDefault()
+  }
+  function handleUndoKeyup() {
+    if (undoAwaitingKeyup) { undoAwaitingKeyup = false; undoArmedAt = Date.now() }
+  }
+  onMount(() => {
+    window.addEventListener('keydown', trackActivationKey, true)
+    window.addEventListener('keyup', trackActivationKey, true)
+    window.addEventListener('blur', () => { activationKeyDown = false })
+    return () => {
+      window.removeEventListener('keydown', trackActivationKey, true)
+      window.removeEventListener('keyup', trackActivationKey, true)
+    }
+  })
+
+  // offerUndo shows the Undo bar for an action that just succeeded and tells
+  // a screen reader about it. Focus moves to Undo when the action was taken
+  // from the keyboard, so it is one keypress away and a held Enter lands on
+  // nothing that opens a session.
+  async function offerUndo(session, message, undo, keyboard) {
+    clearTimeout(undoTimer)
+    undoOffer = null
+    undoHeld = false
+    announce(undo ? `${message}. Undo available.` : message)
+    if (!undo) {
+      if (keyboard && focusIsOurs()) focusRow(session.name)
+      return
+    }
+    undoOffer = { name: session.name, label: session.display_name || session.name, message, undo, offeredAt: Date.now() }
+    armUndoTimer()
+    if (keyboard && focusIsOurs()) {
+      undoAwaitingKeyup = activationKeyDown
+      undoArmedAt = Date.now()
+      await tick()
+      undoButtonEl?.focus()
+    }
+  }
+
+  function clearUndoOffer() {
+    clearTimeout(undoTimer)
+    undoOffer = null
+    undoHeld = false
+  }
+
+  // serverUndo turns the token an action returned into an undo callback.
+  function serverUndo(session, result) {
+    if (!result?.undo) return null
+    return async () => (await undoSessionAction(session.name, result.undo)).restored
+  }
+
+  async function handleUndo(event) {
+    const offer = undoOffer
+    if (!offer) return
+    // A keyboard click while the key that took the action is still in play.
+    if (fromKeyboard(event) && (undoAwaitingKeyup || Date.now() - undoArmedAt < 400)) return
+    const keyboard = fromKeyboard(event)
+    clearUndoOffer()
+    loadRequestID++
+    pendingMutations++
+    try {
+      if (await offer.undo()) announce(`Undone: ${offer.label}`)
+      else showNotice(`${offer.label} changed in the meantime, so nothing was undone.`)
+    } catch (e) {
+      actionError(e.message || "Couldn't undo")
+    } finally {
+      pendingMutations--
+    }
+    await load({ background: true })
+    if (keyboard && focusIsOurs()) focusRow(offer.name)
+  }
+
+  // A keyboard activation reports detail 0; a pointer click reports 1 or more.
+  const fromKeyboard = event => !!event && event.detail === 0
+
+  // Snooze: the row's moon button opens the choices for that session.
+  let snoozeMenuFor = null
+  let snoozeOptions = []
+  let snoozeOpener = null
+
+  function toggleSnoozeMenu(session, event) {
+    if (snoozeMenuFor === session.name) { closeSnoozeMenu(); return }
+    snoozeOpener = event?.currentTarget || null
+    snoozeMenuFor = session.name
+    snoozeOptions = snoozeChoices(new Date())
+  }
+
+  // Closing without choosing returns focus to the button that opened the menu.
+  function closeSnoozeMenu() {
+    snoozeMenuFor = null
+    snoozeOpener?.focus?.()
+    snoozeOpener = null
+  }
+
+  async function handleSnooze(session, option, event) {
+    const label = session.display_name || session.name
+    const keyboard = fromKeyboard(event)
+    // "1 hour" counts from now; the other choices mean the time the menu showed.
+    const until = snoozeUntil(option, new Date())
+    snoozeMenuFor = null
+    snoozeOpener = null
+    if (!until) { showNotice('That time has passed. Pick another.'); return }
+    const outcome = await mutate(session.name,
+      () => ({ snoozed_until: until.toISOString(), done_at: null }),
+      () => snoozeSession(session.name, until), "Couldn't snooze")
+    if (!outcome.ok) return
+    await load({ background: true })
+    await offerUndo(session, `Snoozed ${label} ${snoozeLabel(until.toISOString())}`, serverUndo(session, outcome.result), keyboard)
+  }
+
+  async function handleWake(session, event) {
+    clearUndoOffer()
+    const keyboard = fromKeyboard(event)
+    const outcome = await mutate(session.name, () => ({ snoozed_until: null }), () => wakeSession(session.name), "Couldn't wake session")
+    if (!outcome.ok) return
+    announce(`Woke ${session.display_name || session.name}`)
+    await load({ background: true })
+    if (keyboard && focusIsOurs()) focusRow(session.name)
+  }
+
+  // showNotice puts up a passing message and reads it to a screen reader.
+  let noticeTimer = null
+  function showNotice(message, ms = 8000) {
+    clearTimeout(noticeTimer)
+    cleanupMessage = message
+    announce(message)
+    noticeTimer = setTimeout(() => { if (cleanupMessage === message) cleanupMessage = '' }, ms)
+  }
+
+  async function handleDone(session, event) {
+    if (pendingDone[session.name]) return
+    const done = !session.done_at
+    const label = session.display_name || session.name
+    const keyboard = fromKeyboard(event)
+    pendingDone = { ...pendingDone, [session.name]: true }
+    if (!done) clearUndoOffer()
+    const outcome = await mutate(session.name,
+      () => done ? { done_at: new Date().toISOString(), pinned: false, attention_flag: false, snoozed_until: null } : { done_at: null },
+      () => done ? markSessionDone(session.name) : reopenSession(session.name),
+      `Couldn't ${done ? 'mark done' : 'reopen'} session`)
+    const next = { ...pendingDone }
+    delete next[session.name]
+    pendingDone = next
+    if (!outcome.ok) return
+    await load({ background: true })
+    if (done) await offerUndo(session, `Filed ${label} as Done`, serverUndo(session, outcome.result), keyboard)
+    else await offerUndo(session, `Reopened ${label}`, null, keyboard)
+  }
+
+  // A session DevX filed by itself: "keep" reopens it and keeps it out of
+  // automatic filing from now on.
+  async function handleKeep(session, event) {
+    const label = session.display_name || session.name
+    const keyboard = fromKeyboard(event)
+    const outcome = await mutate(session.name,
+      () => ({ done_at: null, done_reason: '', auto_done: false }),
+      () => keepSession(session.name),
+      `Couldn't keep ${label}`)
+    if (!outcome.ok) return
+    await load({ background: true })
+    await offerUndo(session, `Kept ${label}. It will not be filed automatically.`, null, keyboard)
+  }
+
+  // A question or permission stays until answered; this is the owner saying it no longer matters.
+  async function handleDismiss(session, event) {
+    const label = session.display_name || session.name
+    const keyboard = fromKeyboard(event)
+    const outcome = await mutate(session.name, () => ({ attention_flag: false }), () => dismissSession(session.name), "Couldn't dismiss")
+    if (!outcome.ok) return
+    await load({ background: true })
+    await offerUndo(session, `Dismissed ${label}`, serverUndo(session, outcome.result), keyboard)
+  }
+
+  function toggleShelf(kind) {
+    openShelf = openShelf === kind ? null : kind
+  }
+
+  const sectionIcons = { open: 'caret', needs: 'bell', pinned: 'pin', recent: 'clock', working: 'bars', background: 'layers', snoozed: 'moon', done: 'ok', project: 'folder' }
+  const reasonStyles = {
+    turn_finished: { icon: 'ok', color: 'text-emerald-300' },
+    question: { icon: 'help', color: 'text-amber-300' },
+    permission: { icon: 'shield', color: 'text-amber-300' },
+    error: { icon: 'alert', color: 'text-rose-300' },
+    artifact: { icon: 'file', color: 'text-cyan-300' },
+    review: { icon: 'reset', color: 'text-amber-300' },
+    manual: { icon: 'bell', color: 'text-amber-300' },
   }
 
   function allRoutes(session) {
@@ -279,7 +791,7 @@
     // In the desktop shell, route through the native host so the link opens in
     // the user's real browser instead of inside the WebView. In a browser,
     // openExternalDesktop returns false and we leave the default link behaviour.
-    if (openExternalDesktop(url, (err) => { error = err?.message || String(err) })) {
+    if (openExternalDesktop(url, (err) => { actionError(err?.message || String(err)) })) {
       e.preventDefault()
     }
   }
@@ -289,6 +801,15 @@
     await load({ background: true })
     const sess = sessions.find(s => s.name === created.name) || created
     if (sess?.name) selectSession(sess)
+  }
+
+  // openFromRow opens a session from a click on its row's text, unless the
+  // click was on a control inside the row or the row is being renamed.
+  function openFromRow(event, session) {
+    if (editingName === session.name) return
+    if (event.target.closest?.('button, a, input, textarea, select, [role=group], [role=menu]')) return
+    if (window.getSelection?.()?.toString()) return // selecting text to copy
+    selectSession(session)
   }
 
   async function handleDelete(session) {
@@ -325,7 +846,7 @@
       cleanupMessage = ''
       return true
     } catch (e) {
-      error = e.message || 'Delete failed'
+      actionError(e.message || 'Delete failed')
       cleanupMessage = ''
       return false
     } finally {
@@ -377,7 +898,7 @@
       staleReviewSummary = data.stale_summary || null
       pendingPruneStale = false
     } catch (e) {
-      error = e.message || 'Failed to load stale review'
+      actionError(e.message || 'Failed to load stale review')
     } finally {
       staleReviewLoading = false
     }
@@ -395,7 +916,7 @@
       await load({ background: true })
       await loadStaleReview()
     } catch (e) {
-      error = e.message || 'Failed to mark reviewed'
+      actionError(e.message || 'Failed to mark reviewed')
     }
   }
 
@@ -428,7 +949,7 @@
       pendingPruneStale = false
       showStaleReview = staleNeedsReviewStatuses.length > 0
     } catch (e) {
-      error = e.message || 'Stale cleanup failed'
+      actionError(e.message || 'Stale cleanup failed')
     } finally {
       pruningStale = false
     }
@@ -437,43 +958,46 @@
 
 <svelte:window on:keydown={handleKeydown} />
 
-<div class="flex flex-col h-full bg-[#0a0e1a]">
+<div data-session-sidebar class="flex flex-col h-full bg-[#0e1522]">
 
   <!-- Header -->
-  <div class="flex items-center justify-between px-3 h-10 border-b border-[#1e2d4a] shrink-0">
-    <span class="text-cyan-400 font-mono font-bold text-sm tracking-widest">devx</span>
+  <div class="flex items-center justify-between px-3.5 h-12 lg:h-11 border-b border-[#233044] shrink-0">
+    <span class="text-cyan-300 font-mono font-bold text-sm tracking-widest">devx</span>
     <button
       on:click={() => showNewSession = true}
-      class="text-gray-500 hover:text-cyan-400 text-[11px] font-mono px-2 py-0.5 border border-[#1e2d4a] hover:border-cyan-800 transition-colors leading-none"
+      aria-label="New session"
+      class="flex items-center gap-1.5 min-h-11 lg:min-h-0 lg:h-7 px-3 lg:px-2.5 rounded-md bg-cyan-400 text-[#06222b] text-xs font-sans font-semibold hover:bg-cyan-300 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
     >
-      [+ new]
+      <SidebarIcon name="plus" size={14} /><span class="font-sans">New</span>
     </button>
   </div>
 
   <!-- Search -->
-  <div class="flex items-center px-3 h-8 border-b border-[#1e2d4a] shrink-0">
-    <span class="text-gray-600 font-mono text-xs mr-2 select-none">/</span>
+  <div class="flex items-center gap-2 mx-3 mt-3 mb-1.5 px-2.5 h-11 lg:h-9 rounded-md border border-[#233044] bg-[#090e18] text-[#8597b2] focus-within:border-[#3498b7] shrink-0">
+    <SidebarIcon name="search" size={15} />
     <input
       bind:this={searchInputEl}
       bind:value={searchQuery}
       aria-label="filter sessions"
-      placeholder="filter sessions…"
+      placeholder="Search all sessions"
       on:focus={() => searchFocused = true}
       on:blur={() => searchFocused = false}
-      class="flex-1 bg-transparent text-gray-300 text-xs font-mono outline-none placeholder-gray-700 min-w-0"
+      class="flex-1 self-stretch bg-transparent text-[#e9eff9] text-base lg:text-[13px] font-sans outline-none placeholder-[#8597b2] min-w-0"
     />
     {#if searchQuery}
       <button
         on:click={() => { searchQuery = ''; searchInputEl?.focus() }}
         aria-label="Clear search"
-        class="text-gray-600 hover:text-gray-400 text-xs font-mono ml-1"
+        class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 -mr-2 lg:mr-0 text-[#8597b2] hover:text-white text-sm font-mono"
       >×</button>
+    {:else}
+      <kbd class="hidden lg:inline px-1.5 rounded border border-[#233044] text-[10px] font-mono text-[#8597b2]">/</kbd>
     {/if}
   </div>
 
   <!-- Session organization -->
-  <div role="group" class="flex items-center gap-1 px-3 h-12 lg:h-8 border-b border-[#1e2d4a] shrink-0" aria-label="Session view">
-    <span class="text-[10px] font-mono text-gray-700 mr-1">view</span>
+  <div role="group" class="flex items-center gap-1 px-3 h-12 lg:h-8 border-b border-[#233044] shrink-0" aria-label="Session view">
+    <span class="text-[10px] font-mono text-[#8597b2] mr-1">view</span>
     {#each [['recent', 'Recent'], ['projects', 'Projects']] as [value, label]}
       <button
         type="button"
@@ -481,10 +1005,10 @@
         aria-pressed={sessionView === value}
         disabled={loading}
         class="px-3 lg:px-2 min-h-11 lg:min-h-0 lg:h-6 text-[11px] lg:text-[10px] font-mono rounded-sm border transition-colors
-          {sessionView === value ? 'text-cyan-300 border-cyan-800 bg-cyan-950/30' : 'text-gray-600 border-transparent hover:text-gray-300 hover:border-gray-800'}"
+          {sessionView === value ? 'text-cyan-300 border-cyan-800 bg-cyan-950/30' : 'text-[#8597b2] border-transparent hover:text-gray-200 hover:border-[#233044]'}"
       >{label}</button>
     {/each}
-    <span class="ml-auto text-[9px] font-mono text-gray-700">{sessionView === 'recent' ? 'across projects' : 'grouped'}</span>
+    <span class="ml-auto text-[10px] font-mono text-[#8597b2]">{sessionView === 'recent' ? 'by who acts next' : 'grouped'}</span>
   </div>
 
   <div class="sr-only" aria-live="polite">{liveMessage}</div>
@@ -494,7 +1018,7 @@
     <div role="alert" class="px-3 py-1.5 bg-red-950/40 border-b border-red-900/50 text-red-400 text-[11px] font-mono flex items-center justify-between shrink-0">
       <span>{error}</span>
       <span class="flex items-center gap-2 ml-2">
-        <button on:click={() => load({ background: sessions.length > 0 })} class="text-red-300 hover:text-white underline">Retry</button>
+        {#if loadFailed}<button on:click={() => load()} class="text-red-300 hover:text-white underline">Retry</button>{/if}
         <button on:click={() => error = ''} class="text-red-600 hover:text-red-400">×</button>
       </span>
     </div>
@@ -551,7 +1075,7 @@
     {#if loading}
       <div class="px-3 py-8 text-gray-700 text-xs font-mono">loading...</div>
 
-    {:else if sessions.length === 0}
+    {:else if sessions.length === 0 && startingSessions.length === 0}
       <div class="px-3 py-8 text-center">
         <!-- error is shown in the banner above; here we only reach this branch  -->
         <!-- when load succeeded but returned zero sessions.                     -->
@@ -568,233 +1092,167 @@
         {/if}
       </div>
 
-    {:else if displayOrdered.length === 0}
+    {:else if displayOrdered.length === 0 && searchQuery.trim() !== '' && visibleStarting.length === 0}
       <div class="px-3 py-4 text-gray-700 text-xs font-mono">
         <p>No sessions match “{searchQuery}”</p>
         <button on:click={() => searchQuery = ''} class="mt-2 text-cyan-600 hover:text-cyan-300">Clear search</button>
       </div>
 
     {:else}
-      {#each sections as section (section.key)}
-        <div role="list" aria-label={section.label} class="pt-3 pb-1">
-          <div aria-hidden="true" class="px-4 pb-1 text-[10px] font-mono font-bold uppercase tracking-[0.18em] select-none {section.kind === 'pinned' ? 'text-cyan-400' : 'text-cyan-700/60'}">
-            {section.kind === 'pinned' ? '● ' : ''}{section.label}
-          </div>
-
-          {#each section.sessions as session (session.name)}
-            {@const isActive = session.name === activeSessionName}
-            {@const flatIdx = displayOrdered.indexOf(session)}
-            {@const isKbSelected = flatIdx === selectedIndex}
-            {@const routes = allRoutes(session)}
-            {@const hasRoutes = Object.keys(routes).length > 0}
-
-            <!-- Session row: flex container so name and actions sit side by side -->
-            {@const kbHighlight = showKbCursor && isKbSelected}
-            {@const isFlashing = session.name === flashSession}
-            {@const stacked = section.showProject || section.showActivity}
-            <div
-              class="
-                group flex items-stretch border-l-2 transition-colors
-                {isActive
-                  ? 'bg-cyan-950/30 border-cyan-500'
-                  : kbHighlight
-                    ? 'bg-gray-800/30 border-gray-600'
-                    : 'hover:bg-[#0d1117] border-transparent'}
-              "
-              class:flag-flash={isFlashing}
-              role="listitem"
-            >
-              <!-- Name row: status dot + name/rename + attention flag -->
-              <div
-                class="
-                  flex-1 flex min-w-0
-                  {stacked ? 'flex-col gap-1 lg:gap-0.5 pl-4 pr-1 py-0 lg:py-1.5' : 'items-center gap-2 min-h-11 lg:min-h-0 pl-4 pr-1 py-0 lg:pr-2 lg:py-2'}
-                  font-mono text-sm lg:text-xs
-                  {isActive ? 'text-cyan-300' : kbHighlight ? 'text-gray-200' : 'text-gray-500 hover:text-gray-200'}
-                "
-              >
-                <!-- Recent/pinned rows stack identity above metadata because the sidebar
-                     is always narrow (~288-320px on desktop, full width on mobile) and
-                     those rows carry project + activity chips. Project-view rows have
-                     little metadata, so they keep the compact single-line layout. -->
-                <div class="{stacked ? 'flex items-center gap-2 min-h-11 min-w-0 lg:min-h-0' : 'contents'}">
-                <!-- Status dot -->
-                <span
-                  class="shrink-0 text-[10px]"
-                  style="color: {colorMap[session.status?.color] || colorMap.gray}"
-                  title={statusTitle(session)}
-                >●</span>
-
-                {#if editingName === session.name}
-                  <input
-                    bind:value={editValue}
-                    on:click|stopPropagation
-                    on:keydown|stopPropagation={(e) => {
-                      if (e.key === 'Enter') { e.target.blur(); submitRename(session) }
-                      else if (e.key === 'Escape') cancelRename()
-                    }}
-                    on:blur={() => {
-                      setTimeout(() => { if (editingName === session.name) cancelRename() }, 0)
-                    }}
-                    class="flex-1 bg-transparent text-gray-200 text-sm lg:text-xs font-mono outline-none border-b border-cyan-800 min-w-0"
-                    autofocus
-                  />
-                {:else}
-                  <button
-                    type="button"
-                    class="self-stretch flex flex-1 items-center min-w-0 truncate leading-none cursor-pointer text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-                    on:pointerenter={() => schedulePrewarm(session.name)}
-                    on:pointerleave={cancelPrewarm}
-                    on:pointerdown={() => firePrewarm(session.name)}
-                    on:click={() => selectSession(session)}
-                    on:dblclick|stopPropagation={() => startRename(session)}
-                    title="click to open, double-click to rename"
-                  >
-                    {session.display_name || session.name}
-                    {#if session.display_name && session.display_name !== session.name}
-                      <span class="text-gray-700 text-[10px] ml-1">({session.name})</span>
-                    {/if}
-                  </button>
-                {/if}
-                </div>
-                <div class="{stacked ? 'flex items-center gap-2 min-w-0 overflow-hidden pl-7 lg:pl-6' : 'contents'}">
-                {#if section.showProject && session.project_alias}
-                  <span class="text-[9px] min-w-0 truncate text-gray-600 border border-gray-800 px-1 rounded-sm" title={session.project_alias}>{session.project_alias}</span>
-                {/if}
-                {#if section.showActivity}
-                  {@const activity = relativeActivity(session, activityNow)}
-                  <time datetime={session.activity_at || ''} title={activity.label} aria-label={activity.label} class="text-[9px] text-gray-700 shrink-0">{activity.display}</time>
-                {/if}
-                <span
-                  class="hidden lg:inline text-[9px] shrink-0 uppercase tracking-wide px-1 py-px border border-gray-800 text-gray-600 rounded-sm"
-                  title={`Target: ${targetLabel(session)}`}
-                >{targetLabel(session)}</span>
-                {#if session.artifact_count > 0}
-                  <span class="text-cyan-500 text-[10px] shrink-0" title={`${session.artifact_count} artifact${session.artifact_count === 1 ? '' : 's'}`}>◆ {session.artifact_count}</span>
-                {/if}
-                {#each session.status?.badges || [] as badge}
-                  <span class="text-[10px] shrink-0" style="color: {colorMap[session.status?.color] || colorMap.gray}" title={statusTitle(session)}>{badge}</span>
-                {/each}
-                </div>
+      {#if visibleStarting.length}
+        <div role="list" aria-label="Starting" class="pt-3 pb-1 px-2">
+          {#each visibleStarting as start (start.name)}
+            <div role="listitem" class="rounded-md border px-2.5 py-1.5 {start.error ? 'border-rose-900/70 bg-rose-950/20' : 'border-[#1c4658] bg-[#102637]'}">
+              <div class="flex items-center gap-2 min-w-0">
+                {#if !start.error}<SidebarIcon name="bars" class="text-cyan-300 shrink-0" />{/if}
+                <span class="flex-1 min-w-0 truncate text-[13.5px] font-sans font-semibold text-gray-100" title={start.prompt}>{start.title}</span>
               </div>
-
-              <!-- Action buttons:
-                   Mobile (< lg): always visible, generous touch targets
-                   Desktop (≥ lg): invisible by default, fade in on group hover -->
-              <div class="
-                flex items-center gap-px pr-1
-                lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 lg:transition-opacity
-              ">
-                <button
-                  type="button"
-                  data-pin-session={session.name}
-                  on:click={() => handlePin(session, true)}
-                  disabled={!!pendingPins[session.name]}
-                  aria-pressed={!!session.pinned}
-                  aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${session.display_name || session.name}`}
-                  class="font-mono text-base lg:text-[11px] min-w-11 min-h-11 lg:min-w-7 lg:min-h-7 px-2 lg:px-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500 {session.pinned ? 'text-cyan-300 lg:opacity-100' : 'text-gray-700 hover:text-cyan-400'}"
-                  title={session.pinned ? 'unpin session' : 'pin session'}
-                ><span aria-hidden="true">{pendingPins[session.name] ? '…' : session.pinned ? '●' : '○'}</span></button>
-                {#if session.gatepost?.logs_url}
-                  <a
-                    href={session.gatepost.logs_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="
-                      font-mono text-emerald-600 hover:text-emerald-300 active:text-emerald-200
-                      text-sm lg:text-[10px]
-                      px-3 lg:px-1.5 py-4 lg:py-1.5
-                      transition-colors
-                    "
-                    title="Open Gatepost log viewer"
-                  >logs</a>
-                {/if}
-                {#if hasRoutes}
-                  <button
-                    on:click={() => expandedRoutes = expandedRoutes === session.name ? null : session.name}
-                    class="
-                      font-mono
-                      text-blue-600 hover:text-blue-300 active:text-blue-200
-                      text-sm lg:text-[10px]
-                      px-3 lg:px-1.5 py-4 lg:py-1.5
-                      transition-colors
-                    "
-                    title="services"
-                  >svc</button>
-                {/if}
-                <button
-                  on:click={() => handleDelete(session)}
-                  disabled={!!deletingSessions[session.name]}
-                  class="
-                    font-mono
-                    {deletingSessions[session.name]
-                      ? 'text-cyan-400 cursor-wait'
-                      : pendingDelete === session.name
-                        ? 'text-red-400'
-                        : 'text-red-700 hover:text-red-400 active:text-red-300'}
-                    text-lg lg:text-[10px]
-                    px-3 lg:px-1.5 py-4 lg:py-1.5
-                    transition-colors
-                  "
-                  title={deletingSessions[session.name] ? 'removing session…' : pendingDelete === session.name ? 'click again to confirm' : 'delete'}
-                  aria-label={deletingSessions[session.name] ? `removing ${session.name}` : pendingDelete === session.name ? `confirm delete ${session.name}` : `delete ${session.name}`}
-                >{deletingSessions[session.name] ? '…' : pendingDelete === session.name ? '!×' : '×'}</button>
+              <div class="flex items-center gap-1.5 min-w-0 mt-0.5 text-[11px] leading-4 font-mono text-[#8597b2]">
+                {#if start.project}<span class="shrink-0 max-w-[40%] truncate">{start.project}</span>{/if}
+                <SidebarIcon name="branch" size={13} class="shrink-0" />
+                <span class="truncate" title={start.name}>{start.name}</span>
               </div>
+              {#if start.error}
+                <p role="alert" class="mt-1 text-[12px] leading-[17px] font-sans text-rose-300 break-words">{start.error}</p>
+                <div class="flex gap-2 mt-1.5">
+                  <button type="button" on:click={() => retryStart(start)} class="min-h-11 lg:min-h-0 px-2.5 py-1 text-[11px] font-mono text-cyan-300 border border-cyan-900 hover:border-cyan-600 rounded-sm">edit and retry</button>
+                  <button type="button" on:click={() => dismissStart(start)} aria-label={`Discard ${start.title}`} class="min-h-11 lg:min-h-0 px-2.5 py-1 text-[11px] font-mono text-[#9daec5] border border-[#233044] hover:text-white rounded-sm">discard</button>
+                </div>
+              {:else}
+                <p class="mt-1 text-[12px] leading-[17px] font-sans text-cyan-200">Starting…</p>
+              {/if}
             </div>
-
-            <!-- Routes inline expansion -->
-            {#if expandedRoutes === session.name}
-              <div role="listitem" aria-label={`Services for ${session.display_name || session.name}`} class="bg-[#0d1117] border-b border-[#1e2d4a] pl-6 pr-3 py-2 space-y-1.5">
-                {#each Object.entries(routes) as [svc, url]}
-                  <a
-                    href={url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    on:click={(e) => openExternal(e, url)}
-                    class="flex items-center gap-2 text-[11px] font-mono hover:text-cyan-400 transition-colors"
-                  >
-                    <span class="text-gray-700">↗</span>
-                    <span class="text-gray-500">{svc}</span>
-                    <span class="text-gray-700 truncate">{url.replace('https://', '')}</span>
-                  </a>
-                {/each}
-                <button
-                  on:click={() => expandedRoutes = null}
-                  class="text-[10px] font-mono text-gray-700 hover:text-gray-500 mt-1 transition-colors"
-                >close ×</button>
-              </div>
-            {/if}
           {/each}
         </div>
+      {/if}
+      {#each sections as section (section.key)}
+        {@const folded = section.kind === 'pinned' && hidePinned}
+        {#if section.kind === 'pinned'}
+          {@const working = section.sessions.filter(isWorking).length}
+          {@const unread = section.sessions.filter(hasUnread).length}
+          <div class="pt-3 px-2">
+            <button
+              type="button"
+              on:click={togglePinned}
+              disabled={searchQuery.trim() !== ''}
+              aria-expanded={!folded}
+              aria-controls="section-pinned"
+              title={folded ? 'show pinned sessions' : 'fold pinned sessions away'}
+              class="w-full min-h-11 lg:min-h-0 flex items-center text-left rounded-sm enabled:hover:bg-[#162235] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            >
+              <span class="flex-1 min-w-0">{@render sectionHeading(section)}</span>
+              {#if folded}
+                {#if working}<span class="shrink-0 pl-2 text-[10px] font-mono text-cyan-300">{working} working</span>{/if}
+                {#if unread}<span class="shrink-0 pl-2 text-[10px] font-mono text-cyan-300">{unread} new</span>{/if}
+              {/if}
+              <SidebarIcon name="caret" size={14} class="ml-2 mr-1 text-[#8597b2] transition-transform {folded ? '' : 'rotate-90'}" />
+            </button>
+          </div>
+        {/if}
+        {#if !folded}
+          <div id={section.kind === 'pinned' ? 'section-pinned' : undefined} role="list" aria-label={section.label} class="{section.kind === 'pinned' ? '' : 'pt-3'} pb-1 px-2">
+            {#if section.kind !== 'pinned'}{@render sectionHeading(section)}{/if}
+            {#each section.sessions as session (session.name)}
+              {@render sessionRow(session, section)}
+            {/each}
+          </div>
+        {/if}
       {/each}
     {/if}
   </div>
+
+  {#each readyOffers as offer (offer.session.name)}
+    <div role="status" class="shrink-0 flex items-center gap-2 mx-2 mb-2 pl-3 pr-1.5 py-1 rounded-md border border-[#2b6f86] bg-[#0f2a36] text-[12.5px] font-sans text-cyan-50">
+      <span class="flex-1 min-w-0 truncate" title={offer.title}>{offer.title} is ready</span>
+      <button type="button" on:click={() => openReady(offer)} class="shrink-0 min-h-11 lg:min-h-0 px-3 lg:px-2.5 lg:py-1 rounded-sm font-mono text-[11px] font-bold text-cyan-300 hover:text-white border border-cyan-800 hover:border-cyan-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300">Open</button>
+      <button type="button" on:click={() => dismissReady(offer.session.name)} aria-label={`Dismiss ${offer.title} is ready`} class="shrink-0 min-h-11 min-w-11 lg:min-h-0 lg:min-w-0 px-1.5 text-[#8597b2] hover:text-white">×</button>
+    </div>
+  {/each}
+
+  {#if undoOffer}
+    <!-- The bar appears already filled, which screen readers do not announce
+         for a status region, so the announcement goes through liveMessage and
+         this region is silent. It stays while the pointer or focus is on it. -->
+    <div role="status" aria-live="off"
+      on:pointerenter={() => undoHeld = true} on:pointerleave={() => undoHeld = false}
+      on:focusin={() => undoHeld = true} on:focusout={() => undoHeld = false}
+      class="shrink-0 flex items-center gap-2 mx-2 mb-2 pl-3 pr-1.5 py-1 rounded-md border border-[#2b6f86] bg-[#0f2a36] text-[12.5px] font-sans text-cyan-50 shadow-[0_6px_18px_rgba(0,0,0,0.35)]">
+      <span class="flex-1 min-w-0 truncate" title={undoOffer.message}>{undoOffer.message}</span>
+      <button
+        type="button"
+        bind:this={undoButtonEl}
+        on:click={handleUndo}
+        on:keydown={handleUndoKeydown}
+        on:keyup={handleUndoKeyup}
+        class="shrink-0 min-h-11 lg:min-h-0 px-3 lg:px-2.5 lg:py-1 rounded-sm font-mono text-[11px] font-bold text-cyan-300 hover:text-white border border-cyan-800 hover:border-cyan-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"
+      >Undo</button>
+    </div>
+  {/if}
+
+  <!-- Shelves: sessions that do not need you right now, one open at a time -->
+  {#if shelves.length}
+    <div class="shrink-0 border-t border-[#2b3950] bg-[#0d1420] px-2 shadow-[0_-8px_22px_rgba(3,9,22,0.15)]" role="group" aria-label="Shelves">
+      {#each shelves as shelf (shelf.key)}
+        <button
+          type="button"
+          on:click={() => toggleShelf(shelf.kind)}
+          aria-expanded={openShelf === shelf.kind}
+          aria-controls={`shelf-${shelf.kind}`}
+          class="w-full flex items-center gap-2.5 min-h-11 px-2 text-left text-[13px] font-sans font-medium text-[#ccdaed] border-b border-[#1b2739] last:border-b-0 hover:bg-[#162235] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+        >
+          <SidebarIcon name={sectionIcons[shelf.kind]} class={shelf.kind === 'working' ? 'text-cyan-300' : shelf.kind === 'background' ? 'text-violet-300' : 'text-[#9daec5]'} still={shelf.sessions.length === 0} />
+          <span class="font-sans">{shelf.label}</span>
+          {#if shelf.unread > 0}
+            <span class="text-[10px] font-mono text-cyan-300" title={`${shelf.unread} with something new`}>{shelf.unread} new</span>
+          {/if}
+          <span class="ml-auto min-w-7 px-1.5 rounded-[5px] bg-[#213047] text-center text-[11px] leading-[18px] font-mono text-[#c2d0e6]">{shelf.sessions.length}</span>
+          <SidebarIcon name="caret" class="text-[#8597b2] transition-transform {openShelf === shelf.kind ? 'rotate-90' : ''}" />
+        </button>
+        {#if openShelf === shelf.kind}
+          <div id={`shelf-${shelf.kind}`} role="list" aria-label={shelf.label} class="max-h-[min(32vh,320px)] overflow-y-auto pb-1">
+            {#each shelf.sessions as session (session.name)}
+              {@render sessionRow(session, shelf)}
+            {:else}
+              <p class="px-3 py-3 text-[13px] font-sans text-[#9daec5]">
+                {shelf.kind === 'working' ? 'No agents are running.' : shelf.kind === 'background' ? 'No agent-created sessions.' : shelf.kind === 'snoozed' ? 'Nothing is snoozed.' : 'Nothing marked done yet.'}
+              </p>
+            {/each}
+          </div>
+        {/if}
+      {/each}
+    </div>
+  {/if}
 
   <!-- Status legend -->
   {#if showStatusHelp}
     <div class="border-t border-[#1e2d4a] bg-[#080c16] px-3 py-3 text-[10px] font-mono text-gray-500 shrink-0 space-y-2">
       <div class="flex items-center justify-between text-gray-400">
-        <span class="uppercase tracking-wider">status colors</span>
+        <span class="uppercase tracking-wider">sections and badges</span>
         <button on:click={() => showStatusHelp = false} class="text-gray-700 hover:text-gray-400">×</button>
       </div>
       <div class="grid grid-cols-1 gap-1.5">
-        <div><span class="text-orange-500">● ! attention</span> — explicitly flagged</div>
-        <div><span class="text-cyan-500">● new ◆</span> — unseen artifacts</div>
-        <div><span class="text-red-500">● ⚠ repair</span> — missing/inaccessible worktree or unknown git state</div>
-        <div><span class="text-yellow-500">● ± dirty</span> — uncommitted, untracked, or unpushed work</div>
-        <div><span class="text-green-500">● ▶ active</span> — tmux/editor/recent activity</div>
-        <div><span class="text-gray-500">● 🧹 cleanup</span> — full scan verified safe to prune</div>
-        <div><span class="text-gray-500">● scan</span> — old/stopped in fast list, not git-verified yet</div>
+        <div><span class="text-amber-300">Needs you</span> — finished a turn, asked, failed or flagged. A question stays until answered or dismissed.</div>
+        <div><span class="text-cyan-300">Working</span> — an agent is running. <span class="text-violet-300">Background</span> — created by an agent. <span class="text-gray-300">Done</span> — filed; work kept.</div>
+        <div><span class="text-cyan-500">new ◆</span> — unseen artifacts</div>
+        <div><span class="text-red-500">⚠ repair</span> — missing/inaccessible worktree or unknown git state</div>
+        <div><span class="text-yellow-500">± dirty</span> — uncommitted, untracked, or unpushed work</div>
+        <div><span class="text-green-500">▶ active</span> — tmux/editor/recent activity</div>
+        <div><span class="text-gray-500">🧹 cleanup</span> — full scan verified safe to prune</div>
+        <div><span class="text-gray-500">scan</span> — old/stopped in fast list, not git-verified yet</div>
       </div>
       <div class="pt-1 border-t border-[#1e2d4a] text-gray-600">
         Target chips show <span class="text-gray-400">host</span>, <span class="text-gray-400">docker</span>, or <span class="text-gray-400">gatepost</span>. Gatepost sessions with logs expose a <span class="text-emerald-500">logs</span> link.
+      </div>
+      <div class="pt-1 border-t border-[#1e2d4a] text-gray-600">
+        <a href="/ui/classic" class="text-cyan-500 hover:text-cyan-300 underline" aria-label="Switch to the classic UI">classic UI</a>
+        — the sidebar from before the inbox, for this browser. Come back with <span class="text-gray-400">/ui/new</span>.
       </div>
     </div>
   {/if}
 
   <!-- Key hint bar (desktop only) -->
   <div class="hidden lg:flex items-center gap-4 px-3 h-7 border-t border-[#1e2d4a] text-[10px] font-mono text-gray-700 shrink-0 select-none">
-    <button on:click={() => showStatusHelp = !showStatusHelp} class="text-gray-600 hover:text-cyan-400 border border-[#1e2d4a] px-1 leading-none" title="status color legend">?</button>
+    <button on:click={() => showStatusHelp = !showStatusHelp} aria-expanded={showStatusHelp} aria-label="what the sections and badges mean" class="text-gray-600 hover:text-cyan-400 border border-[#1e2d4a] px-1 leading-none" title="what the sections and badges mean">?</button>
     <span>↑↓ nav</span>
     <span>⏎ open</span>
     <span>/ search</span>
@@ -806,8 +1264,288 @@
 
 </div>
 
+{#snippet sectionHeading(section)}
+  <div aria-hidden={section.kind === 'pinned' ? undefined : 'true'} class="flex items-center gap-2 px-2 {section.kind === 'pinned' ? 'py-1' : 'pb-1.5'} text-[11px] font-mono font-bold uppercase tracking-[0.14em] select-none
+    {section.kind === 'needs' ? 'text-amber-300' : section.kind === 'pinned' || section.kind === 'open' ? 'text-cyan-300' : 'text-[#9daec5]'}">
+    <SidebarIcon name={sectionIcons[section.kind] || 'folder'} size={14} still />
+    <span>{section.label}</span>
+    <span class="px-1.5 rounded-[5px] text-[11px] leading-[18px] font-medium tracking-normal
+      {section.kind === 'needs' ? 'bg-[#392b20] text-amber-300' : section.kind === 'pinned' ? 'bg-[#102e3b] text-cyan-300' : 'bg-[#213047] text-[#c2d0e6]'}"
+      class:hidden={section.kind === 'open'}>{section.sessions.length}</span>
+    <span class="flex-1 h-px bg-[#233044]"></span>
+  </div>
+{/snippet}
+
+{#snippet sessionRow(session, section)}
+  {@const isActive = session.name === activeSessionName}
+  {@const isKbSelected = displayOrdered[selectedIndex]?.name === session.name}
+  {@const kbHighlight = showKbCursor && isKbSelected}
+  {@const routes = allRoutes(session)}
+  {@const hasRoutes = Object.keys(routes).length > 0}
+  {@const snoozed = isSnoozed(session)}
+  {@const needsYou = !snoozed && needsOwner(session)}
+  {@const reason = needsYou || hasUnread(session) ? attentionLabel(session) : ''}
+  {@const reasonStyle = reasonStyles[session.attention_kind] || reasonStyles.manual}
+  {@const working = isWorking(session)}
+  {@const activity = relativeActivity(session, activityNow)}
+  <!-- Recent-view rows stack the title above project, branch and reason. Project-view
+       rows carry little metadata, so they stay on one compact line. -->
+  {@const stacked = section.showProject || section.showActivity}
+  <div
+    class="group relative flex items-stretch rounded-md border transition-colors
+      {isActive ? 'border-[#1c4658] bg-linear-to-r from-[#123242] to-[#102637]'
+        : kbHighlight ? 'border-[#2b3950] bg-[#162235]'
+        : 'border-transparent hover:bg-[#162235]'}"
+    class:flag-flash={session.name === flashSession}
+    role="listitem"
+    aria-current={isActive ? 'true' : undefined}
+  >
+    {#if isActive}<span aria-hidden="true" class="absolute -left-px top-2 bottom-2 w-[3px] rounded-sm bg-cyan-400"></span>{/if}
+    <!-- A click anywhere in the row's text opens it; buttons and links in it
+         keep their own job. The title button stays the keyboard target. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="flex-1 min-w-0 pl-2.5 pr-1 py-1.5 cursor-pointer" on:click={event => openFromRow(event, session)}>
+      <div class="flex items-center gap-2 min-h-11 lg:min-h-0 min-w-0">
+        {#if editingName === session.name}
+          <input
+            bind:value={editValue}
+            on:click|stopPropagation
+            on:keydown|stopPropagation={(e) => {
+              if (e.key === 'Enter') { e.target.blur(); submitRename(session) }
+              else if (e.key === 'Escape') cancelRename()
+            }}
+            on:blur={() => {
+              setTimeout(() => { if (editingName === session.name) cancelRename() }, 0)
+            }}
+            aria-label={`Rename ${session.display_name || session.name}`}
+            class="flex-1 bg-transparent text-gray-100 text-sm font-sans outline-none border-b border-cyan-700 min-w-0"
+            autofocus
+          />
+        {:else}
+          <button
+            type="button"
+            class="self-stretch flex flex-1 items-center min-w-0 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            data-session-row={session.name}
+            on:pointerenter={() => schedulePrewarm(session.name)}
+            on:pointerleave={cancelPrewarm}
+            on:pointerdown={() => firePrewarm(session.name)}
+            on:click={() => selectSession(session)}
+            on:dblclick|stopPropagation={() => startRename(session)}
+            title="click to open, double-click to rename"
+          >
+            <span class="truncate font-sans text-sm leading-[19px] font-medium {isActive ? 'text-[#a4f2ff]' : 'text-[#e9eff9]'}">{session.display_name || session.name}</span>
+          </button>
+        {/if}
+        <span class="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-[#8597b2]">
+          {#if working}<SidebarIcon name="bars" class="text-cyan-300" /><span class="sr-only">Working</span>{/if}
+          <!-- A snoozed row says when it comes back in every view; other rows
+               show how long ago they were active in the Recent view. -->
+          {#if snoozed}
+            <span class="text-violet-300">{snoozeLabel(session.snoozed_until, new Date(activityNow))}</span>
+          {:else if section.showActivity}
+            <time datetime={session.activity_at || ''} title={activity.label} aria-label={activity.label}>{activity.short}</time>
+          {/if}
+          {#if !stacked}
+            <span class="hidden lg:inline uppercase tracking-wide text-[9px] px-1 border border-[#233044] rounded-sm" title={`Target: ${targetLabel(session)}`}>{targetLabel(session)}</span>
+            {#if session.artifact_count > 0}
+              <span class="text-cyan-400" title={`${session.artifact_count} artifact${session.artifact_count === 1 ? '' : 's'}`}>◆ {session.artifact_count}</span>
+            {/if}
+            {#each session.status?.badges || [] as badge}
+              <span style="color: {colorMap[session.status?.color] || colorMap.gray}" title={statusTitle(session)}>{badge}</span>
+            {/each}
+          {/if}
+        </span>
+      </div>
+      {#if stacked}
+      <div class="flex items-center gap-1.5 min-w-0 mt-0.5 text-[11px] leading-4 font-mono text-[#8597b2]">
+        {#if session.agent_created}
+          <span class="flex items-center gap-1 shrink-0 text-[10px] text-violet-300" title="Created by an agent"><SidebarIcon name="bot" size={13} />agent</span>
+        {/if}
+        {#if section.showProject && session.project_alias}
+          <span class="shrink-0 max-w-[40%] truncate" title={session.project_alias}>{session.project_alias}</span>
+        {/if}
+        <SidebarIcon name="branch" size={13} class="shrink-0" />
+        <span class="truncate" title={session.name}>{session.name}</span>
+        <span class="hidden lg:inline shrink-0 uppercase tracking-wide text-[9px] px-1 border border-[#233044] rounded-sm" title={`Target: ${targetLabel(session)}`}>{targetLabel(session)}</span>
+        {#if session.artifact_count > 0}
+          <span class="shrink-0 text-cyan-400" title={`${session.artifact_count} artifact${session.artifact_count === 1 ? '' : 's'}`}>◆ {session.artifact_count}</span>
+        {/if}
+        {#if !reason}
+          {#each session.status?.badges || [] as badge}
+            <span class="shrink-0" style="color: {colorMap[session.status?.color] || colorMap.gray}" title={statusTitle(session)}>{badge}</span>
+          {/each}
+        {/if}
+      </div>
+      {/if}
+      {#if session.done_at && session.done_reason}
+        <!-- Filed by DevX, not the owner: say why, and offer to keep it. -->
+        <div class="flex items-start gap-1.5 min-w-0 mt-1 text-[12.5px] leading-[17px] font-sans text-[#9daec5]">
+          <SidebarIcon name="ok" size={13} class="shrink-0 mt-0.5" />
+          <span class="line-clamp-2 min-w-0" title={`Filed automatically: ${session.done_reason}`}>{session.done_reason}</span>
+          <span class="shrink-0 ml-auto">
+            <button
+              type="button"
+              on:click={event => handleKeep(session, event)}
+              aria-label={`Keep ${session.display_name || session.name}`}
+              title="reopen, and never file this session automatically"
+              class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            >keep</button>
+          </span>
+        </div>
+      {/if}
+      {#if reason}
+        <div class="flex items-start gap-1.5 min-w-0 mt-1 text-[12.5px] leading-[17px] font-sans {reasonStyle.color}">
+          <SidebarIcon name={reasonStyle.icon} size={13} class="shrink-0 mt-0.5" />
+          <span class="line-clamp-2 min-w-0" title={reason}>{reason}</span>
+          {#if session.attention_seen}<span class="shrink-0 text-[10px] font-mono text-[#8597b2]" title="You opened this; it stays until answered or dismissed">seen</span>{/if}
+          <span class="shrink-0 ml-auto flex items-center gap-1.5">
+            {#if needsYou}
+              <!-- Phones only: the row has no room for a snooze button there. -->
+              <button
+                type="button"
+                on:click={event => toggleSnoozeMenu(session, event)}
+                aria-expanded={snoozeMenuFor === session.name}
+                aria-label={`Snooze ${session.display_name || session.name}`}
+                class="lg:hidden min-h-11 px-2 text-[11px] font-mono text-violet-200 hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+              >snooze</button>
+            {/if}
+            {#if handoffWaiting(session)}
+              <button
+                type="button"
+                on:click={() => reviewHandoff(session.name)}
+                aria-label={`Review handoff from ${session.display_name || session.name}`}
+                title="check the prompt, then start it in a new session"
+                class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-cyan-300 hover:text-white border border-cyan-900 rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+              >review</button>
+            {/if}
+            {#if staysUntilAnswered(session)}
+              <button
+                type="button"
+                on:click={event => handleDismiss(session, event)}
+                aria-label={`Dismiss ${session.display_name || session.name}`}
+                class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+              >dismiss</button>
+            {/if}
+          </span>
+        </div>
+      {/if}
+    </div>
+
+    <!-- Actions: always visible on mobile. On desktop they appear on hover or focus;
+         in stacked rows they float over the metadata line so the title keeps the
+         full width, and that line holds no click target for them to cover. -->
+    <div class="flex items-center gap-px pr-1 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 lg:transition-opacity
+      {stacked ? 'lg:absolute lg:right-1 lg:top-[23px] lg:pr-0 lg:rounded lg:bg-[#1a283b] lg:shadow-[0_0_0_1px_#2b3950]' : ''}">
+      <!-- A snoozed session ignores its pin, and on a phone there is room for
+           three 44px actions beside the name, so Wake takes the pin's place. -->
+      {#if !snoozed}
+      <button
+        type="button"
+        data-pin-session={session.name}
+        on:click={() => handlePin(session, true)}
+        disabled={!!pendingPins[session.name]}
+        aria-pressed={!!session.pinned}
+        aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${session.display_name || session.name}`}
+        class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500 {session.pinned ? 'text-cyan-300' : 'text-[#8597b2] hover:text-cyan-300'}"
+        title={session.pinned ? 'unpin session' : 'pin session'}
+      >{#if pendingPins[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="pin" size={14} />{/if}</button>
+      {/if}
+      <button
+        type="button"
+        on:click={event => handleDone(session, event)}
+        disabled={!!pendingDone[session.name]}
+        aria-label={`${session.done_at ? 'Reopen' : 'Mark done'} ${session.display_name || session.name}`}
+        class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-emerald-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+        title={session.done_at ? 'reopen (move back to Recent)' : 'mark done (keeps the worktree and branch)'}
+      >{#if pendingDone[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name={session.done_at ? 'reset' : 'ok'} size={14} />{/if}</button>
+      {#if snoozed}
+        <button
+          type="button"
+          on:click={event => handleWake(session, event)}
+          aria-label={`Wake ${session.display_name || session.name}`}
+          class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded text-violet-300 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+          title="wake now (move back to the list)"
+        ><SidebarIcon name="bell" size={14} /></button>
+      {:else}
+        <button
+          type="button"
+          on:click={event => toggleSnoozeMenu(session, event)}
+          aria-expanded={snoozeMenuFor === session.name}
+          aria-label={`Snooze ${session.display_name || session.name}`}
+          class="hidden lg:grid place-items-center lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-violet-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+          title="snooze (hide until a time; a question or error wakes it)"
+        ><SidebarIcon name="moon" size={14} /></button>
+      {/if}
+      {#if session.gatepost?.logs_url}
+        <a
+          href={session.gatepost.logs_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-mono text-emerald-500 hover:text-emerald-300 text-sm lg:text-[10px] px-3 lg:px-1.5 py-3 lg:py-1 transition-colors"
+          title="Open Gatepost log viewer"
+        >logs</a>
+      {/if}
+      {#if hasRoutes}
+        <button
+          on:click={() => expandedRoutes = expandedRoutes === session.name ? null : session.name}
+          class="font-mono text-blue-400 hover:text-blue-200 text-sm lg:text-[10px] px-3 lg:px-1.5 py-3 lg:py-1 transition-colors"
+          title="services"
+        >svc</button>
+      {/if}
+      <button
+        type="button"
+        on:click={() => handleDelete(session)}
+        disabled={!!deletingSessions[session.name]}
+        class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500
+          {deletingSessions[session.name] ? 'text-cyan-400 cursor-wait'
+            : pendingDelete === session.name ? 'text-red-300 bg-red-950/70 ring-1 ring-red-500/60'
+            : 'text-[#8597b2] hover:text-red-400'}"
+        title={deletingSessions[session.name] ? 'removing session…' : pendingDelete === session.name ? 'click again to delete (removes the worktree)' : 'delete session (asks again first)'}
+        aria-label={deletingSessions[session.name] ? `removing ${session.name}` : pendingDelete === session.name ? `confirm delete ${session.name}` : `delete ${session.name}`}
+      >{#if deletingSessions[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="trash" size={14} />{/if}</button>
+    </div>
+  </div>
+
+  {#if snoozeMenuFor === session.name}
+    <div role="listitem" class="contents"><div role="group" aria-label={`Snooze ${session.display_name || session.name} until`} class="flex flex-wrap items-center gap-1.5 mx-1 mb-1 px-2 py-1.5 rounded-md border border-[#2b3950] bg-[#111b2b]">
+      <span class="text-[11px] font-mono text-[#8597b2]" aria-hidden="true">until</span>
+      {#each snoozeOptions as option (option.key)}
+        <button
+          type="button"
+          on:click={event => handleSnooze(session, option, event)}
+          title={snoozeLabel(option.until.toISOString())}
+          class="min-h-11 lg:min-h-0 px-2.5 py-1 rounded-sm border border-[#2b3950] text-[11px] font-mono text-violet-200 hover:text-white hover:border-violet-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+        >{option.label}</button>
+      {/each}
+      <button type="button" on:click={closeSnoozeMenu} class="ml-auto min-h-11 lg:min-h-0 px-2 py-1 text-[11px] font-mono text-[#8597b2] hover:text-white">cancel</button>
+    </div></div>
+  {/if}
+
+  {#if expandedRoutes === session.name}
+    <div role="listitem" aria-label={`Services for ${session.display_name || session.name}`} class="bg-[#0d1117] border-b border-[#1e2d4a] pl-6 pr-3 py-2 space-y-1.5">
+      {#each Object.entries(routes) as [svc, url]}
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          on:click={(e) => openExternal(e, url)}
+          class="flex items-center gap-2 text-[11px] font-mono hover:text-cyan-400 transition-colors"
+        >
+          <span class="text-gray-700">↗</span>
+          <span class="text-gray-500">{svc}</span>
+          <span class="text-gray-700 truncate">{url.replace('https://', '')}</span>
+        </a>
+      {/each}
+      <button
+        on:click={() => expandedRoutes = null}
+        class="text-[10px] font-mono text-gray-700 hover:text-gray-500 mt-1 transition-colors"
+      >close ×</button>
+    </div>
+  {/if}
+{/snippet}
+
 {#if showNewSession}
-  <NewSessionModal on:close={() => showNewSession = false} on:created={handleCreated} />
+  <NewSessionModal initial={newSessionInitial} on:close={closeNewSession} on:created={handleCreated} on:started={handleStarted} />
 {/if}
 
 <style>

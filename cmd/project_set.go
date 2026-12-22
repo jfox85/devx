@@ -19,6 +19,7 @@ Available keys:
   description      - Description of the project
   default-branch   - Default branch for new sessions (e.g., main, master)
   auto-pull        - Automatically pull from origin when creating sessions (true/false)
+  no-worktree      - Run new sessions directly in the project directory, without a git worktree (true/false)
 
 Examples:
   devx project set myapp auto-pull true
@@ -62,11 +63,25 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("auto-pull must be true or false")
 			}
+			if boolValue && project.NoWorktree {
+				return fmt.Errorf("auto-pull cannot be enabled for a no-worktree project")
+			}
 			project.AutoPullOnCreate = boolValue
 			fmt.Printf("Set project '%s' auto-pull to: %v\n", alias, boolValue)
 
+		case "no-worktree":
+			boolValue, err := strconv.ParseBool(strings.ToLower(value))
+			if err != nil {
+				return fmt.Errorf("no-worktree must be true or false")
+			}
+			if boolValue && project.AutoPullOnCreate {
+				return fmt.Errorf("disable auto-pull before enabling no-worktree")
+			}
+			project.NoWorktree = boolValue
+			fmt.Printf("Set project '%s' no-worktree to: %v (applies to new sessions)\n", alias, boolValue)
+
 		default:
-			return fmt.Errorf("unknown configuration key: %s\n\nAvailable keys: name, description, default-branch, auto-pull", key)
+			return fmt.Errorf("unknown configuration key: %s\n\nAvailable keys: name, description, default-branch, auto-pull, no-worktree", key)
 		}
 
 		// Save the updated registry

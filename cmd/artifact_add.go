@@ -94,11 +94,14 @@ func runArtifactAdd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if artifactAddFlags.focus {
-		if err := session.SetAttentionFlagWithSource(sess.Name, "New artifact: "+artifactAddFlags.title, "artifact"); err != nil {
+		applied, err := session.FlagAttention(sess.Name, "New artifact: "+artifactAddFlags.title, "artifact", "")
+		if err != nil {
 			// Non-fatal: sessions.json may be read-only inside a container.
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not set attention flag: %v\n", err)
 		}
-		notifyWebServer(sess.Name, true, "New artifact: "+artifactAddFlags.title)
+		// A session already waiting on a question keeps that flag; the
+		// artifact still shows as unread, so only ask the browser to reload.
+		notifyWebServer(sess.Name, applied, "New artifact: "+artifactAddFlags.title)
 		notifyArtifactWebServer(sess.Name, added.ID)
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), artifactpkg.WebPath(sess.Name, added.File))
