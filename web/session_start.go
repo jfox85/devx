@@ -504,7 +504,6 @@ func (s *Server) sendFirstPrompt(ctx context.Context, name, prompt string, state
 	noCommands := 0
 	history := promptHistory{}
 	for time.Now().Before(deadline) {
-		attempt := time.Now()
 		outcome := tryFirstPrompt(ctx, name, prompt, history)
 		// A bridge that answers 404 to a command has no command route. A few
 		// in a row is the answer, not something to keep posting the prompt at.
@@ -517,8 +516,8 @@ func (s *Server) sendFirstPrompt(ctx context.Context, name, prompt string, state
 		}
 		switch outcome {
 		case promptSent:
-			// Show the session as working at once; the agent's own hooks take over from here.
-			_ = session.NoteTurnStarted(name, attempt)
+			// The agent's hooks report the turn. DevX does not mark it working
+			// itself: without hooks nothing would ever clear that mark.
 			state.set(firstPromptSent, "")
 			return
 		case promptUncertain:

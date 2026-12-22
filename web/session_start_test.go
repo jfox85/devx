@@ -173,8 +173,7 @@ func TestStartSessionNamesCreatesAndSendsThePrompt(t *testing.T) {
 	if f.tmux.Load() != 1 {
 		t.Fatalf("tmux started %d times, want 1", f.tmux.Load())
 	}
-	// The agent shows as working at once, and the model title replaces the
-	// prompt-derived one.
+	// The model title replaces the prompt-derived one.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		store, err := session.LoadSessions()
@@ -182,7 +181,12 @@ func TestStartSessionNamesCreatesAndSendsThePrompt(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := store.Sessions[body["name"]]
-		if got != nil && !got.WorkingSince.IsZero() && got.DisplayName == "Login redirect loop fix" {
+		if got != nil && got.DisplayName == "Login redirect loop fix" {
+			// This agent has no hooks to say when it stops, so a working mark
+			// from DevX would never be cleared.
+			if !got.WorkingSince.IsZero() || !got.LastTurnAt.IsZero() {
+				t.Fatalf("DevX marked a turn it cannot see the end of: %+v", got)
+			}
 			break
 		}
 		if time.Now().After(deadline) {
