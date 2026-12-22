@@ -16,7 +16,8 @@ import (
 const piChatFileBytes = 25 << 20
 
 // Chat replies often link local files (agy writes [plan.md](file:///…)). The
-// chat may preview only files under the session worktree, or, for agy, under
+// chat may preview only files under the session worktree (or the folder a
+// no-worktree session runs in), or, for agy, under
 // its current conversation folder (where agy keeps plans, walkthroughs and
 // screenshots). Everything else stays a plain path in the message.
 var piChatFileTypes = map[string]string{
@@ -44,6 +45,9 @@ var agyBrainDir = func() string {
 // piChatFileRoots lists the directories a chat may preview files from.
 func piChatFileRoots(conn *piChatConnection) []string {
 	roots := []string{conn.registry.Worktree}
+	if conn.workDir != "" {
+		roots = append(roots, conn.workDir)
+	}
 	if conn.registry.Agent == "agy" && piChatStableID.MatchString(conn.registry.SessionID) {
 		if brain := agyBrainDir(); brain != "" {
 			roots = append(roots, filepath.Join(brain, conn.registry.SessionID))
