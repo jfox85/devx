@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -31,6 +32,9 @@ func useBuiltDevx(t *testing.T) {
 			return
 		}
 		builtDevx.path = filepath.Join(dir, "devx")
+		if runtime.GOOS == "windows" {
+			builtDevx.path += ".exe" // Windows only runs files with an extension
+		}
 		cmd := exec.Command("go", "build", "-o", builtDevx.path, "github.com/jfox85/devx")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			builtDevx.err = fmt.Errorf("%v: %s", err, out)

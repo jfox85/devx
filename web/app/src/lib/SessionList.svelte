@@ -303,8 +303,8 @@
         load({ background: true })
       },
       onLateSent() {
-        // Only if the owner has not started editing or sent it themselves.
-        if (undeliveredPrompts.get(start.name) === start.prompt) undeliveredPrompts.clear(start.name)
+        // The composer takes it back out, unless the owner has edited it.
+        undeliveredPrompts.retract(start.name, start.prompt)
         showNotice(`${start.title}: the prompt reached the agent after all.`, 12_000)
         load({ background: true })
       },

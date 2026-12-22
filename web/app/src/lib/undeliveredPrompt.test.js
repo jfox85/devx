@@ -102,3 +102,18 @@ test('a prompt the owner sent while the start was still trying is not handed bac
   prompts.set('b', 'one')
   assert.equal(prompts.get('b'), 'one')
 })
+
+test('a prompt confirmed late is taken back out of the draft that copied it, once', () => {
+  const storage = fakeStorage(), told = []
+  const prompts = createUndeliveredPrompts(storage, name => told.push(name))
+  prompts.set('s', 'Fix it', { unconfirmed: true })
+  prompts.clear('s') // a composer copied it
+  prompts.retract('s', 'Fix it')
+  assert.deepEqual(told, ['s', 's'])
+  assert.equal(prompts.get('s'), '') // never offered again
+  assert.equal(prompts.takeBack('s', 'Fix it, but better'), false) // edited: kept
+  // Another page load, when that composer is next shown.
+  const later = createUndeliveredPrompts(storage)
+  assert.equal(later.takeBack('s', 'Fix it\n'), true)
+  assert.equal(later.takeBack('s', 'Fix it'), false)
+})

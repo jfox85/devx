@@ -391,6 +391,12 @@
   // or conversation: say so before the owner sends it again.
   let undeliveredWarning = false
   function takeUndelivered() {
+    if ($chat.binding && undeliveredPrompts.takeBack(sessionName, $chat.draft)) {
+      chat.setDraft('')
+      undeliveredWarning = false
+      tick().then(autoGrow)
+      return
+    }
     const waiting = undeliveredPrompts.get(sessionName)
     if (!waiting || !$chat.binding || $chat.draft) return
     undeliveredWarning = undeliveredPrompts.unconfirmed(sessionName)

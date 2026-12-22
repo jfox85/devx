@@ -38,7 +38,7 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
     save()
   }
 
-  const offered = name => (entries[name] && !entries[name].held ? entries[name] : null)
+  const offered = name => (entries[name] && !entries[name].held && !entries[name].retracted ? entries[name] : null)
 
   return {
     // get is the prompt waiting to be shown in this session's composer.
@@ -64,6 +64,22 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
       announce(name)
     },
     clear: drop,
+    // retract: the agent got this prompt after all. A composer may already
+    // have copied it into its draft, so the text is remembered until that
+    // composer has taken it back out (it may not be on screen now).
+    retract(name, prompt) {
+      if (!name || !prompt) return
+      entries = { ...entries, [name]: { prompt, retracted: true } }
+      save()
+      announce(name)
+    },
+    // takeBack reports whether draft is exactly a retracted prompt, once.
+    takeBack(name, draft) {
+      const entry = entries[name]
+      if (!entry?.retracted || entry.prompt.trim() !== String(draft || '').trim()) return false
+      drop(name)
+      return true
+    },
     // sent: the owner sent this text in that session. If it is the waiting
     // prompt, nothing waits any more.
     sent(name, text) {

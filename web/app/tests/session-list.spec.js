@@ -1628,3 +1628,27 @@ test('Enter on a button in the start box presses that button, and confirming a p
   await dialog.locator('#session-prompt').fill('Port the ToneClone fix')
   await expect(dialog.locator('#session-project')).toHaveValue('nibit')
 })
+
+test('a prompt handed back and then confirmed late leaves the composer again', async ({ page }) => {
+  await page.clock.install()
+  const dialog = await openNewSession(page)
+  await mockStartAPI(page)
+  let state = 'starting'
+  await page.route('**/api/sessions/start-status*', route => route.fulfill({ json: { name: 'fix-login-redirect', state, message: '' } }))
+  await dialog.locator('#session-prompt').fill('Fix the login redirect')
+  await dialog.getByRole('button', { name: 'start', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  const composer = page.getByRole('textbox', { name: 'terminal input composer' }).filter({ visible: true })
+  // Past the point where the page stops waiting and hands the prompt back.
+  await expect(async () => {
+    await page.clock.runFor(10_000)
+    await expect(composer).toHaveValue('Fix the login redirect', { timeout: 200 })
+  }).toPass({ timeout: 25_000 })
+  await expect(page.getByText('this may already have been sent')).toBeVisible()
+  state = 'sent'
+  await expect(async () => {
+    await page.clock.runFor(10_000)
+    await expect(composer).toHaveValue('', { timeout: 200 })
+  }).toPass({ timeout: 15_000 })
+  await expect(page.getByText('this may already have been sent')).toHaveCount(0)
+})

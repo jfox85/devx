@@ -40,6 +40,12 @@
     return !(typeof window !== 'undefined' && window.matchMedia?.('(min-width: 1024px)').matches)
   }
   function takeUndelivered() {
+    if (undeliveredPrompts.takeBack(sessionName, text)) {
+      text = ''
+      showSendingWarning = false
+      tick().then(autoGrow)
+      return
+    }
     const waiting = undeliveredPrompts.get(sessionName)
     if (!waiting || text.trim() || !canTakeUndelivered()) return
     // DevX could not tell whether the agent got it: say so before a resend.
