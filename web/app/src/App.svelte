@@ -196,10 +196,11 @@
   // working, so without this "next" could lead straight back to them. A
   // newer flag on the same session brings it back.
   let answered = {}
-  $: candidates = allSessions.filter(item => !(item.name in answered) || (item.attention_at || '') !== answered[item.name])
+  // The session being left stays in the list: its row is where "next" starts.
+  const stillWaiting = (sessions, done, from) => sessions.filter(item => item.name === from || !(item.name in done) || (item.attention_at || '') !== done[item.name])
   // The session to open after answering the one that is open: the next row of
   // Needs you. null when nothing else is waiting.
-  $: nextSession = nextNeedingYou(candidates, activeSession?.name || null)
+  $: nextSession = nextNeedingYou(stillWaiting(allSessions, answered, activeSession?.name), activeSession?.name || null)
 
   // Opens the next session that needs you, after a composer in `from` had its
   // prompt accepted. Nothing happens if the owner has meanwhile gone to
@@ -214,8 +215,7 @@
     if (!from || activeSession?.name !== from) return false
     const current = allSessions.find(item => item.name === from)
     answered = { ...answered, [from]: current?.attention_at || '' }
-    const remaining = allSessions.filter(item => !(item.name in answered) || (item.attention_at || '') !== answered[item.name])
-    const next = nextNeedingYou(remaining, from)
+    const next = nextNeedingYou(stillWaiting(allSessions, answered, from), from)
     if (!next) {
       say('Sent. Nothing else needs you.')
       return false

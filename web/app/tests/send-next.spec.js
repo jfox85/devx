@@ -123,6 +123,21 @@ test.describe('send and go to next — desktop', () => {
     await expect(row(page, 'Gamma')).toHaveAttribute('aria-current', 'true')
   })
 
+  test('from the middle of the list it opens the session the button names', async ({ page }) => {
+    await mockAPI(page, [waiting('alpha', 'Alpha', '12'), waiting('beta', 'Beta', '11'), waiting('gamma', 'Gamma', '10'), quiet])
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Beta/ }).click()
+    await page.keyboard.press('Control+k')
+    await composer(page).fill('go on')
+    await page.getByRole('button', { name: 'Send, then open Gamma' }).click()
+    await expect(row(page, 'Gamma')).toHaveAttribute('aria-current', 'true')
+    // Beta is answered, so the last one wraps round to Alpha.
+    await page.keyboard.press('Control+k')
+    await composer(page).fill('go on')
+    await page.getByRole('button', { name: 'Send, then open Alpha' }).click()
+    await expect(row(page, 'Alpha')).toHaveAttribute('aria-current', 'true')
+  })
+
   test('next does not lead back to the session you just answered', async ({ page }) => {
     // Alpha and Beta both wait. Their flags stay set until the next poll.
     await mockAPI(page, [waiting('alpha', 'Alpha', '12'), waiting('beta', 'Beta', '11')])
