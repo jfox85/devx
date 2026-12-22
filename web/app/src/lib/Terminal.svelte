@@ -8,6 +8,7 @@
   import ArtifactPane from './artifacts/ArtifactPane.svelte'
   import MobileActionsMenu from './terminal/MobileActionsMenu.svelte'
   import SessionTopbar from './terminal/SessionTopbar.svelte'
+  import MobileSessionHeader from './terminal/MobileSessionHeader.svelte'
   import SessionStatusPanel from './terminal/SessionStatusPanel.svelte'
   import PaneViewerModal from './terminal/PaneViewerModal.svelte'
   import ArtifactSearchOverlay from './terminal/ArtifactSearchOverlay.svelte'
@@ -25,6 +26,7 @@
   export let onBack
   export let onTogglePin = () => {}
   export let pinPending = false
+  export let onRenamed = () => {}
   // Send and go to next: the session that needs the owner after this one
   // (null when none), and the callback that opens it once a prompt was sent.
   export let nextSession = null
@@ -391,7 +393,7 @@
     // readiness, which otherwise races the user's first interactions and
     // silently redirects Escape/typing into xterm.
     if (dockedComposerComponent?.hasFocusWithin?.()) return
-    if (document.activeElement?.closest?.('[role="dialog"]')) return
+    if (document.activeElement?.closest?.('[role="dialog"], [data-keeps-focus]')) return
     try {
       const textarea = iframeEl?.contentDocument?.querySelector('.xterm-helper-textarea')
       if (textarea) {
@@ -426,8 +428,9 @@
   }
 
   export function focusTerminalSurface() {
-    // Session-switch retries must not steal focus from Chat or terminal dialogs.
-    if (document.activeElement?.closest?.('[role="dialog"]')) return
+    // Session-switch retries must not steal focus from Chat, terminal dialogs
+    // or a session being renamed in the sidebar.
+    if (document.activeElement?.closest?.('[role="dialog"], [data-keeps-focus]')) return
     if (chatActive) { (document.querySelector('.chat-pane [role="combobox"][aria-label^="Message "][contenteditable]') || document.querySelector('.chat-pane [role="combobox"][aria-label^="Message "]'))?.focus(); return }
     focusTerminalSoon()
   }
@@ -1569,6 +1572,8 @@
     </div>
   {/if}
 
+  <MobileSessionHeader {session} {onBack} {onTogglePin} {pinPending} {onRenamed} />
+
   <!-- Session header: crumbs + title + status pill + facts (desktop) + Status toggle -->
   <SessionTopbar
     {session}
@@ -1590,24 +1595,6 @@
 
   <!-- Window bar: tmux window tabs + labeled workspace actions -->
   <div class="flex items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-9">
-    <!-- Mobile back button; desktop keeps the persistent sidebar. -->
-    <button
-      on:click={onBack}
-      class="lg:hidden px-3 text-gray-400 hover:text-cyan-400 text-xs font-mono shrink-0 border-r border-[#1e2d4a] flex items-center transition-colors"
-      aria-label="Back to session list"
-      title="back to session list"
-    >←</button>
-    <!-- Mobile pin toggle: the sidebar's per-row pin is hidden while a session is open. -->
-    <button
-      on:click={onTogglePin}
-      disabled={pinPending}
-      aria-pressed={!!session.pinned}
-      aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${session.display_name || session.name}`}
-      title={session.pinned ? 'unpin session' : 'pin session'}
-      class="lg:hidden px-3 min-w-11 text-sm font-mono shrink-0 border-r border-[#1e2d4a] flex items-center justify-center transition-colors
-        {session.pinned ? 'text-cyan-300' : 'text-gray-500 hover:text-cyan-400'}"
-    ><span aria-hidden="true">{pinPending ? '…' : session.pinned ? '●' : '○'}</span></button>
-
     {#if windows.length > 0}
       <div role="tablist" aria-label="tmux windows" class="flex items-center gap-1 px-2 overflow-x-auto flex-1 min-w-0">
         {#each windows as win}

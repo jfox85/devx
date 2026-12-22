@@ -257,6 +257,12 @@
     }
   }
 
+  // Show a name saved from the session header at once, then reload the list.
+  function handleRenamed(name, displayName) {
+    if (activeSession?.name === name) activeSession = { ...activeSession, display_name: displayName }
+    sessionRefreshTrigger++
+  }
+
   function openTerminal(session) {
     const request=++focusRequest,owner=interactionEpoch
     activeSession = session
@@ -391,7 +397,7 @@
     <!-- Terminal / empty state -->
     <div class="flex-1 flex flex-col min-w-0 {view === 'sessions' ? 'hidden lg:flex' : 'flex'}">
       {#if activeSession}
-        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={() => { sessionRefreshTrigger++; goHome() }} />
+        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={() => { sessionRefreshTrigger++; goHome() }} />
       {:else}
         <!-- Desktop: no session selected yet -->
         <div class="flex-1 flex flex-col items-center justify-center text-gray-700 select-none">

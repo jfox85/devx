@@ -102,6 +102,41 @@
     editValue = session.display_name || session.name
   }
 
+  // Focus the rename box with the old name selected. The autofocus attribute
+  // does nothing while another control, such as the rename button, has focus.
+  function focusAndSelect(node) {
+    tick().then(() => { node.focus(); node.select() })
+  }
+
+  // The first click of a double-click opens the session, which moves its row to
+  // the top, so the second click lands on whatever took its place. Match the
+  // two clicks by time and position, not by row, and rename the first one's.
+  // Whatever is there now must not get the click: it could be Done or Delete.
+  const DOUBLE_CLICK_MS = 500
+  const DOUBLE_CLICK_PX = 6
+  let lastTitleClick = null // { name, at, x, y }
+  function handleTitleClick(event, session) {
+    // A click made by the keyboard has detail 0 and no position.
+    lastTitleClick = event.detail
+      ? { name: session.name, at: event.timeStamp, x: event.clientX, y: event.clientY }
+      : null
+    selectSession(session)
+  }
+  // The owner scrolled, so the next click is meant for what is there now. Not
+  // the scroll event: the row moving can fire that by itself.
+  function forgetTitleClick() { lastTitleClick = null }
+  function catchSecondClick(event) {
+    const first = lastTitleClick
+    lastTitleClick = null
+    if (!first || !event.detail || event.timeStamp - first.at > DOUBLE_CLICK_MS) return
+    if (Math.abs(event.clientX - first.x) > DOUBLE_CLICK_PX || Math.abs(event.clientY - first.y) > DOUBLE_CLICK_PX) return
+    const session = sessions.find(item => item.name === first.name)
+    if (!session) return
+    event.preventDefault()
+    event.stopPropagation()
+    startRename(session)
+  }
+
   async function submitRename(session) {
     const newName = editValue.trim()
     try {
@@ -958,7 +993,8 @@
 
 <svelte:window on:keydown={handleKeydown} />
 
-<div data-session-sidebar class="flex flex-col h-full bg-[#0e1522]">
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div data-session-sidebar class="flex flex-col h-full bg-[#0e1522]" on:click|capture={catchSecondClick} on:wheel|passive={forgetTitleClick} on:touchmove|passive={forgetTitleClick}>
 
   <!-- Header -->
   <div class="flex items-center justify-between px-3.5 h-12 lg:h-11 border-b border-[#233044] shrink-0">
@@ -1319,7 +1355,8 @@
             }}
             aria-label={`Rename ${session.display_name || session.name}`}
             class="flex-1 bg-transparent text-gray-100 text-sm font-sans outline-none border-b border-cyan-700 min-w-0"
-            autofocus
+            data-keeps-focus
+            use:focusAndSelect
           />
         {:else}
           <button
@@ -1329,8 +1366,7 @@
             on:pointerenter={() => schedulePrewarm(session.name)}
             on:pointerleave={cancelPrewarm}
             on:pointerdown={() => firePrewarm(session.name)}
-            on:click={() => selectSession(session)}
-            on:dblclick|stopPropagation={() => startRename(session)}
+            on:click={event => handleTitleClick(event, session)}
             title="click to open, double-click to rename"
           >
             <span class="truncate font-sans text-sm leading-[19px] font-medium {isActive ? 'text-[#a4f2ff]' : 'text-[#e9eff9]'}">{session.display_name || session.name}</span>
@@ -1450,6 +1486,14 @@
         title={session.pinned ? 'unpin session' : 'pin session'}
       >{#if pendingPins[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="pin" size={14} />{/if}</button>
       {/if}
+      <!-- Desktop only: a phone row has no room for a fourth 44px action. -->
+      <button
+        type="button"
+        on:click={() => startRename(session)}
+        aria-label={`Rename ${session.display_name || session.name}`}
+        class="hidden lg:grid place-items-center lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-cyan-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+        title="rename session"
+      ><SidebarIcon name="pencil" size={14} /></button>
       <button
         type="button"
         on:click={event => handleDone(session, event)}
