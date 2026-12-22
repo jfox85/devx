@@ -117,3 +117,17 @@ test('a prompt confirmed late is taken back out of the draft that copied it, onc
   assert.equal(later.takeBack('s', 'Fix it\n'), true)
   assert.equal(later.takeBack('s', 'Fix it'), false)
 })
+
+test('the prompt of a failed start is kept with its settings until it is retried or discarded', () => {
+  const storage = fakeStorage()
+  const prompts = createUndeliveredPrompts(storage)
+  prompts.hold('s', 'Fix it', { title: 'Fix it', again: { prompt: 'Fix it', project: 'web' } })
+  prompts.fail('s', 'no such branch')
+  prompts.prune([]) // its session was never made, so it is never listed
+  const later = createUndeliveredPrompts(storage)
+  assert.deepEqual(later.failures(), [{ name: 's', prompt: 'Fix it', title: 'Fix it', again: { prompt: 'Fix it', project: 'web' }, error: 'no such branch' }])
+  assert.equal(later.get('s'), '') // not offered to a composer
+  assert.deepEqual(later.pending(), []) // nor followed
+  later.clear('s')
+  assert.deepEqual(createUndeliveredPrompts(storage).failures(), [])
+})

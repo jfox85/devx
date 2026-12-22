@@ -38,7 +38,7 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
     save()
   }
 
-  const offered = name => (entries[name] && !entries[name].held && !entries[name].retracted ? entries[name] : null)
+  const offered = name => (entries[name] && !entries[name].held && !entries[name].retracted && !entries[name].failed ? entries[name] : null)
 
   return {
     // get is the prompt waiting to be shown in this session's composer.
@@ -47,13 +47,25 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
     // sending it again may repeat it.
     unconfirmed: name => !!offered(name)?.unconfirmed,
     // hold keeps a prompt while its start is in progress.
-    hold(name, prompt) {
+    // details (title, again) are what a retry needs if the start fails.
+    hold(name, prompt, details = {}) {
       if (!name || !prompt) return
-      entries = { ...entries, [name]: { prompt, held: true, at: now() } }
+      entries = { ...entries, [name]: { prompt, held: true, at: now(), ...details } }
       save()
     },
+    // fail keeps the prompt of a start whose session was never made, until
+    // the owner retries or discards it (clear).
+    fail(name, error) {
+      const entry = entries[name]
+      if (!entry) return
+      const { held: _held, at: _at, ...rest } = entry
+      entries = { ...entries, [name]: { ...rest, failed: true, error } }
+      save()
+    },
+    // failures lists those starts, for showing them again after a reload.
+    failures: () => Object.entries(entries).filter(([, entry]) => entry.failed).map(([name, { failed: _failed, ...rest }]) => ({ name, ...rest })),
     // pending lists the held prompts, for resuming their starts after a reload.
-    pending: () => Object.entries(entries).filter(([, entry]) => entry.held && !entry.sentByOwner).map(([name, entry]) => ({ name, prompt: entry.prompt })),
+    pending: () => Object.entries(entries).filter(([, entry]) => entry.held && !entry.sentByOwner).map(([name, { prompt, title, again }]) => ({ name, prompt, ...(title && { title }), ...(again && { again }) })),
     // set offers a prompt to the session's composer.
     set(name, prompt, { unconfirmed = false } = {}) {
       if (!name || !prompt) return
@@ -96,7 +108,7 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
     prune(names) {
       const alive = new Set(names)
       const kept = Object.fromEntries(Object.entries(entries).filter(([name, entry]) =>
-        entry.held ? now() - (entry.at || 0) < HELD_FOR_MS : alive.has(name)))
+        entry.failed ? true : entry.held ? now() - (entry.at || 0) < HELD_FOR_MS : alive.has(name)))
       if (Object.keys(kept).length === Object.keys(entries).length) return
       entries = kept
       save()

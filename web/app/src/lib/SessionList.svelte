@@ -229,7 +229,8 @@
     startingSessions = [start, ...startingSessions.filter(s => s.name !== start.name && s.name !== replaced)]
     liveMessage = `Starting ${start.title}`
     // Held from now, so a reload during the start can still hand it back.
-    if (start.prompt) undeliveredPrompts.hold(start.name, start.prompt)
+    if (replaced) undeliveredPrompts.clear(replaced)
+    if (start.prompt) undeliveredPrompts.hold(start.name, start.prompt, { title: start.title, again: start.again })
     // Where the owner was when they pressed start. If they have moved on by
     // the time the session is ready, it is offered instead of opened.
     const startedFrom = activeSessionName
@@ -249,7 +250,7 @@
         }
       }
       startingSessions = startingSessions.map(s => s.name === start.name ? { ...s, error: e.message || 'could not create the session' } : s)
-      undeliveredPrompts.clear(start.name)
+      undeliveredPrompts.fail(start.name, e.message || 'could not create the session')
       liveMessage = `Could not start ${start.title}`
       // The session may exist half-made; show it if so.
       load({ background: true })
@@ -323,14 +324,14 @@
   // After a reload, a start this tab was following: wait for the session to
   // exist first, as before the reload, then for the prompt.
   async function resumeStart(held) {
-    const start = { name: held.name, title: held.name, prompt: held.prompt }
+    const start = { ...held, title: held.title || held.name }
     try {
       await waitForSessionCreate(held.name)
     } catch (e) {
       if (destroyed) return
       if (e?.createFailed) {
         // The create failed: nothing was sent. Offer the prompt for a retry.
-        undeliveredPrompts.clear(held.name)
+        undeliveredPrompts.fail(held.name, e.message || 'could not create the session')
         startingSessions = [{ ...start, error: e.message || 'could not create the session' }, ...startingSessions]
         return
       }
@@ -351,6 +352,7 @@
   }
 
   function dismissStart(start) {
+    undeliveredPrompts.clear(start.name)
     startingSessions = startingSessions.filter(s => s.name !== start.name)
   }
 
@@ -358,6 +360,8 @@
 
   onMount(() => {
     load()
+    // Starts that failed before a reload, still waiting for a retry.
+    startingSessions = undeliveredPrompts.failures().map(start => ({ ...start, title: start.title || start.name }))
     // Starts this tab was following before a reload: find out how each ended.
     for (const held of undeliveredPrompts.pending()) resumeStart(held)
 
