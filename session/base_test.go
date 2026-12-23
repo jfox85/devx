@@ -148,6 +148,21 @@ func TestAFailedCheckoutLeavesTheNameFree(t *testing.T) {
 	}
 }
 
+func TestAFailingCheckoutHookDoesNotOrphanTheWorktree(t *testing.T) {
+	clone, _ := repoBehindOrigin(t)
+	hook := filepath.Join(clone, ".git", "hooks", "post-checkout")
+	if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateNewWorktree(clone, "hooked", ""); err == nil {
+		t.Skip("this git does not report hook failures")
+	}
+	mustGit(t, filepath.Join(clone, ".worktrees", "hooked"), "rev-parse", "HEAD")
+}
+
 func TestPrepareSessionBaseFallsBack(t *testing.T) {
 	clone, git := repoBehindOrigin(t)
 

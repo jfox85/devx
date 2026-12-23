@@ -234,12 +234,8 @@ func CreateWorktree(repoPath, name string, detach bool, base string) (string, er
 // FetchOrigin fetches remote refs from origin, pruning deleted branches.
 // Failure is non-fatal (caller warns and continues).
 func FetchOrigin(repoPath string) error {
-	cmd := exec.Command("git", "fetch", "origin", "--prune")
-	cmd.Dir = repoPath
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git fetch failed: %w\n%s", err, output)
-	}
-	return nil
+	_, err := runBaseGit(repoPath, "fetch", "origin", "--prune")
+	return err
 }
 
 // RemoteBranchExists checks if a branch exists on origin.

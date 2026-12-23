@@ -177,8 +177,11 @@ func addNewBranchWorktree(repoPath, name, worktreePath, base string) ([]byte, er
 	cmd.Dir = repoPath
 	output, err := cmd.CombinedOutput()
 	if err != nil && startErr == nil && !strings.Contains(string(output), "already exists") {
-		// Only if it is still where this call put it.
-		_, _ = runBaseGit(repoPath, "update-ref", "-d", "refs/heads/"+name, start)
+		// Git keeps the worktree when only a post-checkout hook failed; its
+		// branch must stay then. Otherwise drop it if it has not moved.
+		if _, statErr := os.Lstat(worktreePath); os.IsNotExist(statErr) {
+			_, _ = runBaseGit(repoPath, "update-ref", "-d", "refs/heads/"+name, start)
+		}
 	}
 	return output, err
 }

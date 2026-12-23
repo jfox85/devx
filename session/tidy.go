@@ -222,6 +222,15 @@ func PlanTidy(repoPath, defaultBranch string, bootstrap []string) (*TidyPlan, er
 			p.Kept = append(p.Kept, *kept)
 		}
 	}
+	if p.Blocked == "" {
+		path, err := inTheWay(root, p.base, saved)
+		if err != nil {
+			return nil, err
+		}
+		if path != "" {
+			block("%s stays in the folder, but origin/%s has something of its own there; move or rename yours first", path, p.DefaultBranch)
+		}
+	}
 	p.InUse = folderUsers(root)
 
 	sum := sha256.New()
@@ -314,6 +323,12 @@ func Tidy(repoPath, defaultBranch string, bootstrap []string, opts TidyOptions) 
 	if err == nil {
 		err = verifySaved(p, tip)
 	}
+	// Files are moved aside, not deleted: a program may write to one after this
+	// check, or still have it open, and that version is on no branch.
+	var aside string
+	if err == nil {
+		aside, err = newAsideFolder(root)
+	}
 	if err != nil {
 		for _, name := range res.Branches {
 			_, _ = runBaseGit(root, "update-ref", "-d", "refs/heads/"+name)
@@ -324,12 +339,6 @@ func Tidy(repoPath, defaultBranch string, bootstrap []string, opts TidyOptions) 
 	// Point of no return: everything below is on a rescue branch by now.
 	partial := func(err error) (*TidyResult, error) {
 		return res, fmt.Errorf("the folder is only partly tidied (saved on: %s): %w", strings.Join(res.Branches, ", "), err)
-	}
-	// Files are moved aside, not deleted: a program may write to one after the
-	// check above, or still have it open, and that version is on no branch.
-	aside, err := newAsideFolder(root)
-	if err != nil {
-		return partial(err)
 	}
 	for _, path := range p.Save {
 		full := filepath.Join(root, path)
@@ -398,7 +407,46 @@ func newAsideFolder(root string) (string, error) {
 			}
 		}
 	}
-	return os.MkdirTemp(parent, time.Now().Format("2006-01-02")+"-*")
+	aside, err := os.MkdirTemp(parent, time.Now().Format("2006-01-02")+"-*")
+	if err != nil {
+		return "", err
+	}
+	// The git folder can be on another disk, where files cannot be moved to.
+	probe, err := os.MkdirTemp(root, ".devx-tidy-*")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Rename(probe, filepath.Join(aside, filepath.Base(probe))); err != nil {
+		_ = os.Remove(probe)
+		return "", fmt.Errorf("files cannot be moved into the git folder: %w", err)
+	}
+	return aside, os.Remove(filepath.Join(aside, filepath.Base(probe)))
+}
+
+// inTheWay finds a file or folder that tidying leaves in place, ignored ones
+// included, where base has a path HEAD lacks: the checkout would refuse.
+func inTheWay(root, base string, saved map[string]bool) (string, error) {
+	added, err := runBaseGit(root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", base)
+	if err != nil {
+		return "", err
+	}
+	for _, path := range strings.Split(added, "\x00") {
+		for at := path; at != "" && at != "."; at = filepath.ToSlash(filepath.Dir(at)) {
+			info, err := os.Lstat(filepath.Join(root, at))
+			if err != nil || (at != path && info.IsDir()) || saved[at] {
+				continue
+			}
+			// Tracked here (perhaps in other case): git replaces it itself.
+			tracked, err := runBaseGit(root, "ls-files", "-z", "--", ":(top,literal,icase)"+at)
+			if err != nil {
+				return "", err
+			}
+			if tracked == "" {
+				return at, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // rescueCommit commits p.Save on top of HEAD without touching the folder, the

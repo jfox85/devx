@@ -200,6 +200,21 @@ func TestTidyRefusesWithoutTouchingAnything(t *testing.T) {
 	}
 }
 
+func TestTidyFollowsRenamesInOriginThatOnlyChangeCase(t *testing.T) {
+	clone, git := repoBehindOrigin(t)
+	git(clone, "pull", "origin", "main")
+	git(clone, "mv", "README.md", "readme.tmp")
+	git(clone, "mv", "readme.tmp", "Readme.md")
+	git(clone, "commit", "-m", "rename")
+	git(clone, "push", "origin", "main")
+	git(clone, "reset", "--hard", "HEAD~1")
+	writeFile(t, clone, "a.log", "x")
+	tidyOK(t, clone, TidyOptions{})
+	if status := mustGit(t, clone, "status", "--porcelain"); status != "" {
+		t.Errorf("status = %s", status)
+	}
+}
+
 func TestTidyKeepsTheOriginals(t *testing.T) {
 	clone, _ := repoBehindOrigin(t)
 	writeFile(t, clone, "README.md", "edited")
@@ -280,8 +295,8 @@ func TestTidyKeepsNestedRepositoriesAndNeverOverwritesIgnoredFiles(t *testing.T)
 		t.Errorf("warnings = %q", warnings)
 	}
 	wantFile(t, clone, "new.txt", "precious")
-	if _, err := Tidy(clone, "main", nil, TidyOptions{InUseOK: true}); err == nil || errors.Is(err, ErrTidyRefused) {
-		t.Errorf("err = %v; want a partial tidy", err)
+	if _, err := Tidy(clone, "main", nil, TidyOptions{InUseOK: true}); !errors.Is(err, ErrTidyRefused) || !strings.Contains(err.Error(), "new.txt stays") {
+		t.Errorf("err = %v", err)
 	}
 	wantFile(t, clone, "new.txt", "precious")
 	wantFile(t, nested, "f", "inner")
