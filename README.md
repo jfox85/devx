@@ -545,8 +545,8 @@ devx session close --cancel
 ```
 
 It refuses while there are uncommitted or untracked files, commits no remote
-has, or a handoff or review request you have not dealt with. Ignored files are
-not checked. The branch is kept. A new prompt after the turn ends, or an agent
+has, checked-out submodules, or a handoff or review request you have not dealt
+with. Ignored files are not checked. The branch is kept. A new prompt after the turn ends, or an agent
 that stops on a question or an error, cancels it. If the checks fail later or
 the removal goes wrong, the session is flagged; details are in
 `~/.config/devx/session-close.log`. Container and MCP-managed sessions cannot

@@ -55,21 +55,38 @@ func CloseBlockers(s *Session, unpushedOK bool) []string {
 		blockers = append(blockers, fmt.Sprintf("%d uncommitted or untracked file(s)", changed))
 	}
 	// Edits to files marked assume-unchanged or skip-worktree never show in
-	// git status. A sparse checkout marks the files it leaves out, so only
-	// those that are on disk count.
-	files, err := gitOutput(s.Path, "ls-files", "-v", "-z")
+	// git status. A sparse checkout marks the files it leaves out as
+	// skip-worktree, so those count only when they are on disk. A checked-out
+	// submodule keeps its own flags, stashes and commits, which removal would
+	// delete, so it is always a blocker.
+	files, err := gitOutput(s.Path, "ls-files", "-v", "--stage", "-z")
 	if err != nil {
 		return append(blockers, fmt.Sprintf("could not check for hidden changes: %v", err))
 	}
-	hidden := 0
+	hidden, submodules := 0, 0
 	for _, entry := range strings.Split(files, "\x00") {
-		tag, path, ok := strings.Cut(entry, " ")
-		if !ok || (tag != "S" && tag == strings.ToUpper(tag)) {
+		// "<tag> <mode> <object> <stage>\t<path>"
+		info, path, ok := strings.Cut(entry, "\t")
+		if !ok {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(s.Path, path)); !os.IsNotExist(err) {
+		tag, rest, _ := strings.Cut(info, " ")
+		full := filepath.Join(s.Path, path)
+		if strings.HasPrefix(rest, "160000 ") {
+			if _, err := os.Lstat(filepath.Join(full, ".git")); !os.IsNotExist(err) {
+				submodules++
+			}
+		}
+		skipWorktree := strings.EqualFold(tag, "S")
+		if !skipWorktree && tag == strings.ToUpper(tag) {
+			continue
+		}
+		if _, err := os.Lstat(full); !skipWorktree || !os.IsNotExist(err) {
 			hidden++
 		}
+	}
+	if submodules > 0 {
+		blockers = append(blockers, fmt.Sprintf("%d checked-out submodule(s), whose work is not checked; the owner has to remove this session", submodules))
 	}
 	if hidden > 0 {
 		blockers = append(blockers, fmt.Sprintf("%d file(s) marked assume-unchanged or skip-worktree, so git cannot tell whether they were edited", hidden))

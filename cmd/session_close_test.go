@@ -138,6 +138,17 @@ func TestSessionCloseRefusesToLoseWork(t *testing.T) {
 		"edit hidden by skip-worktree": {setup: func(t *testing.T, wt string) {
 			commitFlagged(t, wt, "--skip-worktree")
 		}, unpushedOK: true, want: "assume-unchanged or skip-worktree"},
+		"deletion hidden by assume-unchanged": {setup: func(t *testing.T, wt string) {
+			commitFlagged(t, wt, "--assume-unchanged")
+			if err := os.Remove(filepath.Join(wt, "local.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}, unpushedOK: true, want: "assume-unchanged or skip-worktree"},
+		"checked-out submodule": {setup: func(t *testing.T, wt string) {
+			remote := filepath.Join(wt, "..", "..", "..", "remote.git")
+			closeGit(t, wt, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", remote, "sub")
+			closeGit(t, wt, "commit", "-q", "-m", "submodule")
+		}, unpushedOK: true, want: "checked-out submodule"},
 		"file left out by a sparse checkout": {setup: func(t *testing.T, wt string) {
 			commitFlagged(t, wt, "--skip-worktree")
 			if err := os.Remove(filepath.Join(wt, "local.txt")); err != nil {
