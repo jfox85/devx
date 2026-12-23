@@ -13,6 +13,7 @@ import {
   hasUnread,
   compareRecent,
   nextNeedingYou,
+  topNeedingYou,
 } from './sessionOrdering.js'
 
 const session = (name, activity, project, extra = {}) => ({
@@ -275,6 +276,9 @@ test('next needing you prefers what you have not looked at yet', () => {
     session('snoozed', null, '', flagged('turn_finished', { attention_at: at(13), snoozed_until: at(23) })),
   ]
   assert.equal(nextNeedingYou(all, 'here')?.name, 'new-error')
+  // The top of the list is the first row, seen or not.
+  assert.equal(topNeedingYou(all.slice(1))?.name, 'seen-question')
+  assert.equal(topNeedingYou([]), null)
   // With nothing new left, a question you saw but did not answer is next.
   assert.equal(nextNeedingYou(all.filter(s => s.name !== 'new-error'), 'here')?.name, 'seen-question')
 })

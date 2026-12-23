@@ -536,6 +536,27 @@ devx session rm my-feature
 # - Session metadata
 ```
 
+An agent you have asked to close its own session runs this as its last step:
+
+```bash
+devx session close                 # remove this session once the turn ends
+devx session close --unpushed-ok   # its commits were squash-merged
+devx session close --cancel
+```
+
+It refuses while there are uncommitted or untracked files, commits no remote
+has, checked-out submodules, or a handoff or review request you have not dealt
+with. Ignored files are not checked. The branch is kept. A new prompt after the turn ends, or an agent
+that stops on a question or an error, cancels it. If the checks fail later or
+the removal goes wrong, the session is flagged; details are in
+`~/.config/devx/session-close.log`. Container and MCP-managed sessions cannot
+close themselves. Codex does not report its turns, so its session is removed a
+few seconds after the command and a new prompt does not cancel it.
+
+When the session open in the web UI is removed this way or by `devx session
+rm`, the UI opens the top of **Needs you**, or goes back to the session list if
+nothing is waiting.
+
 #### Session Attention Flags
 
 Mark sessions for attention (perfect for Claude Code integration):

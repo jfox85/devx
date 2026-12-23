@@ -206,6 +206,14 @@
     return url.toString()
   }
 
+  // Drops the kept-alive terminal of a session that no longer exists.
+  export function forgetSession(name) {
+    if (name === session.name) return
+    pool = pool.filter(p => p.name !== name)
+    delete frameEls[name]
+    delete frameHealthy[name]
+  }
+
   function reloadActiveFrame() {
     pool = pool.map(p => p.name === session.name ? createFrame(p.name, Date.now()) : p)
   }

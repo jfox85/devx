@@ -159,6 +159,7 @@
   let loadRequestID = 0
   async function load({ background = false } = {}) {
     const requestID = ++loadRequestID
+    const requestedAt = performance.now()
     if (!background) loading = true
     // A background reload follows every action and every poll. It must not
     // wipe the message an action just put up ("Too late to undo"); only a
@@ -179,7 +180,9 @@
       pruneComposerSessions(sessions.map(s => s.name))
       // A prompt waiting for a session that is still being created must survive.
       undeliveredPrompts.prune([...sessions.map(s => s.name), ...startingSessions.map(s => s.name)])
-      onSessionsLoaded?.(sessions)
+      // Sessions this list is itself creating or deleting may be missing
+      // without having been closed elsewhere.
+      onSessionsLoaded?.(sessions, [...Object.keys(deletingSessions), ...startingSessions.filter(s => !s.error).map(s => s.name)], requestedAt)
       staleSummary = data.stale_summary || null
       if (!showStaleReview) staleReviewSummary = null
     }

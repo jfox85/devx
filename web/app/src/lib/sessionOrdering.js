@@ -176,6 +176,11 @@ export function nextNeedingYou(sessions, activeSessionName = null) {
   return order.find(item => !item.attention_seen) || order[0] || null
 }
 
+// topNeedingYou is the first row of Needs you, or null when it is empty.
+export function topNeedingYou(sessions) {
+  return (sessions || []).filter(item => sessionBucket(item) === 'needs').sort(BUCKETS.needs.sort)[0] || null
+}
+
 // Snoozed sessions list the next one to come back first.
 function compareSnoozeEnd(a, b) {
   const left = activityMillis(a.snoozed_until)
