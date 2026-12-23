@@ -245,7 +245,7 @@ func TestTidyUpdatesACleanFolderThatIsBehind(t *testing.T) {
 func TestRescueNamesFitASessionName(t *testing.T) {
 	clone, git := repoBehindOrigin(t)
 	long := filepath.Join(t.TempDir(), strings.Repeat("a", 90))
-	git(clone, "clone", clone, long)
+	git(clone, "clone", "-c", "core.longpaths=true", clone, long) // Windows stops at 260 characters
 	name, err := newRescueBranch(long, "HEAD")
 	if err != nil || !IsValidSessionName(name) {
 		t.Errorf("name = %q %v", name, err)
