@@ -60,8 +60,25 @@ for (const width of [1280, 390]) {
     await expect(panel).toBeHidden()
     expect(posts.start).toEqual([{ prompt: 'Sort this out.', project: 'alpha', name: 'rescue/2026-12-23' }])
     await expect(box.locator('#session-prompt')).toHaveValue('Something else')
+    await expect(box).toContainText('Review started as its own session: “Sort this out”')
   })
 }
+
+test('with nothing typed, the review opens by itself', async ({ page }) => {
+  await open(page)
+  await page.route('**/api/sessions/create-status*', route => route.fulfill({ json: { name: 'rescue/2026-12-23', display_name: 'Sort this out' } }))
+  await page.getByRole('button', { name: 'Tidy…' }).click()
+  const panel = page.getByRole('dialog', { name: 'Tidy project folder' })
+  for (let i = 0; i < 2; i++) { // the first attempt is refused by the mock
+    await panel.getByLabel('Tidy anyway').check()
+    await panel.getByRole('button', { name: 'Tidy folder' }).click()
+    if (i === 0) await expect(panel.getByRole('alert')).toBeVisible()
+  }
+  await expect(page.getByText('select a session')).toBeVisible()
+  await panel.getByRole('button', { name: 'Review with agent' }).click()
+  await expect(page.getByRole('dialog', { name: 'New session' })).toBeHidden()
+  await expect(page.getByText('select a session')).toBeHidden()
+})
 
 test('Escape closes only the tidy panel', async ({ page }) => {
   await open(page)

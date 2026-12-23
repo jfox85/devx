@@ -76,7 +76,7 @@
         <p>Saved on {result.branches.length === 1 ? 'a local branch' : 'local branches'}, not pushed: <span class="font-mono text-cyan-300 break-all">{result.branches.join(', ')}</span></p>
       {/if}
       {#each result.warnings as warning}<p class="text-amber-200">{warning}</p>{/each}
-      {#if result.review_prompt}<p class="text-gray-400">An agent can sort out what is worth keeping and suggest .gitignore lines. It asks before it pushes or deletes anything.</p>{/if}
+      {#if result.review_prompt}<p class="text-gray-400">An agent can sort out what is worth keeping and suggest .gitignore lines. It asks before it pushes or deletes anything. The review opens as a new session, where you can talk to it.</p>{/if}
     {:else}
       <p class="font-mono text-[11px] text-gray-500 break-all">{plan.path}</p>
       {#if status.needed}

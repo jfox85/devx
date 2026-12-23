@@ -111,11 +111,15 @@
     loadTidy(project)
     promptEl?.focus()
   }
-  // The review runs beside whatever is typed in this box.
+  // The review opens as soon as it is ready. If something is typed in this box
+  // the box stays, says where the review is, and the list offers it instead.
+  let reviewStarted = ''
   async function startReview(text, branch) {
     const alias = project
     const started = await startSession(text, alias, { name: branch || undefined })
-    dispatch('started', { ...started, prompt: text, project: alias, open: false, aside: true, again: { prompt: text, project: alias, name: branch } })
+    dispatch('started', { ...started, prompt: text, project: alias, open: true, aside: true, again: { prompt: text, project: alias, name: branch } })
+    if (hasPrompt || name.trim()) reviewStarted = started.display_name || started.name
+    else dispatch('close')
   }
 
   function openModelPicker() {
@@ -472,6 +476,7 @@
             <button type="button" id="session-tidy" on:click={() => { tidyOpen = true }} aria-haspopup="dialog" class="shrink-0 min-h-11 lg:min-h-0 px-1 underline underline-offset-2 hover:text-amber-100">Tidy…</button>
           </div>
         {/if}
+        {#if reviewStarted}<p role="status" class="mt-1 text-[11px] font-sans text-cyan-300/80">Review started as its own session: “{reviewStarted}”. Find it in the session list.</p>{/if}
         {#if projectLoadError}
           <p class="mt-1 text-yellow-600 text-[10px] font-mono leading-relaxed">
             Could not load projects: {projectLoadError}
