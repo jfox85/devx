@@ -82,6 +82,21 @@ func closeChdir(t *testing.T, dir string) {
 	t.Cleanup(func() { _ = os.Chdir(old) })
 }
 
+// commitFlagged commits local.txt, sets an index flag on it and edits it.
+func commitFlagged(t *testing.T, wt, flag string) {
+	t.Helper()
+	path := filepath.Join(wt, "local.txt")
+	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closeGit(t, wt, "add", "local.txt")
+	closeGit(t, wt, "commit", "-q", "-m", "local")
+	closeGit(t, wt, "update-index", flag, "local.txt")
+	if err := os.WriteFile(path, []byte("edited"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func runClose(t *testing.T) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
@@ -117,6 +132,18 @@ func TestSessionCloseRefusesToLoseWork(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: "uncommitted or untracked"},
+		"edit hidden by assume-unchanged": {setup: func(t *testing.T, wt string) {
+			commitFlagged(t, wt, "--assume-unchanged")
+		}, unpushedOK: true, want: "assume-unchanged or skip-worktree"},
+		"edit hidden by skip-worktree": {setup: func(t *testing.T, wt string) {
+			commitFlagged(t, wt, "--skip-worktree")
+		}, unpushedOK: true, want: "assume-unchanged or skip-worktree"},
+		"file left out by a sparse checkout": {setup: func(t *testing.T, wt string) {
+			commitFlagged(t, wt, "--skip-worktree")
+			if err := os.Remove(filepath.Join(wt, "local.txt")); err != nil {
+				t.Fatal(err)
+			}
+		}, unpushedOK: true},
 		"folder without its git link": {setup: func(t *testing.T, wt string) {
 			if err := os.Remove(filepath.Join(wt, ".git")); err != nil {
 				t.Fatal(err)

@@ -38,15 +38,41 @@ func CloseBlockers(s *Session, unpushedOK bool) []string {
 	if _, err := os.Lstat(filepath.Join(s.Path, ".git")); err != nil {
 		return append(blockers, fmt.Sprintf("the session folder is no longer a git worktree: %v", err))
 	}
-	// Spelled out because git config can hide both kinds of change. The lock
-	// file is DevX's own (artifact.LockFileName): archiving artifacts during
-	// removal creates it, and it never holds work.
-	status, err := gitOutput(s.Path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", "--", ".", ":(exclude).artifacts/.manifest.lock")
+	// Spelled out because git config can hide both kinds of change.
+	status, err := gitOutput(s.Path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
 		return append(blockers, fmt.Sprintf("could not check for uncommitted work: %v", err))
 	}
-	if status = strings.TrimRight(status, "\n"); status != "" {
-		blockers = append(blockers, fmt.Sprintf("%d uncommitted or untracked file(s)", len(strings.Split(status, "\n"))))
+	changed := 0
+	for _, line := range strings.Split(status, "\n") {
+		// The lock file is DevX's own (artifact.LockFileName): archiving
+		// artifacts during removal creates it, and it never holds work.
+		if line != "" && line != "?? .artifacts/.manifest.lock" {
+			changed++
+		}
+	}
+	if changed > 0 {
+		blockers = append(blockers, fmt.Sprintf("%d uncommitted or untracked file(s)", changed))
+	}
+	// Edits to files marked assume-unchanged or skip-worktree never show in
+	// git status. A sparse checkout marks the files it leaves out, so only
+	// those that are on disk count.
+	files, err := gitOutput(s.Path, "ls-files", "-v", "-z")
+	if err != nil {
+		return append(blockers, fmt.Sprintf("could not check for hidden changes: %v", err))
+	}
+	hidden := 0
+	for _, entry := range strings.Split(files, "\x00") {
+		tag, path, ok := strings.Cut(entry, " ")
+		if !ok || (tag != "S" && tag == strings.ToUpper(tag)) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(s.Path, path)); !os.IsNotExist(err) {
+			hidden++
+		}
+	}
+	if hidden > 0 {
+		blockers = append(blockers, fmt.Sprintf("%d file(s) marked assume-unchanged or skip-worktree, so git cannot tell whether they were edited", hidden))
 	}
 	out, err := gitOutput(s.Path, "rev-list", "--count", "HEAD", "--not", "--remotes")
 	if err != nil {
