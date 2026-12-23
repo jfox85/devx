@@ -740,10 +740,13 @@ devx project tidy myapp --dry-run  # only show it
 devx project tidy myapp --ignore   # also hide local config files from git
 ```
 
-Tidying saves leftovers and unpushed commits on a local `rescue/<folder>-<date>` branch
-(never pushed), checks the copy, and puts the folder on the latest default
-branch. Environment files, keys, config files, nested repositories and very
-large files stay where they are, and DevX suggests `.gitignore` lines for them.
+Tidying saves leftovers and unpushed commits on a local
+`rescue/<folder>-<date>` branch (never pushed), checks the copy, and puts the
+folder on the latest default branch. Untracked environment files, keys, config
+files, nested repositories and very large files stay where they are, and DevX
+suggests `.gitignore` lines for them. Edits to files git tracks always move to
+the rescue branch; if one of those looks like it holds secrets, DevX refuses.
+The original files are also kept for 30 days in `.git/devx-tidied`.
 It stops if a program is running in the folder (`--force` overrides that). In
 the web UI, use "Tidy…" under the project in the new-session box; it can also
 start an agent to sort through what was saved.

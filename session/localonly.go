@@ -155,19 +155,21 @@ func ensureLocalOnlyWorktree(req LocalOnlyRequest, worktree string) error {
 	if err != nil {
 		return err
 	}
-	// The branch exists only on resume (the owned record exists): an earlier
-	// attempt created it but not the checkout.
-	args := []string{"worktree", "add", worktree, branch}
-	if !exists {
+	var out []byte
+	if exists {
+		// Only on resume (the owned record exists): an earlier attempt
+		// created the branch but not the checkout.
+		cmd := exec.Command("git", "worktree", "add", worktree, branch)
+		cmd.Dir = repo
+		out, err = cmd.CombinedOutput()
+	} else {
 		base := ""
 		if req.FromOrigin {
 			base = localOnlyBase(req)
 		}
-		args = newBranchArgs(branch, worktree, base)
+		out, err = addNewBranchWorktree(repo, branch, worktree, base)
 	}
-	cmd := exec.Command("git", args...)
-	cmd.Dir = repo
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if err != nil {
 		return fmt.Errorf("git worktree add: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil

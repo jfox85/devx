@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // repoBehindOrigin returns a clone on branch main whose origin has one newer
@@ -94,6 +95,56 @@ func TestSessionsStartFromOriginWhateverStateTheFolderIsIn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCommitsOnlyTheCheckoutHasAreMentioned(t *testing.T) {
+	clone, git := repoBehindOrigin(t)
+	git(clone, "checkout", "-b", "feature")
+	git(clone, "commit", "--allow-empty", "-m", "on feature")
+	_, warnings, err := originBase(clone, "main", time.Minute)
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "checkout has 1 commit(s)") {
+		t.Errorf("warnings = %q %v", warnings, err)
+	}
+}
+
+func TestAnUnconfiguredDefaultBranchFollowsOrigin(t *testing.T) {
+	clone, git := repoBehindOrigin(t)
+	git(clone, "remote", "set-head", "origin", "main")
+	git(clone, "push", "origin", "main:next")
+	git(mustGit(t, clone, "remote", "get-url", "origin"), "symbolic-ref", "HEAD", "refs/heads/next")
+	if base, _ := PrepareSessionBase(clone, ""); base != "refs/remotes/origin/next" {
+		t.Errorf("base = %q", base)
+	}
+}
+
+func TestAFailedCheckoutLeavesTheNameFree(t *testing.T) {
+	setupTempHome(t)
+	clone, git := repoBehindOrigin(t)
+	git(clone, "fetch", "origin")
+	git(clone, "config", "filter.broken.smudge", "false")
+	git(clone, "config", "filter.broken.required", "true")
+	writeFile(t, clone, ".git/info/attributes", "new.txt filter=broken\n")
+	base := "refs/remotes/origin/main"
+	req := LocalOnlyRequest{Name: "three", ProjectAlias: "p", ProjectPath: clone, AgentID: "pa_1", FromOrigin: true, DefaultBranch: "main"}
+	if _, err := CreateWorktree(clone, "one", false, base); err == nil {
+		t.Fatal("the checkout should fail")
+	}
+	if _, err := CreateNewWorktree(clone, "two", base); err == nil {
+		t.Fatal("the checkout should fail")
+	}
+	if _, err := CreateLocalOnlySession(req); err == nil {
+		t.Fatal("the checkout should fail")
+	}
+	if left := mustGit(t, clone, "branch", "--list", "one", "two", "three"); left != "" {
+		t.Errorf("left branches: %s", left)
+	}
+	writeFile(t, clone, ".git/info/attributes", "")
+	if _, err := CreateNewWorktree(clone, "two", base); err != nil {
+		t.Error(err)
+	}
+	if _, err := CreateLocalOnlySession(req); err != nil {
+		t.Error(err)
 	}
 }
 

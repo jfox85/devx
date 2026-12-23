@@ -43,6 +43,7 @@ type TidyPlan struct {
 	Save          []string   `json:"save"` // moved to a rescue branch
 	Kept          []TidyKept `json:"kept"`
 	Unpushed      int        `json:"unpushed"` // commits on the local default branch only
+	Behind        int        `json:"behind"`   // commits on origin the checkout lacks, as last fetched
 	// Blocked says why the folder cannot be tidied at all.
 	Blocked string `json:"blocked,omitempty"`
 	// InUse names what is running in the folder; the owner may override it.
@@ -58,7 +59,7 @@ type TidyPlan struct {
 
 // Needed reports whether tidying would do anything to files or branches.
 func (p *TidyPlan) Needed() bool {
-	return len(p.Save) > 0 || p.Unpushed > 0 || p.Branch != p.DefaultBranch
+	return len(p.Save) > 0 || p.Unpushed > 0 || p.Behind > 0 || p.Branch != p.DefaultBranch
 }
 
 // IgnoreLines are the suggested .gitignore lines.
@@ -128,6 +129,13 @@ func PlanTidy(repoPath, defaultBranch string, bootstrap []string) (*TidyPlan, er
 			return nil, err
 		}
 		_, _ = fmt.Sscan(count, &p.Unpushed)
+	}
+	if p.Blocked == "" {
+		count, err := runBaseGit(root, "rev-list", "--count", "HEAD.."+p.base)
+		if err != nil {
+			return nil, err
+		}
+		_, _ = fmt.Sscan(count, &p.Behind)
 	}
 	if p.Branch != p.DefaultBranch {
 		used, where, err := IsWorktreeCheckedOut(root, p.DefaultBranch)
@@ -245,7 +253,7 @@ func Tidy(repoPath, defaultBranch string, bootstrap []string, opts TidyOptions) 
 	defer lock.Release()
 
 	res := &TidyResult{Branches: []string{}, Warnings: []string{}}
-	if _, err := runBaseGit(repoPath, "fetch", "origin"); err != nil {
+	if err := RefreshOrigin(repoPath, defaultBranch, 30*time.Second); err != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("could not fetch from origin, using the last fetched version: %v", err))
 	}
 	p, err := PlanTidy(repoPath, defaultBranch, bootstrap)
@@ -297,6 +305,12 @@ func Tidy(repoPath, defaultBranch string, bootstrap []string, opts TidyOptions) 
 	if err == nil && again.Token != p.Token {
 		err = errors.New("something wrote to the folder while it was being saved")
 	}
+	if err == nil && again.Blocked != "" {
+		err = errors.New(again.Blocked)
+	}
+	if err == nil && again.InUse != "" && !opts.InUseOK {
+		err = fmt.Errorf("the folder is in use: %s", again.InUse)
+	}
 	if err == nil {
 		err = verifySaved(p, tip)
 	}
@@ -311,6 +325,25 @@ func Tidy(repoPath, defaultBranch string, bootstrap []string, opts TidyOptions) 
 	partial := func(err error) (*TidyResult, error) {
 		return res, fmt.Errorf("the folder is only partly tidied (saved on: %s): %w", strings.Join(res.Branches, ", "), err)
 	}
+	// Files are moved aside, not deleted: a program may write to one after the
+	// check above, or still have it open, and that version is on no branch.
+	aside, err := newAsideFolder(root)
+	if err != nil {
+		return partial(err)
+	}
+	for _, path := range p.Save {
+		full := filepath.Join(root, path)
+		if _, err := os.Lstat(full); os.IsNotExist(err) {
+			continue
+		}
+		target := filepath.Join(aside, path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return partial(err)
+		}
+		if err := os.Rename(full, target); err != nil {
+			return partial(err)
+		}
+	}
 	if len(p.tracked) > 0 {
 		if _, err := runBaseGit(root, "reset", "--hard", "HEAD"); err != nil {
 			return partial(err)
@@ -321,9 +354,6 @@ func Tidy(repoPath, defaultBranch string, bootstrap []string, opts TidyOptions) 
 			continue
 		}
 		full := filepath.Join(root, path)
-		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-			return partial(err)
-		}
 		// Drop folders this emptied; Remove refuses any that are not empty.
 		for dir := filepath.Dir(full); dir != root && os.Remove(dir) == nil; dir = filepath.Dir(dir) {
 		}
@@ -346,6 +376,29 @@ func Tidy(repoPath, defaultBranch string, bootstrap []string, opts TidyOptions) 
 		res.ReviewName = res.Branches[0]
 	}
 	return res, nil
+}
+
+// asideKeptFor is how long files a tidy moved aside stay in the git folder.
+const asideKeptFor = 30 * 24 * time.Hour
+
+// newAsideFolder makes a folder for the originals of one tidy, inside the git
+// folder so moving there is a rename, and drops those of long ago.
+func newAsideFolder(root string) (string, error) {
+	parent, err := gitPath(root, "devx-tidied")
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", err
+	}
+	if old, err := os.ReadDir(parent); err == nil {
+		for _, entry := range old {
+			if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > asideKeptFor {
+				_ = os.RemoveAll(filepath.Join(parent, entry.Name()))
+			}
+		}
+	}
+	return os.MkdirTemp(parent, time.Now().Format("2006-01-02")+"-*")
 }
 
 // rescueCommit commits p.Save on top of HEAD without touching the folder, the
@@ -419,11 +472,11 @@ func verifySaved(p *TidyPlan, commit string) error {
 	if err != nil {
 		return err
 	}
-	stored := map[string]string{}
+	stored, modes := map[string]string{}, map[string]string{}
 	for _, entry := range strings.Split(listing, "\x00") {
 		if meta, path, ok := strings.Cut(entry, "\t"); ok {
 			if f := strings.Fields(meta); len(f) == 3 && f[1] == "blob" {
-				stored[path] = f[2]
+				stored[path], modes[path] = f[2], f[0]
 			}
 		}
 	}
@@ -439,6 +492,8 @@ func verifySaved(p *TidyPlan, commit string) error {
 			return err
 		case stored[path] == "":
 			return fmt.Errorf("%s could not be saved", path)
+		case info.Mode().IsRegular() && info.Mode()&0o100 != 0 && modes[path] != "100755":
+			return fmt.Errorf("%s is executable, but git is set not to record that (core.filemode)", path)
 		case info.Mode()&os.ModeSymlink != 0:
 			target, err := os.Readlink(filepath.Join(p.Path, path))
 			if err != nil {
@@ -479,6 +534,7 @@ func verifySaved(p *TidyPlan, commit string) error {
 // commit. The folder is in it because session names are shared by all projects.
 func newRescueBranch(repo, commit string) (string, error) {
 	folder := strings.Trim(regexp.MustCompile(`[^A-Za-z0-9]+`).ReplaceAllString(filepath.Base(repo), "-"), "-")
+	folder = strings.Trim(folder[:min(60, len(folder))], "-") // session names hold 100
 	base := "rescue/" + folder + "-" + time.Now().Format("2006-01-02")
 	for i := 1; i < 100; i++ {
 		name := base
@@ -574,6 +630,12 @@ func keepInPlace(root, path string, bootstrap []string) *TidyKept {
 		// it would record a commit id and none of its files.
 		return &TidyKept{Path: path, Reason: "a separate git repository"}
 	}
+	// A bare repository has no .git, so git lists its files one by one.
+	for dir := filepath.Dir(path); dir != "."; dir = filepath.Dir(dir) {
+		if isBareRepository(filepath.Join(root, dir)) {
+			return &TidyKept{Path: filepath.ToSlash(dir) + "/", Reason: "a separate git repository"}
+		}
+	}
 	ignore := ignoreLine(path)
 	if looksSecret(path) {
 		return &TidyKept{Path: path, Reason: "looks like environment variables or secrets", Ignore: ignore}
@@ -605,6 +667,16 @@ func keepInPlace(root, path string, bootstrap []string) *TidyKept {
 		return &TidyKept{Path: path, Reason: fmt.Sprintf("large (%d MB)", info.Size()>>20), Ignore: ignore}
 	}
 	return nil
+}
+
+func isBareRepository(dir string) bool {
+	for _, name := range []string{"HEAD", "objects", "refs"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.IsDir() != (name != "HEAD") {
+			return false
+		}
+	}
+	return true
 }
 
 // ignoreLine is the .gitignore line that matches exactly path, or "" if one

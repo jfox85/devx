@@ -164,6 +164,7 @@ func CreateWorktree(repoPath, name string, detach bool, base string) (string, er
 
 	var (
 		cmd             *exec.Cmd
+		output          []byte
 		pullAfterCreate bool
 	)
 	if branchExists {
@@ -172,7 +173,9 @@ func CreateWorktree(repoPath, name string, detach bool, base string) (string, er
 		pullAfterCreate = true
 	} else {
 		// Check for remote branch
-		remoteBranchExists, err := RemoteBranchExists(repoPath, name)
+		// Assign the outer err: it also carries the result of the create below.
+		var remoteBranchExists bool
+		remoteBranchExists, err = RemoteBranchExists(repoPath, name)
 		if err != nil {
 			return "", err
 		}
@@ -183,12 +186,14 @@ func CreateWorktree(repoPath, name string, detach bool, base string) (string, er
 			cmd = exec.Command("git", "worktree", "add", "-b", name, worktreePath, "origin/"+name)
 		} else {
 			// No existing branch — create a new one
-			cmd = exec.Command("git", newBranchArgs(name, worktreePath, base)...)
+			output, err = addNewBranchWorktree(repoPath, name, worktreePath, base)
 		}
 	}
 
-	cmd.Dir = repoPath
-	output, err := cmd.CombinedOutput()
+	if cmd != nil {
+		cmd.Dir = repoPath
+		output, err = cmd.CombinedOutput()
+	}
 	if err != nil {
 		// Both old and new git versions report the branch-in-use error differently:
 		//   old: "is already checked out at <path>"
@@ -283,9 +288,7 @@ func CreateNewWorktree(repoPath, name, base string) (string, error) {
 		return "", fmt.Errorf("a branch or worktree named %q %s", name, NameInUseMessage)
 	}
 	// -b fails if the branch appeared in the meantime; nothing is adopted.
-	cmd := exec.Command("git", newBranchArgs(name, worktreePath, base)...)
-	cmd.Dir = repoPath
-	if output, err := cmd.CombinedOutput(); err != nil {
+	if output, err := addNewBranchWorktree(repoPath, name, worktreePath, base); err != nil {
 		if strings.Contains(string(output), "already exists") {
 			return "", fmt.Errorf("a branch or worktree named %q %s", name, NameInUseMessage)
 		}

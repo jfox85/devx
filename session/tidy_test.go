@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mustGit(t *testing.T, dir string, args ...string) string {
@@ -167,6 +169,16 @@ func TestTidyRefusesWithoutTouchingAnything(t *testing.T) {
 		"merge in progress": {func(t *testing.T, clone string, git func(string, ...string)) {
 			writeFile(t, clone, ".git/MERGE_HEAD", mustGit(t, clone, "rev-parse", "HEAD")+"\n")
 		}, "a merge is in progress"},
+		"executable bit git does not record": {func(t *testing.T, clone string, git func(string, ...string)) {
+			if runtime.GOOS == "windows" {
+				t.Skip("no executable bit")
+			}
+			git(clone, "config", "core.filemode", "false")
+			writeFile(t, clone, "run.sh", "true")
+			if err := os.Chmod(filepath.Join(clone, "run.sh"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, "is executable"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			clone, git := repoBehindOrigin(t)
@@ -188,6 +200,58 @@ func TestTidyRefusesWithoutTouchingAnything(t *testing.T) {
 	}
 }
 
+func TestTidyKeepsTheOriginals(t *testing.T) {
+	clone, _ := repoBehindOrigin(t)
+	writeFile(t, clone, "README.md", "edited")
+	writeFile(t, clone, "a.log", "one")
+	log, err := os.OpenFile(filepath.Join(clone, "a.log"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	if runtime.GOOS == "windows" {
+		_ = log.Close() // an open file cannot be moved there
+	}
+	tidyOK(t, clone, TidyOptions{})
+	want := "one"
+	if runtime.GOOS != "windows" {
+		if _, err := log.WriteString(" two"); err != nil {
+			t.Fatal(err)
+		}
+		want = "one two"
+	}
+	aside, err := filepath.Glob(filepath.Join(clone, ".git", "devx-tidied", "*"))
+	if err != nil || len(aside) != 1 {
+		t.Fatalf("aside = %v %v", aside, err)
+	}
+	wantFile(t, aside[0], "a.log", want)
+	wantFile(t, aside[0], "README.md", "edited")
+}
+
+func TestTidyUpdatesACleanFolderThatIsBehind(t *testing.T) {
+	clone, _ := repoBehindOrigin(t)
+	if err := RefreshOrigin(clone, "main", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanTidy(clone, "main", nil)
+	if err != nil || !plan.Needed() || plan.Behind != 1 {
+		t.Fatalf("plan = %+v %v", plan, err)
+	}
+	if res := tidyOK(t, clone, TidyOptions{}); len(res.Branches) != 0 {
+		t.Errorf("branches = %v", res.Branches)
+	}
+}
+
+func TestRescueNamesFitASessionName(t *testing.T) {
+	clone, git := repoBehindOrigin(t)
+	long := filepath.Join(t.TempDir(), strings.Repeat("a", 90))
+	git(clone, "clone", clone, long)
+	name, err := newRescueBranch(long, "HEAD")
+	if err != nil || !IsValidSessionName(name) {
+		t.Errorf("name = %q %v", name, err)
+	}
+}
+
 func TestTidyRefusesAStalePreview(t *testing.T) {
 	clone, _ := repoBehindOrigin(t)
 	writeFile(t, clone, "a.txt", "one")
@@ -206,6 +270,7 @@ func TestTidyKeepsNestedRepositoriesAndNeverOverwritesIgnoredFiles(t *testing.T)
 	clone, git := repoBehindOrigin(t)
 	nested := filepath.Join(clone, "nested")
 	git(clone, "init", nested)
+	git(clone, "clone", "--bare", clone, filepath.Join(clone, "mirror.git"))
 	writeFile(t, nested, "f", "inner")
 	// origin/main has new.txt; here it is an ignored local file.
 	writeFile(t, clone, ".git/info/exclude", "new.txt\n")
@@ -220,6 +285,7 @@ func TestTidyKeepsNestedRepositoriesAndNeverOverwritesIgnoredFiles(t *testing.T)
 	}
 	wantFile(t, clone, "new.txt", "precious")
 	wantFile(t, nested, "f", "inner")
+	mustGit(t, filepath.Join(clone, "mirror.git"), "rev-parse", "HEAD")
 }
 
 func TestTidyNoticesProgramsInTheFolder(t *testing.T) {

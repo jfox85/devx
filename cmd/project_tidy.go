@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/session"
@@ -24,8 +25,11 @@ var projectTidyCmd = &cobra.Command{
 	Long: `Save whatever is lying around in a project's main folder on a local
 rescue/<folder>-<date> branch, then put the folder on the latest default branch.
 
-It shows what it would do and asks first. Environment files, keys, config files,
-nested repositories and very large files stay where they are. Nothing is pushed.
+It shows what it would do and asks first. Files git does not track stay where
+they are if they look like environment files, keys or config, are very large, or
+belong to a nested repository. Edits to tracked files are always moved to the
+rescue branch, except that it refuses when a tracked secrets file has changes.
+Nothing is pushed.
 Without an alias it tidies the project of the current directory.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runProjectTidy,
@@ -67,6 +71,9 @@ func runProjectTidy(cmd *cobra.Command, args []string) error {
 	bootstrap, err := config.ProjectBootstrapFiles(project.Path)
 	if err != nil {
 		return err
+	}
+	if err := session.RefreshOrigin(project.Path, project.DefaultBranch, 30*time.Second); err != nil {
+		fmt.Printf("Warning: could not fetch from origin, using the last fetched version: %v\n", err)
 	}
 	plan, err := session.PlanTidy(project.Path, project.DefaultBranch, bootstrap)
 	if err != nil {
@@ -115,6 +122,9 @@ func printTidyPlan(p *session.TidyPlan) {
 			from = "a detached commit"
 		}
 		fmt.Printf("Switches from %s to %s.\n", from, p.DefaultBranch)
+	}
+	if p.Branch == p.DefaultBranch && p.Behind > 0 {
+		fmt.Printf("Updates %s by %d commit(s).\n", p.Branch, p.Behind)
 	}
 	if p.Unpushed > 0 {
 		fmt.Printf("Moves %d unpushed commit(s) on %s to a rescue branch.\n", p.Unpushed, p.DefaultBranch)

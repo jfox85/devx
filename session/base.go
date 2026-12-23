@@ -39,7 +39,7 @@ func originBase(repoPath, branch string, fetchTimeout time.Duration) (base strin
 	if _, err := runBaseGit(repoPath, "remote", "get-url", "origin"); err != nil {
 		return "", nil, nil // a purely local repository has nothing to update from
 	}
-	_, fetchErr = runGitWith(repoPath, gitRun{timeout: fetchTimeout}, "fetch", "origin")
+	fetchErr = RefreshOrigin(repoPath, branch, fetchTimeout)
 	branch = resolveDefaultBranch(repoPath, branch)
 	base = "refs/remotes/origin/" + branch
 	if _, err := runBaseGit(repoPath, "rev-parse", "--verify", "--quiet", base+"^{commit}"); err != nil {
@@ -48,7 +48,30 @@ func originBase(repoPath, branch string, fetchTimeout time.Duration) (base strin
 	if ahead, err := runBaseGit(repoPath, "rev-list", "--count", base+"..refs/heads/"+branch); err == nil && ahead != "0" {
 		warnings = append(warnings, fmt.Sprintf("local %s has %s commit(s) that are not on origin/%s; a new session branch will not include them", branch, ahead, branch))
 	}
+	// The same for commits only the folder's own checkout has.
+	args := []string{"rev-list", "--count", "HEAD", "^" + base}
+	if _, err := runBaseGit(repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err == nil {
+		args = append(args, "^refs/heads/"+branch)
+	}
+	if ahead, err := runBaseGit(repoPath, args...); err == nil && ahead != "0" {
+		warnings = append(warnings, fmt.Sprintf("the project folder's checkout has %s commit(s) that are not on origin/%s; a new session branch will not include them", ahead, branch))
+	}
 	return base, warnings, fetchErr
+}
+
+// RefreshOrigin fetches origin within timeout. With no configured branch it
+// also asks origin which branch is its default now; a fetch does not.
+func RefreshOrigin(repoPath, branch string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	// No background maintenance: it would look like a program in the folder.
+	if _, err := runGitWith(repoPath, gitRun{timeout: timeout}, "-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "origin"); err != nil {
+		return err
+	}
+	if left := time.Until(deadline); branch == "" && left > 0 {
+		// Best effort: the last known default still works.
+		_, _ = runGitWith(repoPath, gitRun{timeout: left}, "remote", "set-head", "origin", "--auto")
+	}
+	return nil
 }
 
 // resolveDefaultBranch is branch, or origin's default branch if that is empty.
@@ -125,7 +148,7 @@ func runGitWith(dir string, run gitRun, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("git %s timed out", args[0])
+		return "", fmt.Errorf("git %s timed out", strings.Join(args, " "))
 	}
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
@@ -141,13 +164,21 @@ func runCommand(timeout time.Duration, name string, args ...string) (string, err
 	return string(out), err
 }
 
-// newBranchArgs are the git arguments that add a worktree on a new branch
-// starting at base, or at HEAD when base is empty. The branch does not track
-// base, so a plain push or pull in the session never targets it.
-func newBranchArgs(name, worktreePath, base string) []string {
-	args := []string{"worktree", "add", "--no-track", "-b", name, worktreePath}
-	if base != "" {
-		args = append(args, base)
+// addNewBranchWorktree adds a worktree on a new branch starting at base, or at
+// HEAD when base is empty. The branch does not track base, so a plain push or
+// pull in the session never targets it. If the checkout fails, the branch git
+// already made is removed again, so the name stays free for a retry.
+func addNewBranchWorktree(repoPath, name, worktreePath, base string) ([]byte, error) {
+	if base == "" {
+		base = "HEAD"
 	}
-	return args
+	start, startErr := runBaseGit(repoPath, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	cmd := exec.Command("git", "worktree", "add", "--no-track", "-b", name, worktreePath, base)
+	cmd.Dir = repoPath
+	output, err := cmd.CombinedOutput()
+	if err != nil && startErr == nil && !strings.Contains(string(output), "already exists") {
+		// Only if it is still where this call put it.
+		_, _ = runBaseGit(repoPath, "update-ref", "-d", "refs/heads/"+name, start)
+	}
+	return output, err
 }

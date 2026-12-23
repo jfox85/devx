@@ -33,7 +33,10 @@
     } catch (e) {
       error = e.message
       // Show the folder as it is now, so trying again works from that.
-      try { status = await getTidyPlan(project) } catch { /* keep the old preview */ }
+      try {
+        const now = await getTidyPlan(project)
+        if (now.plan) status = now
+      } catch { /* keep the old preview */ }
       inUseOK = false
     } finally {
       busy = false
