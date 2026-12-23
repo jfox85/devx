@@ -293,17 +293,19 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--model needs the pi agent to be started with \"devx pi\"; your config starts it with %q", agentCommand)
 	}
 
-	// Check if auto-pull is enabled for this project
-	if project != nil && project.AutoPullOnCreate {
-		fmt.Printf("Pulling latest changes from origin/%s...\n", project.DefaultBranch)
-		if err := session.PullFromOrigin(projectPath, project.DefaultBranch); err != nil {
-			// Only show warning for actual errors, not network issues
-			if strings.Contains(err.Error(), "uncommitted changes") {
-				return fmt.Errorf("cannot create session: %w", err)
-			}
-			// For other errors, just warn and continue
-			fmt.Printf("Warning: Could not pull from origin: %v\n", err)
+	// Unless the owner turned auto-pull off, a new branch starts from origin's default branch, so
+	// leftovers in the project folder can neither block nor affect it.
+	var baseRef string
+	if project != nil && project.StartsFromOrigin() {
+		fmt.Println("Getting the latest changes from origin...")
+		var warnings []string
+		baseRef, warnings = session.PrepareSessionBase(projectPath, project.DefaultBranch)
+		for _, warning := range warnings {
+			fmt.Printf("Warning: %s\n", warning)
 		}
+	}
+	if err := session.HideDevxFiles(projectPath); err != nil {
+		fmt.Printf("Warning: could not hide DevX's own files from git: %v\n", err)
 	}
 
 	// Allocate or validate ports
@@ -344,9 +346,9 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	// prompt) must instead be new, and is refused if anything has it.
 	var worktreePath string
 	if newBranchOnlyFlag {
-		worktreePath, err = session.CreateNewWorktree(projectPath, name)
+		worktreePath, err = session.CreateNewWorktree(projectPath, name, baseRef)
 	} else {
-		worktreePath, err = session.CreateWorktree(projectPath, name, detachFlag)
+		worktreePath, err = session.CreateWorktree(projectPath, name, detachFlag, baseRef)
 	}
 	if err != nil {
 		return err

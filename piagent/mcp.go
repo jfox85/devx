@@ -97,7 +97,7 @@ func toolList() []tool {
 				"cursor": map[string]any{"type": "string", "description": "Opaque next_cursor from the previous page; omit to start", "maxLength": 512},
 			})},
 		{Name: "pi_start_task", Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
-			Description: "Create a NEW local-only DevX session (git worktree + tmux; no service ports, routes or project services) in an allowlisted project, launch an interactive Pi there, and queue the first prompt. Idempotent on idempotency_key: retrying after a timeout or dropped response returns the same agent_id/task_id and never starts a second session. The human can attach and take control at any time. To choose the model, pass model (e.g. \"anthropic/claude-sonnet-4-5\"); it is validated before anything is created, and an unknown or unavailable model fails with error=invalid_model and valid_models, starting nothing. Omit model for Pi's default. Never put \"/model ...\" in the prompt: prompts are plain chat messages, not slash commands.",
+			Description: "Create a NEW local-only DevX session (git worktree + tmux; no service ports, routes or project services) in an allowlisted project, launch an interactive Pi there, and queue the first prompt. The session starts from the latest default branch on origin unless the owner turned that off; warnings, when present, say if the code may be out of date or leaves out local commits. Idempotent on idempotency_key: retrying after a timeout or dropped response returns the same agent_id/task_id and never starts a second session. The human can attach and take control at any time. To choose the model, pass model (e.g. \"anthropic/claude-sonnet-4-5\"); it is validated before anything is created, and an unknown or unavailable model fails with error=invalid_model and valid_models, starting nothing. Omit model for Pi's default. Never put \"/model ...\" in the prompt: prompts are plain chat messages, not slash commands.",
 			InputSchema: obj(map[string]any{
 				"project":         strProp("Allowlisted DevX project alias"),
 				"prompt":          strProp("Task for Pi (max 64 KiB)"),
@@ -360,8 +360,12 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 		}
 		// launch_model is what Pi was started with; pi_status/pi_list_sessions
 		// report model once Pi confirms it.
-		return map[string]any{"agent_id": r.AgentID, "task_id": r.TaskID, "session": r.Session, "pi_session_id": r.PiSessionID, "replayed": r.Replayed,
-			"delivery": "queued", "attach": "devx session attach " + r.Session, "launch_model": r.Model}, nil
+		out := map[string]any{"agent_id": r.AgentID, "task_id": r.TaskID, "session": r.Session, "pi_session_id": r.PiSessionID, "replayed": r.Replayed,
+			"delivery": "queued", "attach": "devx session attach " + r.Session, "launch_model": r.Model}
+		if len(r.Warnings) > 0 {
+			out["warnings"] = r.Warnings
+		}
+		return out, nil
 
 	case "pi_send":
 		var w struct {

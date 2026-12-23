@@ -43,6 +43,8 @@ type CreatedSession struct {
 	TmuxName   string
 	InstanceID string
 	CreatedAt  time.Time
+	// Warnings are for whoever started the agent, possibly a remote client.
+	Warnings []string
 }
 
 // SessionCreator creates and prepares new DevX sessions. The production
@@ -206,6 +208,9 @@ type StartResult struct {
 	Replayed    bool   `json:"replayed"`
 	// Model is the validated model Pi is launched with ("" = Pi's default).
 	Model string `json:"model"`
+	// Warnings say what the caller should know about the new session, such as
+	// that its code may be out of date. A replay repeats them.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Start is idempotent on IdempotencyKey: a retry after a dropped response or
@@ -273,7 +278,9 @@ func (m *Manager) Start(req StartRequest) (*StartResult, error) {
 		default:
 			return err
 		}
-		return m.completeStart(rec, req)
+		err = m.completeStart(rec, req)
+		result.Warnings = rec.Warnings
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -292,6 +299,12 @@ func (m *Manager) completeStart(rec *idemRecord, req StartRequest) error {
 		created, err := m.Creator.Create(rec.SessionName, req.Project, rec.AgentID)
 		if err != nil {
 			return fmt.Errorf("create session %q: %w", rec.SessionName, err)
+		}
+		if len(created.Warnings) > 0 {
+			rec.Warnings = created.Warnings
+			if err := m.Store.saveIdem(rec); err != nil {
+				return err
+			}
 		}
 		now := m.Store.now()
 		agent = &Agent{

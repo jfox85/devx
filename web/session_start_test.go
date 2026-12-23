@@ -272,8 +272,10 @@ func TestStartSessionConfirmsAPromptTheAgentHasNotYetAcknowledged(t *testing.T) 
 		for f.chat.calls.Load() < 2 && time.Now().Before(deadline) {
 			time.Sleep(5 * time.Millisecond)
 		}
+		// The second call is counted before it is answered, so it may already
+		// get this answer; the first one was rejected either way.
 		f.chat.postState.Store("accepted")
-		if got := f.settle(t, body["name"]); got["state"] != firstPromptSent || f.chat.calls.Load() < 3 {
+		if got := f.settle(t, body["name"]); got["state"] != firstPromptSent || f.chat.calls.Load() < 2 {
 			t.Fatalf("state=%v calls=%d", got, f.chat.calls.Load())
 		}
 	})

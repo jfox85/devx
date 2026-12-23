@@ -186,7 +186,7 @@ func TestCreateNewWorktreeNeverLandsOnABranchThatAlreadyExists(t *testing.T) {
 	runGit(other, "commit", "--allow-empty", "-m", "theirs")
 	runGit(other, "push", "origin", "pushed-elsewhere")
 
-	if _, err := CreateNewWorktree(cloneDir, "pushed-elsewhere"); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
+	if _, err := CreateNewWorktree(cloneDir, "pushed-elsewhere", ""); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
 		t.Fatalf("err = %v; a branch pushed by someone else must be refused", err)
 	}
 	if _, err := os.Stat(filepath.Join(cloneDir, ".worktrees", "pushed-elsewhere")); err == nil {
@@ -199,17 +199,17 @@ func TestCreateNewWorktreeNeverLandsOnABranchThatAlreadyExists(t *testing.T) {
 	runGit(other, "commit", "--allow-empty", "-m", "theirs too")
 	runGit(other, "push", "origin", "unseen")
 	runGit(cloneDir, "config", "remote.origin.fetch", "+refs/heads/"+mainBranch+":refs/remotes/origin/"+mainBranch)
-	if _, err := CreateNewWorktree(cloneDir, "unseen"); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
+	if _, err := CreateNewWorktree(cloneDir, "unseen", ""); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
 		t.Fatalf("err = %v; a remote branch outside the fetch refspec must be refused", err)
 	}
 
 	for _, taken := range []string{mainBranch} {
-		if _, err := CreateNewWorktree(cloneDir, taken); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
+		if _, err := CreateNewWorktree(cloneDir, taken, ""); err == nil || !strings.Contains(err.Error(), NameInUseMessage) {
 			t.Fatalf("%s: err = %v", taken, err)
 		}
 	}
 
-	path, err := CreateNewWorktree(cloneDir, "brand-new")
+	path, err := CreateNewWorktree(cloneDir, "brand-new", "")
 	if err != nil {
 		t.Fatal(err)
 	}

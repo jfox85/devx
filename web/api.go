@@ -51,6 +51,8 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/pane-content.txt", handlePaneContentText)
 	mux.HandleFunc("GET /api/pane-content/view", handlePaneContentView)
 	mux.HandleFunc("GET /api/projects", handleListProjects)
+	mux.HandleFunc("GET /api/projects/tidy", handleTidyPlan)
+	mux.HandleFunc("POST /api/projects/tidy", handleTidy)
 	mux.HandleFunc("GET /api/asks/pending", handleAskPending)
 	mux.HandleFunc("POST /api/asks/approve", handleAskApprove)
 	mux.HandleFunc("POST /api/asks/deny", handleAskDeny)

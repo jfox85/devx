@@ -18,11 +18,11 @@ Available keys:
   name             - Display name of the project
   description      - Description of the project
   default-branch   - Default branch for new sessions (e.g., main, master)
-  auto-pull        - Automatically pull from origin when creating sessions (true/false)
+  auto-pull        - Start new sessions from the latest default branch on origin (true/false, default true)
   no-worktree      - Run new sessions directly in the project directory, without a git worktree (true/false)
 
 Examples:
-  devx project set myapp auto-pull true
+  devx project set myapp auto-pull false
   devx project set backend default-branch develop
   devx project set frontend description "React frontend application"`,
 	Args: cobra.ExactArgs(3),
@@ -66,7 +66,7 @@ Examples:
 			if boolValue && project.NoWorktree {
 				return fmt.Errorf("auto-pull cannot be enabled for a no-worktree project")
 			}
-			project.AutoPullOnCreate = boolValue
+			project.AutoPullOnCreate = &boolValue
 			fmt.Printf("Set project '%s' auto-pull to: %v\n", alias, boolValue)
 
 		case "no-worktree":
@@ -74,7 +74,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("no-worktree must be true or false")
 			}
-			if boolValue && project.AutoPullOnCreate {
+			if boolValue && project.AutoPullOnCreate != nil && *project.AutoPullOnCreate {
 				return fmt.Errorf("disable auto-pull before enabling no-worktree")
 			}
 			project.NoWorktree = boolValue

@@ -421,7 +421,9 @@ func (localOnlySessionCreator) Create(name, project, agentID string) (piagent.Cr
 	if p.NoWorktree {
 		return piagent.CreatedSession{}, piagent.Denied("project %q is a no-worktree project; managed agents need a git worktree", project)
 	}
-	sess, err := session.CreateLocalOnlySession(session.LocalOnlyRequest{Name: name, ProjectAlias: project, ProjectPath: p.Path, AgentID: agentID})
+	var warnings []string
+	sess, err := session.CreateLocalOnlySession(session.LocalOnlyRequest{Name: name, ProjectAlias: project, ProjectPath: p.Path, AgentID: agentID,
+		FromOrigin: p.StartsFromOrigin(), DefaultBranch: p.DefaultBranch, Warn: func(w string) { warnings = append(warnings, w) }})
 	if err != nil {
 		if errors.Is(err, session.ErrLocalOnlyNotOwned) {
 			return piagent.CreatedSession{}, piagent.Denied("%v", err)
@@ -429,7 +431,7 @@ func (localOnlySessionCreator) Create(name, project, agentID string) (piagent.Cr
 		return piagent.CreatedSession{}, err
 	}
 	return piagent.CreatedSession{Name: name, Path: sess.Path, Project: project, TmuxName: name,
-		InstanceID: sess.InstanceID, CreatedAt: sess.CreatedAt}, nil
+		InstanceID: sess.InstanceID, CreatedAt: sess.CreatedAt, Warnings: warnings}, nil
 }
 
 // Adopt records agentID on an existing human-created host session (see
