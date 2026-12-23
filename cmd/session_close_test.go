@@ -117,6 +117,11 @@ func TestSessionCloseRefusesToLoseWork(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: "uncommitted or untracked"},
+		"folder without its git link": {setup: func(t *testing.T, wt string) {
+			if err := os.Remove(filepath.Join(wt, ".git")); err != nil {
+				t.Fatal(err)
+			}
+		}, unpushedOK: true, want: "no longer a git worktree"},
 		"adopted by a managed agent": {setup: func(t *testing.T, _ string) {
 			if _, err := session.AdoptManagedAgent("s1", "pa_000000000001"); err != nil {
 				t.Fatal(err)
@@ -296,6 +301,26 @@ func TestSessionCloseKeepsAndFlagsASessionItCannotRemove(t *testing.T) {
 		t.Fatal("reported success with the worktree still there")
 	}
 	if sess := closeRecord(t); sess == nil || !strings.Contains(sess.AttentionReason, "failed to remove git worktree") {
+		t.Fatalf("owner not told: %+v", sess)
+	}
+}
+
+// The cleanup command runs after the close is committed, so a file it writes
+// stands in for anything written while the session shuts down.
+func TestSessionCloseKeepsWorkWrittenDuringShutdown(t *testing.T) {
+	wt := seedCloseSession(t)
+	viper.Set("cleanup_command", "echo x > late.txt")
+	t.Cleanup(func() { viper.Set("cleanup_command", "") })
+	if _, err := runClose(t); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishSessionClose("s1", closeRecord(t).CloseRequestedAt, false); err == nil {
+		t.Fatal("deleted work written during shutdown")
+	}
+	if _, err := os.Stat(filepath.Join(wt, "late.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if sess := closeRecord(t); sess == nil || !strings.Contains(sess.AttentionReason, "uncommitted or untracked") {
 		t.Fatalf("owner not told: %+v", sess)
 	}
 }

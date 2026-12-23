@@ -194,8 +194,10 @@ func finishSessionClose(name string, at time.Time, unpushedOK bool) error {
 	}
 	if err == nil {
 		// Unlike `rm --force`, a failure to archive artifacts stops the
-		// removal, and so does a folder that cannot be removed.
-		err = removeSessionByName(name, removeSessionOptions{SkipConfirm: true, SyncRoutes: true, KeepOnFailure: true})
+		// removal, and so does a folder that cannot be removed. Work written
+		// while the session shuts down is caught by one more check.
+		err = removeSessionByName(name, removeSessionOptions{SkipConfirm: true, SyncRoutes: true, KeepOnFailure: true,
+			BeforeDelete: func(*session.Session) error { return checkStillSafe(name, unpushedOK) }})
 	}
 	if err != nil {
 		reason := "Could not close session: " + strings.ReplaceAll(err.Error(), "\n", " ")

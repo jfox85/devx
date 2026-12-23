@@ -58,6 +58,10 @@ type removeSessionOptions struct {
 	// KeepOnFailure keeps the session record when its folder cannot be
 	// removed, for callers nobody watches; otherwise that is a warning.
 	KeepOnFailure bool
+	// BeforeDelete runs right before the session's folder is deleted, once
+	// its tmux is stopped and the cleanup command has run. An error stops the
+	// removal and keeps the session.
+	BeforeDelete func(*session.Session) error
 }
 
 func removeSessionByName(name string, opts removeSessionOptions) error {
@@ -165,6 +169,11 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 		}
 	}
 
+	if opts.BeforeDelete != nil {
+		if err := opts.BeforeDelete(sess); err != nil {
+			return err
+		}
+	}
 	if sess.IsNoWorktree() {
 		// Only the private state dir is removed; the project dir is shared.
 		if err := session.RemoveNoWorktreeState(sess); err != nil {

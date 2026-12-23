@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -32,8 +34,14 @@ func CloseBlockers(s *Session, unpushedOK bool) []string {
 	if s.IsNoWorktree() {
 		return blockers // the project directory is kept
 	}
-	// Spelled out because git config can hide both kinds of change.
-	status, err := gitOutput(s.Path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+	// Without its .git link, git would answer for the repository around it.
+	if _, err := os.Lstat(filepath.Join(s.Path, ".git")); err != nil {
+		return append(blockers, fmt.Sprintf("the session folder is no longer a git worktree: %v", err))
+	}
+	// Spelled out because git config can hide both kinds of change. The lock
+	// file is DevX's own (artifact.LockFileName): archiving artifacts during
+	// removal creates it, and it never holds work.
+	status, err := gitOutput(s.Path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", "--", ".", ":(exclude).artifacts/.manifest.lock")
 	if err != nil {
 		return append(blockers, fmt.Sprintf("could not check for uncommitted work: %v", err))
 	}

@@ -6,7 +6,7 @@ const quiet = (name, title, hour) => ({ ...base, name, display_name: title, acti
 const waiting = (name, title, hour) => ({ ...quiet(name, title, hour), attention_flag: true, attention_kind: 'question', attention_reason: `${title}?`, attention_at: `2026-09-04T${hour}:30:00Z` })
 
 async function mockAPI(page, sessions) {
-  const state = { sessions, seen: [], holdDelete: null, deleteStatus: 204 }
+  const state = { sessions, seen: [], holdDelete: null, holdList: null, deleteStatus: 204 }
   await page.addInitScript(() => localStorage.setItem('devx_authed', '1'))
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
@@ -16,7 +16,10 @@ async function mockAPI(page, sessions) {
       await state.holdDelete
       return state.deleteStatus === 204 ? route.fulfill({ status: 204 }) : route.fulfill({ status: state.deleteStatus, json: { error: 'route sync failed' } })
     }
-    if (url.pathname === '/api/sessions') json = { sessions: state.sessions, stale_summary: { total: 0, clean: 0, needs_review: 0, broken: 0 } }
+    if (url.pathname === '/api/sessions') {
+      json = { sessions: state.sessions, stale_summary: { total: 0, clean: 0, needs_review: 0, broken: 0 } }
+      await state.holdList
+    }
     if (url.pathname === '/api/asks/pending') json = { requests: [] }
     if (url.pathname === '/api/settings') json = { artifact_trigger_key: 'Ctrl+Space', default_session_target: 'host', usage_enabled: false }
     if (url.pathname === '/api/sessions/seen') { state.seen.push(url.searchParams.get('name')); json = { still_flagged: true } }
@@ -79,6 +82,30 @@ test.describe('the open session is closed elsewhere', () => {
     })
     await expect(row(page, 'Beta')).toHaveAttribute('aria-current', 'true')
     await expect.poll(() => api.seen).toEqual(['beta'])
+  })
+
+  test('a list requested before the session was opened does not close it', async ({ page }) => {
+    const alpha = quiet('alpha', 'Alpha', '12'), beta = quiet('beta', 'Beta', '10')
+    const api = await mockAPI(page, [alpha, beta])
+    await page.goto('/')
+    await expect(row(page, 'Beta')).toBeVisible()
+    // This answer was read before Beta existed, and arrives after it is opened.
+    let release
+    api.holdList = new Promise(resolve => { release = resolve })
+    api.sessions = [alpha]
+    const isList = r => new URL(r.url()).pathname === '/api/sessions'
+    const asked = page.waitForRequest(isList)
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await asked
+    await page.getByRole('button', { name: /^Beta/ }).click()
+    const answered = page.waitForResponse(isList)
+    api.sessions = [alpha, beta]
+    api.holdList = null
+    release()
+    await answered
+    await page.waitForTimeout(300)
+    await expect(notice(page)).toHaveCount(0)
+    await expect(page.locator('iframe[title="Terminal — beta"]')).toHaveCount(1)
   })
 
   test('a sidebar delete that fails after removing it still moves on', async ({ page }) => {

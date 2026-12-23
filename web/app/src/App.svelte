@@ -248,7 +248,10 @@
     closedNoticeTimer = setTimeout(() => { closedNotice = '' }, 6000)
   }
 
-  function handleSessionsLoaded(list, inProgress = []) {
+  // When the open session was opened. A list asked for before that may be too
+  // old to include it, so it says nothing about whether it still exists.
+  let openedAt = 0
+  function handleSessionsLoaded(list, inProgress, requestedAt) {
     allSessions = list
     if (!activeSession) return
     const name = activeSession.name
@@ -257,7 +260,7 @@
       // The sidebar deals with sessions it is creating or deleting itself.
       // Opening a session marks it seen, so in a hidden tab wait until someone
       // is looking: the list reloads when the tab is shown again.
-      if (!inProgress.includes(name) && !document.hidden) handleActiveSessionGone()
+      if (requestedAt > openedAt && !inProgress.includes(name) && !document.hidden) handleActiveSessionGone()
       return
     }
     // A poll that started before an in-flight pin toggle would carry the old
@@ -294,6 +297,7 @@
 
   function openTerminal(session) {
     const request=++focusRequest,owner=interactionEpoch
+    openedAt = performance.now()
     activeSession = session
     view = 'terminal'
     tick().then(() => {
@@ -323,6 +327,7 @@
     } else {
       // We don't have the full session object here, so use a minimal stub.
       // SessionList will have the full data after its next load.
+      openedAt = performance.now()
       activeSession = { name }
       view = 'terminal'
     }
