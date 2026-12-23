@@ -55,6 +55,13 @@ type removeSessionOptions struct {
 	// OnlyIfMissing refuses unless the worktree folder is gone and tmux is
 	// not running, checked on the record just loaded.
 	OnlyIfMissing bool
+	// KeepOnFailure keeps the session record when its folder cannot be
+	// removed, for callers nobody watches; otherwise that is a warning.
+	KeepOnFailure bool
+	// BeforeDelete runs right before the session's folder is deleted, once
+	// its tmux is stopped and the cleanup command has run. An error stops the
+	// removal and keeps the session.
+	BeforeDelete func(*session.Session) error
 }
 
 func removeSessionByName(name string, opts removeSessionOptions) error {
@@ -162,9 +169,17 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 		}
 	}
 
+	if opts.BeforeDelete != nil {
+		if err := opts.BeforeDelete(sess); err != nil {
+			return err
+		}
+	}
 	if sess.IsNoWorktree() {
 		// Only the private state dir is removed; the project dir is shared.
 		if err := session.RemoveNoWorktreeState(sess); err != nil {
+			if opts.KeepOnFailure {
+				return fmt.Errorf("failed to remove session state dir: %w", err)
+			}
 			fmt.Printf("Warning: failed to remove session state dir: %v\n", err)
 		}
 	} else if worktreeGone {
@@ -174,6 +189,9 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 			fmt.Printf("Warning: the worktree was on a detached HEAD, and its commits may be on no branch. %s\n", hint)
 		}
 	} else if err := removeGitWorktree(sess); err != nil {
+		if opts.KeepOnFailure {
+			return fmt.Errorf("failed to remove git worktree: %w", err)
+		}
 		fmt.Printf("Warning: failed to remove git worktree: %v\n", err)
 	}
 
@@ -203,6 +221,10 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 	}); err != nil {
 		return fmt.Errorf("failed to save session metadata: %w", err)
 	}
+
+	// Tell an open web UI now: syncing routes below can take a while, and a
+	// browser showing this session would sit on a dead terminal.
+	notifyWebServer(name, false, "")
 
 	retireSessionAgents(os.Stdout, name, sess, newAgentManager)
 	// A local-only session was never in any route config, so removing it

@@ -21,6 +21,11 @@ breaking changes, which are always called out).
   where they are, with suggested `.gitignore` lines.
 - DevX's own files in a project folder are hidden from git through
   `.git/info/exclude`.
+- `devx session close` lets an agent remove its own session when you ask it
+  to. It refuses if work would be lost and waits for the agent's turn to end.
+- When the session open in the web UI is removed elsewhere, the UI moves on to
+  the top of Needs you, or to the session list. It used to reconnect to a new,
+  empty shell.
 
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated

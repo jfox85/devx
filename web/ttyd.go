@@ -52,6 +52,15 @@ const ttydIdleTimeout = 10 * time.Minute
 const ttydHandshakeTimeout = 10 * time.Second
 const ttydScrollbackLines = 5000
 
+// ttydAttachScript runs the tmux command in "$@" only while the session ($1)
+// or its web twin ($2) exists. ttyd runs its command again on every reconnect,
+// and "tmux new-session -t" with a missing target makes a new, empty shell, so
+// a browser left on a removed session would land in one. It exits 0 because
+// ttyd's page keeps reconnecting by itself after a failure.
+const ttydAttachScript = `tmux has-session -t "$1" 2>/dev/null || tmux has-session -t "$2" 2>/dev/null || { echo "This session was closed."; exit 0; }
+shift 2
+exec "$@"`
+
 func ttydArgs(sessionName string, port int) []string {
 	webSession := sessionName + "-web"
 	return []string{
@@ -62,6 +71,7 @@ func ttydArgs(sessionName string, port int) []string {
 		"-t", fmt.Sprintf("scrollback=%d", ttydScrollbackLines),
 		"-t", "fontFamily=Menlo, HackNerdFontMono, monospace",
 		"-t", "macOptionClickForcesSelection=true",
+		"sh", "-c", ttydAttachScript, "devx-attach", "=" + sessionName, "=" + webSession,
 		"tmux", "new-session", "-A", "-s", webSession, "-t", "=" + sessionName,
 	}
 }

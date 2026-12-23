@@ -8,7 +8,7 @@
   import Terminal from './lib/Terminal.svelte'
   import QuickSwitcher from './lib/QuickSwitcher.svelte'
   import { markSwitchStart } from './lib/stores/sessionUiState.js'
-  import { nextNeedingYou } from './lib/sessionOrdering.js'
+  import { nextNeedingYou, topNeedingYou } from './lib/sessionOrdering.js'
   import ImageToast from './lib/ImageToast.svelte'
   import FlagToast from './lib/FlagToast.svelte'
   import ShareTarget from './lib/ShareTarget.svelte'
@@ -165,6 +165,7 @@
   })
 
   onDestroy(() => {
+    clearTimeout(closedNoticeTimer)
     window.removeEventListener('pointerdown',claimKeyboardFocus,true)
     window.removeEventListener('keydown',claimKeyboardFocus,true)
     unsubscribeSSE?.()
@@ -226,11 +227,42 @@
     return true
   }
 
-  function handleSessionsLoaded(list) {
+  // The open session was removed elsewhere: its agent closed it, or someone
+  // ran `devx session rm`. Move on to the top of Needs you, or to the list.
+  let closedNotice = ''
+  let closedNoticeTimer
+  function handleActiveSessionGone() {
+    const { name, display_name } = activeSession
+    const next = topNeedingYou(stillWaiting(allSessions, answered, null))
+    if (next) {
+      markSwitchStart(next.name)
+      openTerminal(next)
+      tick().then(() => terminalComponent?.forgetSession?.(name))
+    } else {
+      goHome()
+    }
+    const message = `${display_name || name} was closed.` + (next ? ` Opened ${next.display_name || next.name}.` : '')
+    say(message)
+    closedNotice = message
+    clearTimeout(closedNoticeTimer)
+    closedNoticeTimer = setTimeout(() => { closedNotice = '' }, 6000)
+  }
+
+  // When the open session was opened. A list asked for before that may be too
+  // old to include it, so it says nothing about whether it still exists.
+  let openedAt = 0
+  function handleSessionsLoaded(list, inProgress, requestedAt) {
     allSessions = list
     if (!activeSession) return
-    const match = list.find(s => s.name === activeSession.name)
-    if (!match) return
+    const name = activeSession.name
+    const match = list.find(s => s.name === name)
+    if (!match) {
+      // The sidebar deals with sessions it is creating or deleting itself.
+      // Opening a session marks it seen, so in a hidden tab wait until someone
+      // is looking: the list reloads when the tab is shown again.
+      if (requestedAt > openedAt && !inProgress.includes(name) && !document.hidden) handleActiveSessionGone()
+      return
+    }
     // A poll that started before an in-flight pin toggle would carry the old
     // value; keep the optimistic state until the write settles.
     activeSession = pinPendingFor === match.name ? { ...match, pinned: activeSession.pinned } : match
@@ -265,6 +297,7 @@
 
   function openTerminal(session) {
     const request=++focusRequest,owner=interactionEpoch
+    openedAt = performance.now()
     activeSession = session
     view = 'terminal'
     tick().then(() => {
@@ -294,6 +327,7 @@
     } else {
       // We don't have the full session object here, so use a minimal stub.
       // SessionList will have the full data after its next load.
+      openedAt = performance.now()
       activeSession = { name }
       view = 'terminal'
     }
@@ -397,7 +431,7 @@
     <!-- Terminal / empty state -->
     <div class="flex-1 flex flex-col min-w-0 {view === 'sessions' ? 'hidden lg:flex' : 'flex'}">
       {#if activeSession}
-        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={() => { sessionRefreshTrigger++; goHome() }} />
+        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
       {:else}
         <!-- Desktop: no session selected yet -->
         <div class="flex-1 flex flex-col items-center justify-center text-gray-700 select-none">
@@ -414,6 +448,11 @@
         onDismiss={dismissRemoteShow}
         sticky={true}
       />
+    {/if}
+
+    <!-- Says why the view changed by itself. Read out by the live region above. -->
+    {#if closedNotice}
+      <div data-testid="closed-notice" aria-hidden="true" class="pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] bg-[#0d1a2a] border border-cyan-700/70 px-4 py-2 shadow-xl font-mono text-sm text-cyan-300">{closedNotice}</div>
     {/if}
 
     <!-- Flag toast: fallback when native notification permission is denied -->

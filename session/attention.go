@@ -197,6 +197,11 @@ func FlagAttention(sessionName, reason, source, kind string) (applied bool, err 
 			s.DoneAt = time.Time{}
 			changed = true
 		}
+		if attentionWakes(kind) && !s.CloseRequestedAt.IsZero() {
+			// The agent is blocked or failed, so it is not done after all.
+			s.CloseRequestedAt = time.Time{}
+			changed = true
+		}
 		if attentionEndsTurn(kind) && !s.WorkingSince.IsZero() {
 			s.WorkingSince = time.Time{}
 			changed = true
