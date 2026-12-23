@@ -179,7 +179,7 @@
       pruneComposerSessions(sessions.map(s => s.name))
       // A prompt waiting for a session that is still being created must survive.
       undeliveredPrompts.prune([...sessions.map(s => s.name), ...startingSessions.map(s => s.name)])
-      onSessionsLoaded?.(sessions)
+      onSessionsLoaded?.(sessions, deletingSessions)
       staleSummary = data.stale_summary || null
       if (!showStaleReview) staleReviewSummary = null
     }

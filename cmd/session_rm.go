@@ -204,6 +204,10 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 		return fmt.Errorf("failed to save session metadata: %w", err)
 	}
 
+	// Tell an open web UI now: syncing routes below can take a while, and a
+	// browser showing this session would sit on a dead terminal.
+	notifyWebServer(name, false, "")
+
 	retireSessionAgents(os.Stdout, name, sess, newAgentManager)
 	// A local-only session was never in any route config, so removing it
 	// needs no shared route rewrite or tunnel reload.

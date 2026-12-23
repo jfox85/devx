@@ -58,6 +58,9 @@ type Session struct {
 	// LastTurnAt is when the agent last started a turn. Unlike WorkingSince it
 	// is never cleared, so an undo can tell that the agent has acted since.
 	LastTurnAt time.Time `json:"last_turn_at,omitempty"`
+	// CloseRequestedAt is set while the session waits to be removed at the end
+	// of its agent's turn (see close.go).
+	CloseRequestedAt time.Time `json:"close_requested_at,omitempty"`
 	// ReturnedAt is when the owner brought the session back by hand: reopened
 	// it from Done, woke it from a snooze or kept it. Automatic filing counts
 	// it as activity; the sidebar does not.

@@ -165,6 +165,7 @@
   })
 
   onDestroy(() => {
+    clearTimeout(closedNoticeTimer)
     window.removeEventListener('pointerdown',claimKeyboardFocus,true)
     window.removeEventListener('keydown',claimKeyboardFocus,true)
     unsubscribeSSE?.()
@@ -226,11 +227,47 @@
     return true
   }
 
-  function handleSessionsLoaded(list) {
+  // The open session was removed elsewhere: its agent closed it, or someone
+  // ran `devx session rm`. Move on to the top of Needs you, or to the list.
+  let closedNotice = ''
+  let closedNoticeTimer
+  function handleActiveSessionGone() {
+    const { name, display_name } = activeSession
+    const next = nextNeedingYou(stillWaiting(allSessions, answered, null))
+    if (next) {
+      markSwitchStart(next.name)
+      openTerminal(next)
+      tick().then(() => terminalComponent?.forgetSession?.(name))
+    } else {
+      goHome()
+    }
+    const message = `${display_name || name} was closed.` + (next ? ` Opened ${next.display_name || next.name}.` : '')
+    say(message)
+    closedNotice = message
+    clearTimeout(closedNoticeTimer)
+    closedNoticeTimer = setTimeout(() => { closedNotice = '' }, 6000)
+  }
+
+  // The open session, when it was found gone while this tab was hidden.
+  let goneWhileHidden = null
+  function handleSessionsLoaded(list, deleting = {}) {
+    const before = allSessions
     allSessions = list
     if (!activeSession) return
-    const match = list.find(s => s.name === activeSession.name)
-    if (!match) return
+    const name = activeSession.name
+    const match = list.find(s => s.name === name)
+    if (!match) {
+      // A session that was never listed is still being created, and one being
+      // deleted from the sidebar is dealt with there.
+      if (deleting[name] || !(goneWhileHidden === name || before.some(s => s.name === name))) return
+      // Opening a session marks it seen, so wait until someone is looking.
+      // The list reloads when the tab is shown again.
+      if (document.hidden) { goneWhileHidden = name; return }
+      goneWhileHidden = null
+      handleActiveSessionGone()
+      return
+    }
+    goneWhileHidden = null
     // A poll that started before an in-flight pin toggle would carry the old
     // value; keep the optimistic state until the write settles.
     activeSession = pinPendingFor === match.name ? { ...match, pinned: activeSession.pinned } : match
@@ -414,6 +451,11 @@
         onDismiss={dismissRemoteShow}
         sticky={true}
       />
+    {/if}
+
+    <!-- Says why the view changed by itself. Read out by the live region above. -->
+    {#if closedNotice}
+      <div data-testid="closed-notice" aria-hidden="true" class="pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] bg-[#0d1a2a] border border-cyan-700/70 px-4 py-2 shadow-xl font-mono text-sm text-cyan-300">{closedNotice}</div>
     {/if}
 
     <!-- Flag toast: fallback when native notification permission is denied -->
