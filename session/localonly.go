@@ -52,12 +52,24 @@ type LocalOnlyRequest struct {
 	ProjectAlias string
 	ProjectPath  string
 	AgentID      string
+	// FromOrigin starts a new branch from the latest DefaultBranch on origin
+	// (origin's own default if empty) instead of the project folder's HEAD.
+	FromOrigin    bool
+	DefaultBranch string
+	// Warn, if set, is told what the caller should know about where the
+	// branch started. The text is safe to pass on to a remote client.
+	Warn func(string)
 }
+
+// localOnlyFetchTimeout is short: a caller is waiting, and the last fetched
+// version is a fine place to start.
+var localOnlyFetchTimeout = 10 * time.Second
 
 // CreateLocalOnlySession creates, or resumes an interrupted creation of, a
 // local-only session: metadata first (with the marker, so the record is
 // never routable at any instant), then a git worktree on a new branch named
-// after the session. It never fetches, allocates ports, writes env files,
+// after the session. It fetches origin only with FromOrigin, and never
+// touches the project folder's checkout, allocates ports, writes env files,
 // copies bootstrap files, renders templates, syncs routes or starts tmux.
 //
 // Resuming is allowed only when the existing record carries a marker for the
@@ -107,7 +119,7 @@ func CreateLocalOnlySession(req LocalOnlyRequest) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ensureLocalOnlyWorktree(req.ProjectPath, worktree, req.Name); err != nil {
+	if err := ensureLocalOnlyWorktree(req, worktree); err != nil {
 		if created {
 			_ = removeOwnedLocalOnlyRecord(req.Name, req.AgentID)
 		}
@@ -122,10 +134,11 @@ func CreateLocalOnlySession(req LocalOnlyRequest) (*Session, error) {
 	return sess, nil
 }
 
-// ensureLocalOnlyWorktree creates the worktree from the project's current
-// HEAD, or accepts an existing registered worktree on the expected branch
-// (a resumed creation). It never fetches or pulls.
-func ensureLocalOnlyWorktree(repo, worktree, branch string) error {
+// ensureLocalOnlyWorktree creates the worktree on a new branch, or accepts
+// what an earlier attempt already made (a resumed creation): a registered
+// worktree on the expected branch, or the branch alone. Those are never moved.
+func ensureLocalOnlyWorktree(req LocalOnlyRequest, worktree string) error {
+	repo, branch := req.ProjectPath, req.Name
 	if _, err := os.Stat(worktree); err == nil {
 		wts, err := ListWorktrees(repo)
 		if err != nil {
@@ -142,11 +155,15 @@ func ensureLocalOnlyWorktree(repo, worktree, branch string) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"worktree", "add", "-b", branch, worktree}
-	if exists {
-		// Only reachable on resume (the owned record exists): an earlier
-		// attempt created the branch but not the checkout.
-		args = []string{"worktree", "add", worktree, branch}
+	// The branch exists only on resume (the owned record exists): an earlier
+	// attempt created it but not the checkout.
+	args := []string{"worktree", "add", worktree, branch}
+	if !exists {
+		base := ""
+		if req.FromOrigin {
+			base = localOnlyBase(req)
+		}
+		args = newBranchArgs(branch, worktree, base)
 	}
 	cmd := exec.Command("git", args...)
 	cmd.Dir = repo
@@ -154,6 +171,22 @@ func ensureLocalOnlyWorktree(repo, worktree, branch string) error {
 		return fmt.Errorf("git worktree add: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func localOnlyBase(req LocalOnlyRequest) string {
+	warn := req.Warn
+	if warn == nil {
+		warn = func(string) {}
+	}
+	base, warnings, fetchErr := originBase(req.ProjectPath, req.DefaultBranch, localOnlyFetchTimeout)
+	if fetchErr != nil {
+		fmt.Fprintf(os.Stderr, "devx: %s: could not fetch from origin: %v\n", req.Name, fetchErr)
+		warn("could not fetch from origin; the code may be older than what is there now")
+	}
+	for _, warning := range warnings {
+		warn(warning)
+	}
+	return base
 }
 
 func removeOwnedLocalOnlyRecord(name, agentID string) error {

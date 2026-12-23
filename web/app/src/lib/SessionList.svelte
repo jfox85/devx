@@ -259,8 +259,9 @@
   async function handleStarted(event) {
     const start = { ...event.detail, title: event.detail.display_name || event.detail.name, error: '' }
     // A retry that got this far replaces the failed start it came from.
-    const replaced = retryingStart
-    retryingStart = null
+    // A folder review started from the box leaves the retry in it pending.
+    const replaced = start.aside ? null : retryingStart
+    if (!start.aside) retryingStart = null
     startingSessions = [start, ...startingSessions.filter(s => s.name !== start.name && s.name !== replaced)]
     liveMessage = `Starting ${start.title}`
     // Held from now, so a reload during the start can still hand it back.

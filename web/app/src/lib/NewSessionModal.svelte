@@ -1,10 +1,12 @@
 <!-- web/app/src/lib/NewSessionModal.svelte -->
 <script>
   import { onMount, createEventDispatcher, tick } from 'svelte'
-  import { createSession, startSession, getSettings, listModels, listProjects } from '../api.js'
+  import { createSession, startSession, getSettings, getTidyPlan, listModels, listProjects } from '../api.js'
   import { trapTab } from './focusTrap.js'
   import { portal } from './portal.js'
   import { guessProject } from './guessProject.js'
+  import TidyPanel from './TidyPanel.svelte'
+  import { tidySummary } from './tidySummary.js'
   import ModelPicker from './chat/ModelPicker.svelte'
   import { modelFromRef } from './chat/modelDisplayName.js'
   import { providerLabel } from './chat/providerNames.js'
@@ -87,6 +89,34 @@
   $: projectOptions = ['', ...filterProjects(projects, projectListOpen ? projectQuery : '')]
   $: if (projectActive >= projectOptions.length) projectActive = Math.max(0, projectOptions.length - 1)
   $: shownModel = model || defaultModel ? modelFromRef(model || defaultModel) : null
+
+  // What is lying around in the chosen project's main folder. Only a hint:
+  // starting a session never waits for it or depends on it.
+  let tidy = null
+  let tidyOpen = false
+  let tidyAsked = 0
+  $: loadTidy(projectsLoading || noWorktree.includes(project) ? '' : project)
+  async function loadTidy(alias) {
+    const asked = ++tidyAsked
+    tidy = null
+    if (!alias) return
+    try {
+      const found = await getTidyPlan(alias)
+      if (asked === tidyAsked) tidy = found
+    } catch { /* the hint is optional */ }
+  }
+  $: tidyHint = tidySummary(tidy)
+  function closeTidy() {
+    tidyOpen = false
+    loadTidy(project)
+    promptEl?.focus()
+  }
+  // The review runs beside whatever is typed in this box.
+  async function startReview(text, branch) {
+    const alias = project
+    const started = await startSession(text, alias, { name: branch || undefined })
+    dispatch('started', { ...started, prompt: text, project: alias, open: false, aside: true, again: { prompt: text, project: alias, name: branch } })
+  }
 
   function openModelPicker() {
     pickedModel = model || defaultModel
@@ -436,6 +466,12 @@
           {/if}
         </div>
         {#if projectGuessed}<p role="status" class="mt-1 text-[11px] font-sans text-cyan-300/80">Picked from your prompt. Change it if that's wrong.</p>{/if}
+        {#if tidyHint}
+          <div class="mt-1 flex items-center gap-2 text-[11px] font-sans text-amber-200/80">
+            <span class="min-w-0">{tidyHint}</span>
+            <button type="button" id="session-tidy" on:click={() => { tidyOpen = true }} aria-haspopup="dialog" class="shrink-0 min-h-11 lg:min-h-0 px-1 underline underline-offset-2 hover:text-amber-100">Tidy…</button>
+          </div>
+        {/if}
         {#if projectLoadError}
           <p class="mt-1 text-yellow-600 text-[10px] font-mono leading-relaxed">
             Could not load projects: {projectLoadError}
@@ -614,6 +650,10 @@
       </div>
     </form>
   </div>
+
+  {#if tidyOpen && tidy?.plan}
+    <TidyPanel {project} status={tidy} review={startReview} onClose={closeTidy} />
+  {/if}
 
   {#if modelPickerOpen}
     <!-- Its keys stay its own: Escape closes the picker, not the start box. -->

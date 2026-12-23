@@ -6,6 +6,22 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Sessions
+- **Changed default:** new session branches start from the latest default
+  branch on origin, not from whatever the project folder has checked out.
+  Local commits that were never pushed are not included; DevX warns about
+  them. `devx project set <alias> auto-pull false` restores the old behaviour.
+- Agents started with `pi_start_task` do the same, and the reply has
+  `warnings` when the code may be out of date or leaves out local commits.
+- A messy project folder no longer stops a session from being created. DevX
+  warns when it could not also update the folder.
+- `devx project tidy` (and "Tidy…" in the web start box) cleans up a project
+  folder: leftovers are saved on a local `rescue/<folder>-<date>` branch and the folder
+  returns to the latest default branch. Config and environment files stay
+  where they are, with suggested `.gitignore` lines.
+- DevX's own files in a project folder are hidden from git through
+  `.git/info/exclude`.
+
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated
   against Pi's available models before anything starts or is queued, and an

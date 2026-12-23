@@ -353,6 +353,23 @@ export async function listProjects() {
   return { projects: data.projects || [], targets: data.targets || {}, agents: data.agents || {}, no_worktree: data.no_worktree || [], names: data.names || {} }
 }
 
+// getTidyPlan says what is lying around in a project's main folder. plan is
+// null for a project that has no such folder to tidy.
+export async function getTidyPlan(project) {
+  const res = await apiFetch('/projects/tidy?project=' + encodeURIComponent(project))
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Could not check the project folder')
+  return data
+}
+
+// tidyProject resolves to { branches, warnings, review_prompt, review_name }.
+export async function tidyProject(body) {
+  const res = await apiFetch('/projects/tidy', { method: 'POST', body: JSON.stringify(body) })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Could not tidy the project folder')
+  return data
+}
+
 export async function getSettings() {
   const res = await apiFetch('/settings')
   if (!res.ok) return { artifact_trigger_key: 'Ctrl+Space', default_session_target: 'host' }

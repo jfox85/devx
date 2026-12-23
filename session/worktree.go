@@ -89,7 +89,8 @@ func IsWorktreeCheckedOut(repoPath, branchName string) (bool, string, error) {
 // If the branch is already checked out in an existing worktree (anywhere in
 // the repo — including paths created by external tools like Claude Code),
 // that existing worktree path is returned and reused rather than failing.
-func CreateWorktree(repoPath, name string, detach bool) (string, error) {
+// A branch that does not exist yet starts at base, or at HEAD if base is empty.
+func CreateWorktree(repoPath, name string, detach bool, base string) (string, error) {
 	worktreePath := filepath.Join(repoPath, ".worktrees", name)
 
 	// Prune stale worktree registrations upfront. This handles the case where a
@@ -181,8 +182,8 @@ func CreateWorktree(repoPath, name string, detach bool) (string, error) {
 			fmt.Printf("Found existing remote branch '%s', using it for this session.\n", name)
 			cmd = exec.Command("git", "worktree", "add", "-b", name, worktreePath, "origin/"+name)
 		} else {
-			// No existing branch — create new from HEAD (current behavior)
-			cmd = exec.Command("git", "worktree", "add", "-b", name, worktreePath)
+			// No existing branch — create a new one
+			cmd = exec.Command("git", newBranchArgs(name, worktreePath, base)...)
 		}
 	}
 
@@ -258,8 +259,9 @@ const NameInUseMessage = "already exists; pick another name"
 // CreateNewWorktree creates a worktree on a branch that must not exist yet:
 // not locally, not on origin, and not as a leftover directory. Unlike
 // CreateWorktree it never reuses or adopts anything, so a name picked for the
-// owner cannot start an agent on code somebody else put there.
-func CreateNewWorktree(repoPath, name string) (string, error) {
+// owner cannot start an agent on code somebody else put there. The branch
+// starts at base, or at HEAD if base is empty.
+func CreateNewWorktree(repoPath, name, base string) (string, error) {
 	worktreePath := filepath.Join(repoPath, ".worktrees", name)
 	if err := PruneWorktrees(repoPath); err != nil {
 		fmt.Printf("Warning: failed to prune worktrees: %v\n", err)
@@ -281,7 +283,7 @@ func CreateNewWorktree(repoPath, name string) (string, error) {
 		return "", fmt.Errorf("a branch or worktree named %q %s", name, NameInUseMessage)
 	}
 	// -b fails if the branch appeared in the meantime; nothing is adopted.
-	cmd := exec.Command("git", "worktree", "add", "-b", name, worktreePath)
+	cmd := exec.Command("git", newBranchArgs(name, worktreePath, base)...)
 	cmd.Dir = repoPath
 	if output, err := cmd.CombinedOutput(); err != nil {
 		if strings.Contains(string(output), "already exists") {

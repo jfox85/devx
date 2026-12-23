@@ -704,6 +704,29 @@ bootstrap_files:
 - Local Docker compose overrides
 - Test data or fixtures
 
+### Keeping the project folder clean
+
+New sessions start from the latest default branch on origin, whatever state
+the project folder is in. To start them from the folder's current commit
+instead, run `devx project set <alias> auto-pull false`.
+
+Logs, stray files and work done directly in the project folder can be cleared
+out in one go:
+
+```bash
+devx project tidy myapp            # show what would happen, then ask
+devx project tidy myapp --dry-run  # only show it
+devx project tidy myapp --ignore   # also hide local config files from git
+```
+
+Tidying saves leftovers and unpushed commits on a local `rescue/<folder>-<date>` branch
+(never pushed), checks the copy, and puts the folder on the latest default
+branch. Environment files, keys, config files, nested repositories and very
+large files stay where they are, and DevX suggests `.gitignore` lines for them.
+It stops if a program is running in the folder (`--force` overrides that). In
+the web UI, use "Tidy…" under the project in the new-session box; it can also
+start an agent to sort through what was saved.
+
 ### No-worktree projects (scratch sessions)
 
 Some work has no project yet: starting a new repository, one-off scripts, or
