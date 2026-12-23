@@ -1,6 +1,7 @@
 package session
 
 import (
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,8 +61,13 @@ func TestLocalOnlySessionDoesNotWaitForAHangingRemote(t *testing.T) {
 	old := localOnlyFetchTimeout
 	localOnlyFetchTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { localOnlyFetchTimeout = old })
-	git(clone, "config", "protocol.ext.allow", "always")
-	git(clone, "remote", "set-url", "origin", "ext::sleep 20")
+	// Connections are accepted by the system but never answered.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	git(clone, "remote", "set-url", "origin", "git://"+silent.Addr().String()+"/repo")
 
 	var warnings []string
 	start := time.Now()
@@ -73,7 +79,7 @@ func TestLocalOnlySessionDoesNotWaitForAHangingRemote(t *testing.T) {
 	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("took %v", took)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "could not fetch") || strings.Contains(warnings[0], "sleep") {
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "could not fetch") || strings.Contains(warnings[0], "127.0.0.1") {
 		t.Errorf("warnings = %q", warnings)
 	}
 	if sess.Path != filepath.Join(clone, ".worktrees", "lo-hang") {
