@@ -8,7 +8,7 @@
   import Terminal from './lib/Terminal.svelte'
   import QuickSwitcher from './lib/QuickSwitcher.svelte'
   import { markSwitchStart } from './lib/stores/sessionUiState.js'
-  import { nextNeedingYou } from './lib/sessionOrdering.js'
+  import { nextNeedingYou, topNeedingYou } from './lib/sessionOrdering.js'
   import ImageToast from './lib/ImageToast.svelte'
   import FlagToast from './lib/FlagToast.svelte'
   import ShareTarget from './lib/ShareTarget.svelte'
@@ -233,7 +233,7 @@
   let closedNoticeTimer
   function handleActiveSessionGone() {
     const { name, display_name } = activeSession
-    const next = nextNeedingYou(stillWaiting(allSessions, answered, null))
+    const next = topNeedingYou(stillWaiting(allSessions, answered, null))
     if (next) {
       markSwitchStart(next.name)
       openTerminal(next)
@@ -248,26 +248,18 @@
     closedNoticeTimer = setTimeout(() => { closedNotice = '' }, 6000)
   }
 
-  // The open session, when it was found gone while this tab was hidden.
-  let goneWhileHidden = null
-  function handleSessionsLoaded(list, deleting = {}) {
-    const before = allSessions
+  function handleSessionsLoaded(list, inProgress = []) {
     allSessions = list
     if (!activeSession) return
     const name = activeSession.name
     const match = list.find(s => s.name === name)
     if (!match) {
-      // A session that was never listed is still being created, and one being
-      // deleted from the sidebar is dealt with there.
-      if (deleting[name] || !(goneWhileHidden === name || before.some(s => s.name === name))) return
-      // Opening a session marks it seen, so wait until someone is looking.
-      // The list reloads when the tab is shown again.
-      if (document.hidden) { goneWhileHidden = name; return }
-      goneWhileHidden = null
-      handleActiveSessionGone()
+      // The sidebar deals with sessions it is creating or deleting itself.
+      // Opening a session marks it seen, so in a hidden tab wait until someone
+      // is looking: the list reloads when the tab is shown again.
+      if (!inProgress.includes(name) && !document.hidden) handleActiveSessionGone()
       return
     }
-    goneWhileHidden = null
     // A poll that started before an in-flight pin toggle would carry the old
     // value; keep the optimistic state until the write settles.
     activeSession = pinPendingFor === match.name ? { ...match, pinned: activeSession.pinned } : match
@@ -434,7 +426,7 @@
     <!-- Terminal / empty state -->
     <div class="flex-1 flex flex-col min-w-0 {view === 'sessions' ? 'hidden lg:flex' : 'flex'}">
       {#if activeSession}
-        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={() => { sessionRefreshTrigger++; goHome() }} />
+        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
       {:else}
         <!-- Desktop: no session selected yet -->
         <div class="flex-1 flex flex-col items-center justify-center text-gray-700 select-none">

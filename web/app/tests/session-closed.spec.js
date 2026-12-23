@@ -6,13 +6,16 @@ const quiet = (name, title, hour) => ({ ...base, name, display_name: title, acti
 const waiting = (name, title, hour) => ({ ...quiet(name, title, hour), attention_flag: true, attention_kind: 'question', attention_reason: `${title}?`, attention_at: `2026-09-04T${hour}:30:00Z` })
 
 async function mockAPI(page, sessions) {
-  const state = { sessions, seen: [], holdDelete: null }
+  const state = { sessions, seen: [], holdDelete: null, deleteStatus: 204 }
   await page.addInitScript(() => localStorage.setItem('devx_authed', '1'))
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url())
     const method = route.request().method()
     let json = {}
-    if (url.pathname === '/api/sessions' && method === 'DELETE') { await state.holdDelete; return route.fulfill({ status: 204 }) }
+    if (url.pathname === '/api/sessions' && method === 'DELETE') {
+      await state.holdDelete
+      return state.deleteStatus === 204 ? route.fulfill({ status: 204 }) : route.fulfill({ status: state.deleteStatus, json: { error: 'route sync failed' } })
+    }
     if (url.pathname === '/api/sessions') json = { sessions: state.sessions, stale_summary: { total: 0, clean: 0, needs_review: 0, broken: 0 } }
     if (url.pathname === '/api/asks/pending') json = { requests: [] }
     if (url.pathname === '/api/settings') json = { artifact_trigger_key: 'Ctrl+Space', default_session_target: 'host', usage_enabled: false }
@@ -76,6 +79,24 @@ test.describe('the open session is closed elsewhere', () => {
     })
     await expect(row(page, 'Beta')).toHaveAttribute('aria-current', 'true')
     await expect.poll(() => api.seen).toEqual(['beta'])
+  })
+
+  test('a sidebar delete that fails after removing it still moves on', async ({ page }) => {
+    const api = await mockAPI(page, [quiet('alpha', 'Alpha', '12'), waiting('beta', 'Beta', '10')])
+    api.deleteStatus = 500
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Alpha/ }).click()
+    let release
+    api.holdDelete = new Promise(resolve => { release = resolve })
+    await row(page, 'Alpha').hover()
+    const remove = row(page, 'Alpha').getByRole('button', { name: /delete/i })
+    await remove.click()
+    await remove.click()
+    api.sessions = api.sessions.filter(s => s.name !== 'alpha')
+    await expect(row(page, 'Alpha')).toHaveCount(0, { timeout: 10_000 })
+    expect(api.seen).toEqual([])
+    release()
+    await expect(row(page, 'Beta')).toHaveAttribute('aria-current', 'true', { timeout: 10_000 })
   })
 
   test('deleting it from the sidebar does not jump to another session', async ({ page }) => {

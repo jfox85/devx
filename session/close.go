@@ -22,7 +22,7 @@ func CloseBlockers(s *Session, unpushedOK bool) []string {
 	if s.IsContainerized() {
 		return []string{"sessions running in a container cannot close themselves"}
 	}
-	if s.IsLocalOnly() {
+	if s.IsLocalOnly() || s.ManagedAgent != "" {
 		return []string{"this managed-agent session is closed by whoever started it"}
 	}
 	var blockers []string
@@ -32,7 +32,8 @@ func CloseBlockers(s *Session, unpushedOK bool) []string {
 	if s.IsNoWorktree() {
 		return blockers // the project directory is kept
 	}
-	status, err := gitOutput(s.Path, "status", "--porcelain")
+	// Spelled out because git config can hide both kinds of change.
+	status, err := gitOutput(s.Path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
 		return append(blockers, fmt.Sprintf("could not check for uncommitted work: %v", err))
 	}
@@ -70,10 +71,33 @@ func CancelClose(name string) (cancelled bool, err error) {
 	return cancelled, err
 }
 
+// closeStands reports whether the close requested at `at` is still wanted: it
+// was not withdrawn or replaced, no turn began since, and the agent did not
+// stop on a question or an error. FlagAttention withdraws the request for
+// those last two, so they count even after the flag is cleared.
+func (s *Session) closeStands(at time.Time) bool {
+	return s.CloseRequestedAt.Equal(at) && !s.LastTurnAt.After(at)
+}
+
+// EndClose ends the close requested at `at`, either to carry it out or to give
+// it up, and reports whether it still stood. The check and the change are one
+// locked write: a cancel that came first wins, and one that comes later is
+// told there is nothing to cancel. A newer request is left alone.
+func EndClose(name string, at time.Time) (stood bool, err error) {
+	err = updateSessionQuietlyIf(name, func(s *Session) bool {
+		stood = s.closeStands(at)
+		if !s.CloseRequestedAt.Equal(at) {
+			return false
+		}
+		s.CloseRequestedAt = time.Time{}
+		return true
+	})
+	return stood && err == nil, err
+}
+
 // WaitToClose blocks until the agent has been stopped for the grace period,
 // so its last message is complete. It returns ErrCloseCancelled when the
-// request made at `at` no longer stands: it was withdrawn or replaced, a new
-// turn began, or the agent stopped on a question or an error.
+// request made at `at` no longer stands (see closeStands).
 func WaitToClose(ctx context.Context, name string, at time.Time, poll, grace time.Duration) error {
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
@@ -84,15 +108,11 @@ func WaitToClose(ctx context.Context, name string, at time.Time, poll, grace tim
 			return err
 		}
 		s, ok := store.GetSession(name)
-		if !ok || !s.CloseRequestedAt.Equal(at) || s.LastTurnAt.After(at) {
-			return ErrCloseCancelled
-		}
-		state := s.AgentState()
-		if (state == AgentBlocked || state == AgentFailed) && s.AttentionTime.After(at) {
+		if !ok || !s.closeStands(at) {
 			return ErrCloseCancelled
 		}
 		switch {
-		case state == AgentWorking:
+		case s.AgentState() == AgentWorking:
 			stoppedAt = time.Time{}
 		case stoppedAt.IsZero():
 			stoppedAt = time.Now()

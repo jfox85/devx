@@ -97,7 +97,7 @@ func runSessionClose(cmd *cobra.Command, _ []string) error {
 		if cancelled {
 			fmt.Fprintf(cmd.OutOrStdout(), "Session '%s' will not be closed\n", name)
 		} else {
-			fmt.Fprintf(cmd.OutOrStdout(), "Session '%s' was not going to be closed\n", name)
+			fmt.Fprintf(cmd.OutOrStdout(), "Session '%s' has no close to cancel (none was requested, or removal has already begun)\n", name)
 		}
 		return nil
 	}
@@ -117,7 +117,7 @@ func runSessionClose(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if err := startCloseFinisher(sess, at, closeUnpushedOK); err != nil {
-		_, _ = session.CancelClose(name)
+		_, _ = session.EndClose(name, at)
 		return fmt.Errorf("could not start closing session '%s': %w", name, err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Session '%s' will be removed a few seconds after this turn ends. End your turn now.\nIf the owner asks for anything else first, run: devx session close --cancel\n", name)
@@ -172,21 +172,35 @@ func finishSessionClose(name string, at time.Time, unpushedOK bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
 	err := session.WaitToClose(ctx, name, at, closePoll, closeGrace)
-	if errors.Is(err, session.ErrCloseCancelled) {
-		fmt.Printf("Close of session '%s' was cancelled\n", name)
-		return nil
-	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = errors.New("the agent's turn did not end in time")
 	}
 	if err == nil {
-		err = removeIfStillSafe(name, unpushedOK)
+		err = checkStillSafe(name, unpushedOK)
+	}
+	if !errors.Is(err, session.ErrCloseCancelled) {
+		// The checks can take a while. From here on the close is either
+		// carried out or reported, unless it was cancelled meanwhile.
+		stood, endErr := session.EndClose(name, at)
+		if endErr != nil {
+			err = endErr
+		} else if !stood {
+			err = session.ErrCloseCancelled
+		}
+	}
+	if errors.Is(err, session.ErrCloseCancelled) {
+		fmt.Printf("Close of session '%s' was cancelled\n", name)
+		return nil
+	}
+	if err == nil {
+		// Unlike `rm --force`, a failure to archive artifacts stops the
+		// removal, and so does a folder that cannot be removed.
+		err = removeSessionByName(name, removeSessionOptions{SkipConfirm: true, SyncRoutes: true, KeepOnFailure: true})
 	}
 	if err != nil {
 		reason := "Could not close session: " + strings.ReplaceAll(err.Error(), "\n", " ")
 		// Fails when the session itself is gone and only a later step failed.
 		if flagErr := session.SetAttention(name, reason, "session-close", session.AttentionKindError); flagErr == nil {
-			_, _ = session.CancelClose(name)
 			notifyWebServer(name, true, reason)
 		}
 		return err
@@ -194,18 +208,17 @@ func finishSessionClose(name string, at time.Time, unpushedOK bool) error {
 	return nil
 }
 
-func removeIfStillSafe(name string, unpushedOK bool) error {
+func checkStillSafe(name string, unpushedOK bool) error {
 	store, err := session.LoadSessions()
 	if err != nil {
 		return err
 	}
 	sess, ok := store.GetSession(name)
 	if !ok {
-		return nil // already removed
+		return session.ErrCloseCancelled // already removed
 	}
 	if blockers := session.CloseBlockers(sess, unpushedOK); len(blockers) > 0 {
 		return errors.New(strings.Join(blockers, "; "))
 	}
-	// Unlike `rm --force`, a failure to archive artifacts stops the removal.
-	return removeSessionByName(name, removeSessionOptions{SkipConfirm: true, SyncRoutes: true})
+	return nil
 }

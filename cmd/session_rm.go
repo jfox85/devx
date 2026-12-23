@@ -55,6 +55,9 @@ type removeSessionOptions struct {
 	// OnlyIfMissing refuses unless the worktree folder is gone and tmux is
 	// not running, checked on the record just loaded.
 	OnlyIfMissing bool
+	// KeepOnFailure keeps the session record when its folder cannot be
+	// removed, for callers nobody watches; otherwise that is a warning.
+	KeepOnFailure bool
 }
 
 func removeSessionByName(name string, opts removeSessionOptions) error {
@@ -165,6 +168,9 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 	if sess.IsNoWorktree() {
 		// Only the private state dir is removed; the project dir is shared.
 		if err := session.RemoveNoWorktreeState(sess); err != nil {
+			if opts.KeepOnFailure {
+				return fmt.Errorf("failed to remove session state dir: %w", err)
+			}
 			fmt.Printf("Warning: failed to remove session state dir: %v\n", err)
 		}
 	} else if worktreeGone {
@@ -174,6 +180,9 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 			fmt.Printf("Warning: the worktree was on a detached HEAD, and its commits may be on no branch. %s\n", hint)
 		}
 	} else if err := removeGitWorktree(sess); err != nil {
+		if opts.KeepOnFailure {
+			return fmt.Errorf("failed to remove git worktree: %w", err)
+		}
 		fmt.Printf("Warning: failed to remove git worktree: %v\n", err)
 	}
 

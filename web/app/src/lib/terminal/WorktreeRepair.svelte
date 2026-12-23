@@ -29,10 +29,11 @@
     }
     busy = action
     error = ''
+    const name = sessionName // the view may move on before the answer comes
     try {
-      await repairWorktree(sessionName, action, { discard: action === 'remove' && workLeft })
+      await repairWorktree(name, action, { discard: action === 'remove' && workLeft })
       if (action === 'restore') onRestored()
-      else onRemoved()
+      else onRemoved(name)
     } catch (e) {
       error = e.message || 'Something went wrong'
     } finally {

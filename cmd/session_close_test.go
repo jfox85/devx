@@ -111,6 +111,17 @@ func TestSessionCloseRefusesToLoseWork(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, unpushedOK: true, want: "uncommitted or untracked"},
+		"untracked file hidden by git config": {setup: func(t *testing.T, wt string) {
+			closeGit(t, wt, "config", "status.showUntrackedFiles", "no")
+			if err := os.WriteFile(filepath.Join(wt, "new.txt"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "uncommitted or untracked"},
+		"adopted by a managed agent": {setup: func(t *testing.T, _ string) {
+			if _, err := session.AdoptManagedAgent("s1", "pa_000000000001"); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "managed-agent"},
 		"unpushed commit": {setup: func(t *testing.T, wt string) {
 			closeGit(t, wt, "commit", "-q", "--allow-empty", "-m", "two")
 		}, want: "1 commit(s) that no remote has"},
@@ -191,6 +202,13 @@ func TestSessionCloseIsCancelledByNewerEvents(t *testing.T) {
 		"question": func() error {
 			return session.SetAttention("s1", "Which one?", "manual", session.AttentionKindQuestion)
 		},
+		"error that was already looked at": func() error {
+			if err := session.SetAttention("s1", "Pi stopped with an error", "manual", session.AttentionKindError); err != nil {
+				return err
+			}
+			_, err := session.AcknowledgeAttention("s1")
+			return err
+		},
 		"--cancel": func() error { _, err := session.CancelClose("s1"); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -209,6 +227,76 @@ func TestSessionCloseIsCancelledByNewerEvents(t *testing.T) {
 				t.Fatalf("session removed: %v", err)
 			}
 		})
+	}
+}
+
+// EndClose is the last step before removal: whichever of it and a cancel comes
+// first wins, and an old request never touches the one that replaced it.
+func TestEndCloseSettlesRacesWithCancelAndNewRequests(t *testing.T) {
+	seedCloseSession(t)
+	request := func() time.Time {
+		t.Helper()
+		at, err := session.RequestClose("s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	end := func(at time.Time, want bool) {
+		t.Helper()
+		if stood, err := session.EndClose("s1", at); err != nil || stood != want {
+			t.Fatalf("stood=%v err=%v, want %v", stood, err, want)
+		}
+	}
+
+	at := request()
+	if cancelled, _ := session.CancelClose("s1"); !cancelled {
+		t.Fatal("nothing cancelled")
+	}
+	end(at, false)
+
+	at = request()
+	if err := session.SetAgentWorking("s1", true); err != nil {
+		t.Fatal(err)
+	}
+	end(at, false)
+
+	at = request()
+	end(at, true)
+	if cancelled, _ := session.CancelClose("s1"); cancelled {
+		t.Fatal("cancel claimed success after removal began")
+	}
+
+	old := request()
+	time.Sleep(time.Millisecond)
+	newer := request()
+	if err := finishSessionClose("s1", old, false); err != nil {
+		t.Fatal(err)
+	}
+	if sess := closeRecord(t); sess == nil || !sess.CloseRequestedAt.Equal(newer) || sess.AttentionFlag {
+		t.Fatalf("the old request changed the newer one: %+v", sess)
+	}
+}
+
+func TestSessionCloseKeepsAndFlagsASessionItCannotRemove(t *testing.T) {
+	wt := seedCloseSession(t)
+	if _, err := runClose(t); err != nil {
+		t.Fatal(err)
+	}
+	at := closeRecord(t).CloseRequestedAt
+	parent := filepath.Dir(wt)
+	if err := os.Chmod(parent, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+	if os.Mkdir(filepath.Join(parent, "probe"), 0o755) == nil {
+		t.Skip("folder permissions are not enforced here (root or Windows)")
+	}
+	if err := finishSessionClose("s1", at, false); err == nil {
+		t.Fatal("reported success with the worktree still there")
+	}
+	if sess := closeRecord(t); sess == nil || !strings.Contains(sess.AttentionReason, "failed to remove git worktree") {
+		t.Fatalf("owner not told: %+v", sess)
 	}
 }
 
