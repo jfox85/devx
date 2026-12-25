@@ -18,6 +18,8 @@ export function renderKind(a) {
   const ext = artifactExt(a)
   if (a.type === 'screenshot' || IMAGE_EXTS.includes(ext)) return 'image'
   if (a.type === 'recording' || VIDEO_EXTS.includes(ext)) return 'video'
+  // Local chat files are served as text/plain; show code (even JSX) as text.
+  if (a.localFile && a.type === 'log') return 'text'
   if (['jsx', 'tsx'].includes(ext)) return 'jsx'
   if (['log', 'diff'].includes(a.type) || TEXT_EXTS.includes(ext)) return 'text'
   if (['html', 'htm'].includes(ext) || ['plan', 'report'].includes(a.type)) return 'html'

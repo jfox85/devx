@@ -143,6 +143,14 @@ func (s *terminalService) EnsureReady(sessionName string, reason terminalStartRe
 	if reason == terminalStartPrewarm && s.ttyd.prewarmedCount() >= terminalPrewarmLimit {
 		return terminalStatus{Session: sessionName, Ready: false, Running: false, State: terminalStateCapped}, nil
 	}
+	// Cheap: a stat and a tmux check under the terminal lock; the git
+	// diagnosis is left to GET /api/sessions/repair.
+	if session.WorktreeGone(sess) {
+		if reason == terminalStartPrewarm {
+			return terminalStatus{Session: sessionName, Ready: false, Running: false, State: terminalStateNotStarted}, nil
+		}
+		return terminalStatus{}, terminalHTTPError{status: http.StatusConflict, message: "this session's worktree folder is gone", code: "worktree_missing", err: errWorktreeMissing}
+	}
 	if reason != terminalStartPrewarm {
 		if err := s.ensureTmux(sessionName, sess); err != nil {
 			return terminalStatus{}, terminalHTTPError{status: http.StatusInternalServerError, message: fmt.Sprintf("failed to restore tmux session %q", sessionName), err: err}
@@ -161,6 +169,23 @@ func (s *terminalService) EnsureReady(sessionName string, reason terminalStartRe
 	st, _ := s.ttyd.statusForSession(sessionName)
 	st.Session = sessionName
 	return st, nil
+}
+
+// EnsureTmux starts the session's tmux windows (and so its agent) without
+// opening a terminal for it. It shares EnsureReady's lock, so starting a
+// session in the background and opening it at the same moment cannot load the
+// template twice.
+func (s *terminalService) EnsureTmux(sessionName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := validateTerminalSessionName(sessionName); err != nil {
+		return err
+	}
+	sess, err := s.lookupSession(sessionName)
+	if err != nil {
+		return err
+	}
+	return s.ensureTmux(sessionName, sess)
 }
 
 // ProxyTarget determines the session and ttyd port for a /terminal/* request.
@@ -268,7 +293,9 @@ func validateTerminalSessionName(name string) error {
 type terminalHTTPError struct {
 	status  int
 	message string
-	err     error
+	// code is a stable name for the client to act on, e.g. worktree_missing.
+	code string
+	err  error
 }
 
 func (e terminalHTTPError) Error() string {
@@ -283,7 +310,11 @@ func (e terminalHTTPError) Unwrap() error { return e.err }
 func writeTerminalError(w http.ResponseWriter, err error) {
 	var terminalErr terminalHTTPError
 	if errors.As(err, &terminalErr) {
-		writeJSON(w, terminalErr.status, map[string]string{"error": terminalErr.message})
+		body := map[string]string{"error": terminalErr.message}
+		if terminalErr.code != "" {
+			body["code"] = terminalErr.code
+		}
+		writeJSON(w, terminalErr.status, body)
 		return
 	}
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "terminal error"})

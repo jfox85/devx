@@ -23,6 +23,7 @@
     "vitest": "^2.1.9"
   },
   "dependencies": {
+    "pdfjs-dist": "^6.5.438",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.2",
     "prosemirror-keymap": "^1.2.3",

@@ -91,13 +91,13 @@ func toolList() []tool {
 	ro := map[string]any{"readOnlyHint": true, "openWorldHint": false}
 	return []tool{
 		{Name: "pi_list_sessions", Annotations: ro,
-			Description: "List DevX coding agents and their sessions: a bounded page of all MCP-managed Pi agent records (including retired agents), with reconciled state, control and attach instructions, then allowed projects. Follow next_cursor until eof, even when agents is empty. Inventory membership changes invalidate cursors; restart without cursor. State is live per page, not a snapshot. Each agent with a running task may include latest_progress (see pi_status). Each agent reports model (" + modelFieldDoc + ").",
+			Description: "List DevX coding agents and their sessions: a bounded page of all MCP-managed Pi agent records (including retired agents), with reconciled state, control and attach instructions, then allowed projects (the \"*\" entry means all current and future registered projects). Follow next_cursor until eof, even when agents is empty. Inventory membership changes invalidate cursors; restart without cursor. State is live per page, not a snapshot. Each agent with a running task may include latest_progress (see pi_status). Each agent reports model (" + modelFieldDoc + ").",
 			InputSchema: obj(map[string]any{
 				"limit":  map[string]any{"type": "integer", "description": "Maximum combined agent and project entries (default 20, max 100); byte budget may shorten a page", "minimum": 1, "maximum": 100},
 				"cursor": map[string]any{"type": "string", "description": "Opaque next_cursor from the previous page; omit to start", "maxLength": 512},
 			})},
 		{Name: "pi_start_task", Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
-			Description: "Start a DevX coding agent on a task: create a NEW local-only DevX session (git worktree + tmux; no service ports, routes or project services) in an allowlisted project, launch an interactive Pi coding agent there, and queue the task as its first prompt. Idempotent on idempotency_key: retrying after a timeout or dropped response returns the same agent_id/task_id and never starts a second session. The human can attach and take control at any time. To choose the model, pass model (e.g. \"anthropic/claude-sonnet-4-5\"); it is validated before anything is created, and an unknown or unavailable model fails with error=invalid_model and valid_models, starting nothing. Omit model for Pi's default. Never put \"/model ...\" in the prompt: prompts are plain chat messages, not slash commands.",
+			Description: "Start a DevX coding agent on a task: create a NEW local-only DevX session (git worktree + tmux; no service ports, routes or project services) in an allowlisted project, launch an interactive Pi coding agent there, and queue the task as its first prompt. The session starts from the latest default branch on origin unless the owner turned that off; warnings, when present, say if the code may be out of date or leaves out local commits. Idempotent on idempotency_key: retrying after a timeout or dropped response returns the same agent_id/task_id and never starts a second session. The human can attach and take control at any time. To choose the model, pass model (e.g. \"anthropic/claude-sonnet-4-5\"); it is validated before anything is created, and an unknown or unavailable model fails with error=invalid_model and valid_models, starting nothing. Omit model for Pi's default. Never put \"/model ...\" in the prompt: prompts are plain chat messages, not slash commands.",
 			InputSchema: obj(map[string]any{
 				"project":         strProp("Allowlisted DevX project alias"),
 				"prompt":          strProp("Task for Pi (max 64 KiB)"),
@@ -360,8 +360,12 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 		}
 		// launch_model is what Pi was started with; pi_status/pi_list_sessions
 		// report model once Pi confirms it.
-		return map[string]any{"agent_id": r.AgentID, "task_id": r.TaskID, "session": r.Session, "pi_session_id": r.PiSessionID, "replayed": r.Replayed,
-			"delivery": "queued", "attach": "devx session attach " + r.Session, "launch_model": r.Model}, nil
+		out := map[string]any{"agent_id": r.AgentID, "task_id": r.TaskID, "session": r.Session, "pi_session_id": r.PiSessionID, "replayed": r.Replayed,
+			"delivery": "queued", "attach": "devx session attach " + r.Session, "launch_model": r.Model}
+		if len(r.Warnings) > 0 {
+			out["warnings"] = r.Warnings
+		}
+		return out, nil
 
 	case "pi_send":
 		var w struct {

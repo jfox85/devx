@@ -277,7 +277,8 @@ var mcpPiCmd = &cobra.Command{
 	Short: "Serve the managed Pi agent MCP tools over stdio",
 	Long: `Serve Model Context Protocol tools for managed Pi agents over stdin/stdout.
 No network listener is opened. Starting agents requires the project to be
-listed in pi_mcp.allowed_projects in the DevX config. Example MCP config:
+listed in pi_mcp.allowed_projects in the DevX config. Set allowed_projects: ["*"]
+to allow all current and future registered projects. Example MCP config:
 
   {"mcpServers": {"devx-pi": {"command": "devx", "args": ["mcp", "pi"]}}}`,
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -417,7 +418,12 @@ func (localOnlySessionCreator) Create(name, project, agentID string) (piagent.Cr
 	if !ok || p == nil || p.Path == "" {
 		return piagent.CreatedSession{}, fmt.Errorf("project %q is not registered", project)
 	}
-	sess, err := session.CreateLocalOnlySession(session.LocalOnlyRequest{Name: name, ProjectAlias: project, ProjectPath: p.Path, AgentID: agentID})
+	if p.NoWorktree {
+		return piagent.CreatedSession{}, piagent.Denied("project %q is a no-worktree project; managed agents need a git worktree", project)
+	}
+	var warnings []string
+	sess, err := session.CreateLocalOnlySession(session.LocalOnlyRequest{Name: name, ProjectAlias: project, ProjectPath: p.Path, AgentID: agentID,
+		FromOrigin: p.StartsFromOrigin(), DefaultBranch: p.DefaultBranch, Warn: func(w string) { warnings = append(warnings, w) }})
 	if err != nil {
 		if errors.Is(err, session.ErrLocalOnlyNotOwned) {
 			return piagent.CreatedSession{}, piagent.Denied("%v", err)
@@ -425,7 +431,7 @@ func (localOnlySessionCreator) Create(name, project, agentID string) (piagent.Cr
 		return piagent.CreatedSession{}, err
 	}
 	return piagent.CreatedSession{Name: name, Path: sess.Path, Project: project, TmuxName: name,
-		InstanceID: sess.InstanceID, CreatedAt: sess.CreatedAt}, nil
+		InstanceID: sess.InstanceID, CreatedAt: sess.CreatedAt, Warnings: warnings}, nil
 }
 
 // Adopt records agentID on an existing human-created host session (see

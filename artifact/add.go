@@ -25,6 +25,7 @@ type AddOptions struct {
 	Retention   string
 	Tags        []string
 	Focus       bool
+	Handoff     *Handoff
 	Now         time.Time
 }
 
@@ -156,6 +157,7 @@ func addLocked(sess *session.Session, opts AddOptions) (Artifact, error) {
 		Tags:      opts.Tags,
 		Assets:    DiscoverAssetBundle(sess, finalRel),
 		Focus:     opts.Focus,
+		Handoff:   opts.Handoff,
 	}
 	if err := ValidateArtifact(artifact); err != nil {
 		return Artifact{}, err

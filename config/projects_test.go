@@ -494,3 +494,27 @@ func TestProjectRegistryNilHandling(t *testing.T) {
 		t.Errorf("Registry should have 1 project, got %d", len(registry.Projects))
 	}
 }
+
+func TestFindProjectForDirMatchesWholeDirectoriesAndPrefersTheDeepest(t *testing.T) {
+	sep := string(filepath.Separator)
+	root := sep + "src"
+	registry := &ProjectRegistry{Projects: map[string]*Project{
+		"app":    {Path: filepath.Join(root, "app")},
+		"nested": {Path: filepath.Join(root, "app", "packages", "ui")},
+	}}
+	for dir, want := range map[string]string{
+		filepath.Join(root, "app"):                          "app",
+		filepath.Join(root, "app", ".worktrees", "x"):       "app",
+		filepath.Join(root, "app", "packages", "ui", "src"): "nested",
+		filepath.Join(root, "app2"):                         "",
+		filepath.Join(root, "app2", "packages", "ui"):       "",
+		root: "",
+	} {
+		// Map order is random, so ask several times.
+		for i := 0; i < 20; i++ {
+			if alias, _ := registry.FindProjectForDir(dir); alias != want {
+				t.Fatalf("FindProjectForDir(%q) = %q, want %q", dir, alias, want)
+			}
+		}
+	}
+}

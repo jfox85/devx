@@ -1,5 +1,6 @@
 <script>
   import { createEventDispatcher, onMount, onDestroy, tick } from 'svelte'
+  import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { sendInput } from '../../api.js'
   import {
     getComposerDraft, setComposerDraft, clearComposerDraft, getComposerSession,
@@ -15,6 +16,10 @@
   export let variant = 'docked'
   // Docked only: whether the soft keybar is shown (toggled via ⌨ button)
   export let keysOpen = false
+  // The session that needs the owner after this one, or null. When set, the
+  // composer offers "send, then open <it>" (Alt+Enter).
+  export let nextSession = null
+  $: nextLabel = nextSession ? `Send, then open ${nextSession.display_name || nextSession.name}` : ''
 
   const dispatch = createEventDispatcher()
   // Restored synchronously (not in onMount) so the very first run of the
@@ -22,6 +27,36 @@
   // an empty initial value — otherwise that first reactive write would race
   // onMount and clobber the just-restored persisted draft.
   let text = getComposerDraft(sessionName)
+
+  // A prompt DevX could not hand to this session's agent (see
+  // undeliveredPrompt.js) is shown here, ready to send. It only fills an empty
+  // box: anything the owner has typed wins, and the prompt keeps waiting.
+  // Only a composer the owner can see takes it. The docked composer stays
+  // mounted, hidden, on desktop; taking it there would hide it for good.
+  function canTakeUndelivered() {
+    if (variant === 'overlay') return true
+    if (textareaEl) return textareaEl.offsetParent !== null
+    // Not laid out yet: the docked composer is the visible one below lg.
+    return !(typeof window !== 'undefined' && window.matchMedia?.('(min-width: 1024px)').matches)
+  }
+  function takeUndelivered() {
+    if (undeliveredPrompts.takeBack(sessionName, text)) {
+      text = ''
+      showSendingWarning = false
+      tick().then(autoGrow)
+      return
+    }
+    const waiting = undeliveredPrompts.get(sessionName)
+    if (!waiting || text.trim() || !canTakeUndelivered()) return
+    // DevX could not tell whether the agent got it: say so before a resend.
+    if (undeliveredPrompts.unconfirmed(sessionName)) showSendingWarning = true
+    text = waiting
+    undeliveredPrompts.clear(sessionName)
+    tick().then(autoGrow)
+  }
+  function handleUndelivered(event) {
+    if (event.detail?.name === sessionName) takeUndelivered()
+  }
   let sending = false
   let error = ''
   let textareaEl
@@ -38,6 +73,9 @@
   // flag is still set (see docs/plans/2026-09-05-...): the tab may have been
   // discarded mid-send, so the send may already have reached the terminal.
   let showSendingWarning = getComposerSession(sessionName).sending && !!text
+  // After the state it sets is declared: taking an unconfirmed prompt turns
+  // the "may already have been sent" warning on.
+  takeUndelivered()
 
   // Flush the debounced draft write immediately when the tab is hidden or the
   // page is being torn down (mobile app-switch / discard), rather than waiting
@@ -53,15 +91,19 @@
     tick().then(() => {
       autoGrow()
       if (variant === 'overlay') textareaEl?.focus()
+      // Now laid out, a composer that could not tell whether it is visible can.
+      takeUndelivered()
     })
     document.addEventListener('visibilitychange', handleVisibilityChange)
     window.addEventListener('pagehide', handlePageHide)
+    window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
   })
 
   onDestroy(() => {
     flushComposerDrafts(currentSessionName)
     document.removeEventListener('visibilitychange', handleVisibilityChange)
     window.removeEventListener('pagehide', handlePageHide)
+    window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
   })
 
   $: if (sessionName !== currentSessionName) {
@@ -74,6 +116,8 @@
     historyOpen = false
     error = ''
     prefs = getComposerPrefs()
+    // The warning set by the session switch must not survive into this one.
+    takeUndelivered()
     tick().then(autoGrow)
   }
 
@@ -130,7 +174,7 @@
     dispatch('layoutchange')
   }
 
-  async function send({ submit }) {
+  async function send({ submit, next = false }) {
     const payload = text
     if (!payload.trim() || sending) return
     // Pin the target: `sessionName` is a reactive prop and this component stays
@@ -150,6 +194,7 @@
     try {
       await sendInput(target, payload, { submit })
       recordComposerSend(target, payload)
+      if (submit) undeliveredPrompts.sent(target, payload)
       // The textarea intentionally remains editable while sendInput is in
       // flight. Only clear the draft we sent; if the user has already started
       // the next prompt, its in-memory/persisted text must survive this older
@@ -165,7 +210,7 @@
           autoGrow()
         }
       }
-      dispatch('sent', { submit })
+      dispatch('sent', { submit, next, target })
     } catch (e) {
       if (target === sessionName) error = e.message || 'Failed to send input'
     } finally {
@@ -223,7 +268,11 @@
   }
 
   function handleKeydown(e) {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+      // Alt+Enter = send, then open the next session that needs you.
+      e.preventDefault()
+      send({ submit: true, next: true })
+    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault()
       // Cmd/Ctrl+Shift+Enter = paste without submitting; Cmd/Ctrl+Enter = send
       send({ submit: !e.shiftKey })
@@ -273,7 +322,7 @@
     >
       <div class="flex items-center justify-between px-3 py-1.5 border-b border-[#13213a]">
         <div class="text-[11px] font-mono text-cyan-300">compose → {sessionName}</div>
-        <div class="text-[10px] font-mono text-gray-600">⌘↵ send · ⇧⌘↵ paste · esc close</div>
+        <div class="text-[10px] font-mono text-gray-600">⌘↵ send · {#if nextSession}⌥↵ send + next · {/if}⇧⌘↵ paste · esc close</div>
       </div>
       <div class="p-2 space-y-2">
         <textarea
@@ -287,6 +336,17 @@
           class="w-full resize-none overflow-auto bg-[#030712] border border-[#1e2d4a] focus:border-cyan-700 outline-none rounded-sm px-2 py-1.5 text-sm font-mono text-gray-200 placeholder-gray-700 min-h-[4.5rem]"
           aria-label="terminal input composer"
         ></textarea>
+        {#if showSendingWarning}
+          <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-amber-400/80">
+            <span>this may already have been sent — check the terminal before resending</span>
+            <button
+              type="button"
+              on:click={dismissSendingWarning}
+              aria-label="dismiss may-already-have-been-sent warning"
+              class="shrink-0 text-amber-600 hover:text-amber-300 px-1"
+            >×</button>
+          </div>
+        {/if}
         <div class="flex items-center gap-2">
           <button
             type="button"
@@ -294,6 +354,16 @@
             on:click={() => send({ submit: true })}
             class="px-3 py-1 text-[11px] font-mono border border-cyan-900/70 text-cyan-300 hover:text-cyan-100 hover:border-cyan-600 disabled:opacity-40"
           >send ⌘↵</button>
+          {#if nextSession}
+            <button
+              type="button"
+              disabled={!text.trim() || sending}
+              on:click={() => send({ submit: true, next: true })}
+              aria-label={nextLabel}
+              title={`${nextLabel} (⌥↵)`}
+              class="max-w-[16rem] truncate px-3 py-1 text-[11px] font-mono border border-amber-900/70 text-amber-300 hover:text-amber-100 hover:border-amber-600 disabled:opacity-40"
+            >send + next: {nextSession.display_name || nextSession.name}</button>
+          {/if}
           <button
             type="button"
             disabled={!text.trim() || sending}
@@ -357,6 +427,16 @@
         title="send to terminal"
         class="px-3.5 py-2 text-[11px] font-mono border border-cyan-900/70 rounded-md text-cyan-300 active:text-cyan-100 bg-cyan-950/30 disabled:opacity-40 shrink-0"
       >↵</button>
+      {#if nextSession && text.trim()}
+        <button
+          type="button"
+          disabled={sending}
+          on:click={() => send({ submit: true, next: true })}
+          aria-label={nextLabel}
+          title={nextLabel}
+          class="min-w-11 min-h-11 px-2.5 py-2 text-[11px] font-mono border border-amber-900/70 rounded-md text-amber-300 active:text-amber-100 bg-amber-950/20 disabled:opacity-40 shrink-0"
+        >↵⇥</button>
+      {/if}
     </div>
     {#if showSendingWarning}
       <div class="flex items-center justify-between gap-2 px-2 pb-1.5 text-[11px] font-mono text-amber-400/80">
