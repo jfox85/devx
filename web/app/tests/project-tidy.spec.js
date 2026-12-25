@@ -1,3 +1,4 @@
+import { captureEvidence } from './evidence.js'
 import { test, expect } from '@playwright/test'
 
 const plan = {
@@ -37,7 +38,7 @@ for (const width of [1280, 390]) {
     const box = page.getByRole('dialog', { name: 'New session' })
     await box.locator('#session-prompt').fill('Something else')
     await expect(box).toContainText('The main folder is on fix-login, has 2 leftover files.')
-    await page.screenshot({ path: info.outputPath(`hint-${width}.png`) })
+    await captureEvidence(page, { path: info.outputPath(`hint-${width}.png`) })
     await box.getByRole('button', { name: 'Tidy…' }).click()
 
     const panel = page.getByRole('dialog', { name: 'Tidy project folder' })
@@ -47,13 +48,13 @@ for (const width of [1280, 390]) {
     await expect(go).toBeDisabled()
     await panel.getByLabel('Tidy anyway').check()
     await panel.getByLabel(/Hide this local config file/).check()
-    await page.screenshot({ path: info.outputPath(`preview-${width}.png`) })
+    await captureEvidence(page, { path: info.outputPath(`preview-${width}.png`) })
     await go.click()
     await expect(panel.getByRole('alert')).toContainText('the folder changed since the preview')
     await panel.getByLabel('Tidy anyway').check()
     await go.click()
     await expect(panel).toContainText('rescue/2026-12-23')
-    await page.screenshot({ path: info.outputPath(`done-${width}.png`) })
+    await captureEvidence(page, { path: info.outputPath(`done-${width}.png`) })
     expect(posts.tidy[1]).toEqual({ project: 'alpha', token: 't1', in_use_ok: true, ignore_kept: true })
 
     await panel.getByRole('button', { name: 'Review with agent' }).click()

@@ -35,8 +35,8 @@ func TestSessionOperationDispatchErrors(t *testing.T) {
 	if err := EnsureTmuxSession("demo", &session.Session{Target: session.TargetMeta{Type: "vm"}}); err == nil {
 		t.Fatal("unknown target EnsureTmuxSession should fail")
 	}
-	if err := AttachTmuxSession("demo", nil); err == nil {
-		t.Fatal("nil session AttachTmuxSession should fail")
+	if _, err := StartReadyTmuxSession("demo", nil); err == nil {
+		t.Fatal("nil session StartReadyTmuxSession should fail")
 	}
 	if err := EnsureTmuxSession("demo", &session.Session{Target: session.TargetMeta{Type: "docker"}}); err == nil || !strings.Contains(err.Error(), "no runtime container") {
 		t.Fatalf("docker without container should fail with runtime-container error, got %v", err)

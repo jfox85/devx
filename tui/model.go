@@ -2205,10 +2205,6 @@ func (m *model) getTmuxSessionContent(sessionName string, maxWidth int) string {
 	return result
 }
 
-// getGitDiffStats fetches git diff statistics for a session's branch compared to its base branch
-// Deprecated: replaced by computeGitStats; remove unused legacy function
-// getGitDiffStats was replaced by computeGitStats; removed to satisfy linters.
-
 func (m *model) calculateOptimalListWidth() int {
 	if len(m.sessions) == 0 {
 		return 30 // Minimum width for empty list

@@ -1,6 +1,6 @@
+import { captureEvidence } from './evidence.js'
 import { expectComposerValue } from './composer-value.js'
 import { test, expect } from '@playwright/test'
-import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const binding = { instance: 'launch-1', session_id: 'pi-1', pane_id: '%1', window_id: '@1' }
@@ -120,7 +120,7 @@ test('mobile chat uses readable prose while code and long output remain containe
   await page.getByRole('log').evaluate(el => { el.scrollTop = 0 })
   const capture = process.env.DEVX_PI_CHAT_CAPTURE
   if (capture) await page.screenshot({ path: capture })
-  else await page.screenshot({ path: testInfo.outputPath('mobile-chat.png') })
+  else await captureEvidence(page, { path: testInfo.outputPath('mobile-chat.png') })
   const typography = await paragraph.evaluate(el => {
     const style = getComputedStyle(el)
     return { font: style.fontFamily, size: parseFloat(style.fontSize), line: parseFloat(style.lineHeight), gap: parseFloat(style.marginBottom) }
@@ -302,8 +302,7 @@ test.describe('touch command selection', () => {
     const composer = page.getByRole('combobox', { name: 'Message Pi', exact: true })
     await composer.fill('/n')
     const capture = resolve('..', '..', '.artifacts', 'pi-chat', 'autocomplete')
-    mkdirSync(capture, { recursive: true })
-    await page.screenshot({ path: resolve(capture, `suggestions-${width}.png`) })
+    await captureEvidence(page, { path: resolve(capture, `suggestions-${width}.png`) })
     const option = page.getByRole('option').filter({ hasText: '/notes' })
     await expect(option).toContainText(autocompleteCatalog[3].description)
     // A real browser touch tap must return focus to the software-keyboard composer.
@@ -316,7 +315,7 @@ test.describe('touch command selection', () => {
     await expect(docs).toContainText(autocompleteCatalog[3].description)
     await expect(docs).toContainText('This command opens in Terminal.')
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
-    await page.screenshot({ path: resolve(capture, `documentation-${width}.png`) })
+    await captureEvidence(page, { path: resolve(capture, `documentation-${width}.png`) })
     expect(requests.commandPosts).toHaveLength(0)
   })
 }
@@ -336,8 +335,7 @@ test('older live Pi bridge explains missing slash commands without sending or re
   expect(requests).toHaveLength(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
   const evidence=resolve('..','..','.artifacts','pi-chat','queue')
-  mkdirSync(evidence,{recursive:true})
-  await page.screenshot({path:resolve(evidence,'legacy-bridge-mobile.png')})
+  await captureEvidence(page, {path:resolve(evidence,'legacy-bridge-mobile.png')})
 })
 
 
@@ -483,22 +481,21 @@ for(const width of [390,1280]){
     const requests=await setupModelPicker(page)
     const dialog=page.getByRole('dialog',{name:'Session settings',exact:true})
     const output=resolve('..','..','.artifacts','pi-chat','model-picker')
-    mkdirSync(output,{recursive:true})
     await expect(dialog.getByRole('radio',{name:'Claude Opus 5.5 · Anthropic',exact:true})).toBeChecked()
     const box=await dialog.boundingBox();expect(box.width).toBeLessThanOrEqual(420);expect(box.height).toBeLessThan(744)
     expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
-    await page.screenshot({path:resolve(output,`selected-${width}.png`)})
+    await captureEvidence(page, {path:resolve(output,`selected-${width}.png`)})
     await dialog.getByRole('searchbox',{name:'Search models',exact:true}).fill('gpt')
     await expect(dialog.getByRole('radio')).toHaveCount(2)
     await expect(dialog).toContainText('Across all providers')
-    await page.screenshot({path:resolve(output,`search-${width}.png`)})
+    await captureEvidence(page, {path:resolve(output,`search-${width}.png`)})
     await dialog.getByRole('searchbox',{name:'Search models',exact:true}).fill('no match expected')
     await expect(dialog.getByText('No models found',{exact:true})).toBeVisible()
-    await page.screenshot({path:resolve(output,`empty-${width}.png`)})
+    await captureEvidence(page, {path:resolve(output,`empty-${width}.png`)})
     await dialog.getByRole('button',{name:'Provider a-provider-name-that-is-intentionally-long',exact:true}).click()
     await expect(dialog.getByRole('radio',{name:'An intentionally long model name for checking narrow layouts · a-provider-name-that-is-intentionally-long',exact:true})).toBeVisible()
     expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
-    await page.screenshot({path:resolve(output,`long-label-${width}.png`)})
+    await captureEvidence(page, {path:resolve(output,`long-label-${width}.png`)})
     expect(requests.commandPosts).toHaveLength(0)
     // Clicking the dimmed backdrop cancels this local preview as Escape does.
     await page.getByRole('button',{name:'Dismiss model picker',exact:true}).click({position:{x:5,y:5}})
@@ -552,9 +549,8 @@ for(const width of [320,390,1280]){
   const dialog=page.getByRole('dialog',{name:'Session settings',exact:true})
   const effort=dialog.getByLabel('Thinking level',{exact:true})
   const output=resolve('..','..','.artifacts','pi-chat','model-picker-polish')
-  mkdirSync(output,{recursive:true})
   await effort.selectOption('xhigh')
-  await page.screenshot({path:resolve(output,`footer-${width}.png`)})
+  await captureEvidence(page, {path:resolve(output,`footer-${width}.png`)})
   await effort.selectOption('maximum-supported-effort-with-a-long-label')
   const apply=dialog.getByRole('button',{name:'Apply settings',exact:true})
   const [selectBox,applyBox,dialogBox]=await Promise.all([effort.boundingBox(),apply.boundingBox(),dialog.boundingBox()])
@@ -563,7 +559,7 @@ for(const width of [320,390,1280]){
   expect(selectBox.x+selectBox.width).toBeLessThanOrEqual(dialogBox.x+dialogBox.width)
   expect(applyBox.x+applyBox.width).toBeLessThanOrEqual(dialogBox.x+dialogBox.width)
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false)
-  await page.screenshot({path:resolve(output,`footer-long-effort-${width}.png`)})
+  await captureEvidence(page, {path:resolve(output,`footer-long-effort-${width}.png`)})
   expect(requests.commandPosts).toHaveLength(0)
  })
 }
@@ -599,12 +595,10 @@ test('provider logos load from local SVG bytes and picker reports catalog Pi ver
  const external=imageRequests.filter(src=>/^https?:/.test(src)&&new URL(src).origin!==new URL(page.url()).origin)
  expect(external).toEqual([]);expect(requests.commandPosts).toHaveLength(0)
  const output=resolve('..','..','.artifacts','pi-chat','model-picker-polish')
- mkdirSync(output,{recursive:true})
- await dialog.screenshot({path:resolve(output,'picker-closeup-390.png')})
+ await captureEvidence(dialog, {path:resolve(output,'picker-closeup-390.png')})
  const versionOutput=resolve('..','..','.artifacts','pi-chat','model-versions')
- mkdirSync(versionOutput,{recursive:true})
  await expect(dialog.getByRole('radio',{name:'Claude Sonnet 5.5 · Anthropic',exact:true})).toBeVisible()
- await dialog.screenshot({path:resolve(versionOutput,'picker-closeup-390.png')})
+ await captureEvidence(dialog, {path:resolve(versionOutput,'picker-closeup-390.png')})
 })
 
 test('missing Pi catalog version uses explicit unavailable wording',async({page})=>{

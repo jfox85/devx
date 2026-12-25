@@ -8,28 +8,23 @@ on:
 
 jobs:
   test:
-    name: Test
+    name: Test minimum Go (1.23)
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        # 1.23 = the minimum declared by the `go` directive in go.mod;
-        # 1.26 = the release toolchain pinned by the `toolchain` directive.
-        # GOTOOLCHAIN=local stops the 1.23 leg from auto-switching to the
-        # pinned toolchain, so it really compiles with the declared floor.
-        go-version: ['1.23', '1.26']
+    # CI runs Linux and macOS with the pinned toolchain. Keep this job
+    # on the declared minimum even when go.mod suggests a newer toolchain.
     env:
       GOTOOLCHAIN: local
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
-    
+
     - name: Set up Go
       uses: actions/setup-go@v6
       with:
-        go-version: ${{ matrix.go-version }}
+        go-version: '1.23'
         cache: true
-    
+
     - name: Install dependencies
       run: |
         # Install system dependencies that devx checks for
@@ -37,13 +32,12 @@ jobs:
         sudo apt-get install -y tmux
         pip install --user tmuxp
         # Caddy is optional for tests (integration tests skip if not available)
-    
+
     - name: Run tests
       run: |
         go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
-    
+
     - name: Upload coverage to Codecov
-      if: matrix.go-version == '1.23'
       uses: codecov/codecov-action@v4
       with:
         file: ./coverage.txt
@@ -51,54 +45,20 @@ jobs:
         name: codecov-umbrella
         fail_ci_if_error: false
 
-  test-macos:
-    name: Test macOS
-    runs-on: macos-latest
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    
-    - name: Set up Go
-      uses: actions/setup-go@v6
-      with:
-        go-version-file: go.mod
-        cache: true
-    
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.14'
-
-    - name: Install dependencies
-      run: |
-        # Install system dependencies
-        brew install tmux
-        # Avoid Homebrew's Python/pipx upgrades and Python 3.15's
-        # incompatible argparse formatter. Keep tmuxp isolated.
-        python -m venv "$RUNNER_TEMP/devx-tmuxp"
-        "$RUNNER_TEMP/devx-tmuxp/bin/python" -m pip install tmuxp
-        echo "$RUNNER_TEMP/devx-tmuxp/bin" >> "$GITHUB_PATH"
-        "$RUNNER_TEMP/devx-tmuxp/bin/tmuxp" --version
-    
-    - name: Run tests
-      run: |
-        go test -v -race ./...
-
   test-windows:
     name: Test Windows
     runs-on: windows-latest
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
-    
+
     - name: Set up Go
       uses: actions/setup-go@v6
       with:
         go-version-file: go.mod
         cache: true
-    
+
     - name: Run tests
       # Failures must fail the job. Tests for Unix-only features (tmux, Gatepost
       # trust checks, Unix permission bits) skip themselves on Windows with an

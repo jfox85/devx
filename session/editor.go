@@ -86,25 +86,6 @@ func LaunchEditorForSession(sessionName, path string) error {
 	})
 }
 
-// IsEditorAvailable checks if the configured editor command is available
-func IsEditorAvailable() bool {
-	editorCmd := GetEditorCommand()
-	if editorCmd == "" {
-		return false
-	}
-
-	// Try to run the editor with --version or --help to see if it exists
-	cmd := exec.Command(editorCmd, "--version")
-	err := cmd.Run()
-	if err != nil {
-		// Try --help if --version fails
-		cmd = exec.Command(editorCmd, "--help")
-		err = cmd.Run()
-	}
-
-	return err == nil
-}
-
 // IsProcessRunning checks if a process with the given PID is still running.
 // The liveness probe is platform-specific (see process_unix.go and
 // process_windows.go): Windows has no signal 0.
@@ -115,8 +96,8 @@ func IsProcessRunning(pid int) bool {
 	return processAlive(pid)
 }
 
-// TerminateEditor terminates the editor process for a session
-func TerminateEditor(sessionName string) error {
+// ClearEditorPID forgets the tracked PID without closing the user’s editor.
+func ClearEditorPID(sessionName string) error {
 	store, err := LoadSessions()
 	if err != nil {
 		return fmt.Errorf("failed to load sessions: %w", err)
@@ -127,36 +108,7 @@ func TerminateEditor(sessionName string) error {
 		return fmt.Errorf("session '%s' not found", sessionName)
 	}
 
-	// Note: Editor window may still be open and will need to be closed manually
-
-	// Clear the PID from session metadata
 	return store.UpdateSession(sessionName, func(s *Session) {
 		s.EditorPID = 0
 	})
-}
-
-// AttachEditorToSession handles editor attachment logic for session attach
-func AttachEditorToSession(sessionName, path string) error {
-	store, err := LoadSessions()
-	if err != nil {
-		return fmt.Errorf("failed to load sessions: %w", err)
-	}
-
-	session, exists := store.GetSession(sessionName)
-	if !exists {
-		return fmt.Errorf("session '%s' not found", sessionName)
-	}
-
-	// Check if editor is still running
-	if session.EditorPID > 0 && IsProcessRunning(session.EditorPID) {
-		fmt.Printf("Editor is already running (PID: %d)\n", session.EditorPID)
-		return nil
-	}
-
-	// Editor is not running, launch a new one
-	if session.EditorPID > 0 {
-		fmt.Printf("Editor process %d is no longer running, launching new instance\n", session.EditorPID)
-	}
-
-	return LaunchEditorForSession(sessionName, path)
 }

@@ -1,5 +1,5 @@
+import { captureEvidence } from './evidence.js'
 import { test, expect } from '@playwright/test'
-import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 const listEvidence=fileURLToPath(new URL('../../../.artifacts/pi-chat/artifact-list',import.meta.url))
@@ -74,8 +74,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['mo
       await row.click()
       await expect(page.getByRole('dialog',{name:'artifact viewer'})).toBeHidden()
       await expect(pane.getByRole('button',{name:'view Dashboard fullscreen',exact:true})).toBeVisible()
-      mkdirSync(listEvidence,{recursive:true})
-      await pane.screenshot({path:resolve(listEvidence,`default-list-${label}.png`)})
+      await captureEvidence(pane, {path:resolve(listEvidence,`default-list-${label}.png`)})
       await pane.getByRole('button',{name:'[view]',exact:true}).click()
       const viewer=page.getByRole('dialog',{name:'artifact viewer'})
       await expect(viewer.getByTestId('artifact-viewer-title')).toHaveText('Dashboard')
@@ -95,8 +94,7 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['mo
       await expect(listToggle).toHaveAttribute('aria-pressed','true')
       expect(await page.evaluate(()=>localStorage.getItem('devx:artifacts:view'))).toBe('thumbnails')
       await expect(pane.getByRole('button',{name:'View Login screen',exact:true}).locator('img')).toBeVisible()
-      mkdirSync(listEvidence,{recursive:true})
-      await pane.screenshot({path:resolve(listEvidence,`thumbnails-${label}.png`)})
+      await captureEvidence(pane, {path:resolve(listEvidence,`thumbnails-${label}.png`)})
       await openArtifacts(page)
       await expect(listToggle).toBeVisible()
       await pane.getByRole('button',{name:'View Dashboard',exact:true}).click()

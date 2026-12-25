@@ -226,11 +226,6 @@ export async function reviewSession(name, { base = '' } = {}) {
   return res.json()
 }
 
-export async function flagSession(name) {
-  const res = await apiFetch('/sessions/flag?name=' + encodeURIComponent(name), { method: 'POST' })
-  if (!res.ok) throw new Error(`Failed to flag session: ${res.status}`)
-}
-
 export async function pinSession(name) {
   const res = await apiFetch('/sessions/pin?name=' + encodeURIComponent(name), { method: 'POST' })
   await requireOK(res, 'Failed to pin session')
@@ -296,11 +291,6 @@ export async function markSessionSeen(name) {
   const res = await apiFetch('/sessions/seen?name=' + encodeURIComponent(name), { method: 'POST' })
   await requireOK(res, 'Failed to mark session seen')
   return res.json()
-}
-
-export async function unflagSession(name) {
-  const res = await apiFetch('/sessions/flag?name=' + encodeURIComponent(name), { method: 'DELETE' })
-  if (!res.ok) throw new Error(`Failed to unflag session: ${res.status}`)
 }
 
 export async function renameSession(name, displayName) {
@@ -413,12 +403,6 @@ export async function recordSessionActivity(sessionName, attempt, stillCurrent =
     throw error
   }
   return true
-}
-
-export async function getTerminalStatus(sessionName) {
-  const res = await apiFetch('/terminal/status?session=' + encodeURIComponent(sessionName))
-  await requireOK(res, 'Failed to get terminal status')
-  return res.json()
 }
 
 export async function sendInput(sessionName, text, { submit = false, mode = 'paste-buffer' } = {}) {

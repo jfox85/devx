@@ -50,16 +50,6 @@ func AllocatePorts(serviceNames []string) (*PortAllocation, error) {
 	return allocation, nil
 }
 
-// AllocatePortsLegacy allocates two unique ports for frontend and API (backwards compatibility)
-func AllocatePortsLegacy() (fePort, apiPort int, err error) {
-	allocation, err := AllocatePorts([]string{"ui", "api"})
-	if err != nil {
-		return 0, 0, err
-	}
-
-	return allocation.Ports["ui"], allocation.Ports["api"], nil
-}
-
 // ValidatePort checks if a port number is valid
 func ValidatePort(port int) error {
 	if port < 1 || port > 65535 {
