@@ -17,6 +17,7 @@ import (
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/target"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 var handoffFlags struct{ session, title, project, agent, model, target, name string }
@@ -60,7 +61,7 @@ func init() {
 	f.StringVar(&handoffFlags.title, "title", "", "What the side task is, in a few words (required)")
 	f.StringVar(&handoffFlags.project, "project", "", "Project to run it in (default: this session's)")
 	f.StringVar(&handoffFlags.agent, "agent", "", "Agent to run it: "+strings.Join(config.AgentNames(), ", ")+" (default: the project's)")
-	f.StringVar(&handoffFlags.model, "model", "", "Model to start with: provider/model for Pi, or a model from 'agy models' with --agent agy or agy-chat (default: the agent's own default)")
+	f.StringVar(&handoffFlags.model, "model", "", "Model to start with: provider/model for Pi, or a model from 'agy models' with --agent agy or agy-chat; without --agent it means Pi (default: the agent's own default)")
 	f.StringVar(&handoffFlags.target, "target", "", "Where it runs: host, docker or gatepost (default: the project's)")
 	f.StringVar(&handoffFlags.name, "name", "", "Branch and session name (default: made from the prompt)")
 	f.StringVar(&handoffFlags.session, "session", "", "Session the handoff comes from (default: current session)")
@@ -172,6 +173,11 @@ func handoffSettings(warn io.Writer, sess *session.Session) (*artifactpkg.Handof
 		if h.Agent == "" {
 			h.Agent = config.DefaultAgentName
 		}
+		if agy.IsAgent(h.Agent) {
+			if err := agyModelUsable(h); err != nil {
+				return nil, err
+			}
+		}
 		model, err := resolveAgentModel(h.Agent, handoffFlags.model)
 		var catalog *piagent.ModelCatalogError
 		var agyCatalog *agy.ModelsError
@@ -179,7 +185,10 @@ func handoffSettings(warn io.Writer, sess *session.Session) (*artifactpkg.Handof
 			// The agent may not be installed where this one runs. The start
 			// box checks the model again.
 			fmt.Fprintf(warn, "warning: could not check the model: %v\n", errors.Unwrap(err))
-			model, err = handoffFlags.model, nil
+			model, err = strings.TrimSpace(handoffFlags.model), nil
+			if agy.IsAgent(h.Agent) && agy.ModelID(model) == "" {
+				model = agy.Model{ID: model}.Ref()
+			}
 		}
 		if err != nil {
 			return nil, err
@@ -187,6 +196,28 @@ func handoffSettings(warn io.Writer, sess *session.Session) (*artifactpkg.Handof
 		h.Model = model
 	}
 	return h, nil
+}
+
+// agyModelUsable reports why a session of this handoff could not start on an
+// agy model: only host sessions in a worktree run DevX's agy wrapper.
+func agyModelUsable(h *artifactpkg.Handoff) error {
+	path := ""
+	if registry, err := config.LoadProjectRegistry(); err == nil {
+		if p, err := registry.GetProject(h.Project); err == nil && p != nil {
+			if p.NoWorktree {
+				return fmt.Errorf("project %q has no worktree, so only Pi runs there; leave out --agent or choose another project", h.Project)
+			}
+			path = p.Path
+		}
+	}
+	where := h.Target
+	if where == "" {
+		where = config.ResolveProjectTarget(path, viper.GetString("target"))
+	}
+	if where != "host" {
+		return fmt.Errorf("--model works for Antigravity in host sessions only, and this one would run on %s; add --target host or leave out --model", where)
+	}
+	return nil
 }
 
 // resolveAgyModel is a test seam.

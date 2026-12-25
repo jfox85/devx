@@ -680,7 +680,7 @@ func handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !checkStartModel(w, &req.Model, req.Agent) {
+	if !checkStartModel(w, &req.Model, req.Agent, req.Project) {
 		return
 	}
 	if !startSessionCreateJob(req, "", nil) {

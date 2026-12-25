@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ const ModelProvider = "agy"
 
 const (
 	modelsTTL     = time.Minute
+	modelsRetry   = 5 * time.Second // how long a failure is remembered
 	modelsTimeout = 20 * time.Second
 )
 
@@ -62,21 +64,59 @@ func Command() string {
 	return "agy"
 }
 
-var modelCache struct {
-	sync.Mutex
+// listing is one run of `agy models`. Its result may be read once done closes.
+type listing struct {
 	bin    string
+	done   chan struct{}
 	at     time.Time
 	models []Model
+	err    error
+}
+
+func (l *listing) expired() bool {
+	select {
+	case <-l.done:
+	default:
+		return false // still running; join it
+	}
+	ttl := modelsTTL
+	if l.err != nil {
+		ttl = modelsRetry
+	}
+	return time.Since(l.at) >= ttl
+}
+
+var latest struct {
+	sync.Mutex
+	listing *listing
 }
 
 // Models lists the models of the signed-in agy account, in agy's own order.
-// A successful listing is cached briefly; failures are not.
+// Callers share one run of agy, and its result for a short while, so a slow
+// or failing agy cannot make requests queue up behind each other.
 func Models() ([]Model, error) {
 	bin := Command()
-	modelCache.Lock()
-	defer modelCache.Unlock()
-	if modelCache.bin == bin && modelCache.models != nil && time.Since(modelCache.at) < modelsTTL {
-		return modelCache.models, nil
+	latest.Lock()
+	l := latest.listing
+	if l == nil || l.bin != bin || l.expired() {
+		l = &listing{bin: bin, done: make(chan struct{})}
+		latest.listing = l
+		go func() {
+			defer close(l.done)
+			l.models, l.err = listModels(bin)
+			l.at = time.Now()
+		}()
+	}
+	latest.Unlock()
+	<-l.done
+	return l.models, l.err
+}
+
+func listModels(bin string) ([]Model, error) {
+	// A session runs a relative path from its worktree, which is a different
+	// file from the one this would run.
+	if strings.ContainsAny(bin, "/\\") && !filepath.IsAbs(bin) {
+		return nil, &ModelsError{Err: fmt.Errorf("agy.command %q is a relative path; use an absolute path or a command name on PATH", bin)}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), modelsTimeout)
 	defer cancel()
@@ -92,7 +132,6 @@ func Models() ([]Model, error) {
 	if len(models) == 0 {
 		return nil, &ModelsError{Err: errors.New("agy listed none; is it signed in?")}
 	}
-	modelCache.bin, modelCache.models, modelCache.at = bin, models, time.Now()
 	return models, nil
 }
 

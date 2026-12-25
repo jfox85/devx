@@ -199,6 +199,13 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("session '%s' already exists in metadata. Use --reuse to reuse it or --detach to recreate", name)
 	}
 
+	// An existing session keeps its conversation's model. Say so now, before a
+	// reuse can replace the session's record.
+	if modelFlag != "" && reuseFlag && sessionExists {
+		fmt.Printf("Note: --model applies to new sessions only; ignored for '%s'\n", name)
+		modelFlag = ""
+	}
+
 	if project != nil && project.NoWorktree {
 		return createNoWorktreeSession(name, projectAlias, project, store, targetFlag, modelFlag)
 	}

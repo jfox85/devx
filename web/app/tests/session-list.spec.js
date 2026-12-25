@@ -1500,7 +1500,8 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
     await mockHandoff(page, { project: 'devx' })
     await page.route('**/api/settings', route => route.fulfill({ json: { default_session_target: 'host', default_agent: 'pi', agents: [{ name: 'pi', label: 'Pi' }, { name: 'agy-chat', label: 'Antigravity Chat' }, { name: 'codex', label: 'Codex' }] } }))
     const names = { 'agy/gemini-4-neon-high': 'Gemini Neon (High)', 'agy/gemini-4-carbon-high': 'Gemini Carbon (High)', 'agy/claude-opus-5-5-high': 'Claude Opus 5.5 (High)', 'agy/claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)' }
-    await page.route('**/api/models?agent=agy', route => route.fulfill({ json: { models: Object.keys(names), names, default: '' } }))
+    let listed = 0
+    await page.route('**/api/models?agent=agy', route => route.fulfill({ json: listed++ ? { models: Object.keys(names), names, default: '' } : { models: [], names: {}, default: '', error: "Could not list Antigravity's models." } }))
     inbox.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, attention_flag: true, attention_kind: 'review', attention_reason: 'Handoff ready: Put docs behind Access', attention_at: '2026-08-18T12:40:00Z' } : item))
     await page.goto('/')
     await page.getByRole('list', { name: 'Needs you' }).getByRole('button', { name: 'Review handoff from Agy chat previews' }).click()
@@ -1510,6 +1511,8 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
     // Pi's choice does not carry over to Antigravity, and is kept for Pi.
     await dialog.locator('#session-agent').selectOption('agy-chat')
     await expect(model).toContainText("Antigravity's default")
+    // A failed listing is tried again when the picker opens.
+    await expect.poll(() => listed).toBe(1)
     await model.click()
     const picker = page.getByRole('dialog', { name: 'Choose a model' })
     await expect(picker.getByRole('radio')).toHaveCount(4)
@@ -1518,6 +1521,12 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['ph
     if (process.env.DEVX_SHOTS) await page.screenshot({ path: `${process.env.DEVX_SHOTS}/agy-model-picker-${label}.png` })
     await picker.getByRole('button', { name: 'Use model' }).click()
     await expect(model).toContainText('Claude Opus 5.5 (High)')
+    // A container session cannot use it, and the box says so.
+    await dialog.locator('#session-advanced').click()
+    await dialog.getByRole('radio', { name: 'docker' }).check()
+    await expect(model).toHaveCount(0)
+    await expect(dialog).toContainText('Claude Opus 5.5 (High) will not be used')
+    await dialog.getByRole('radio', { name: 'host', exact: true }).check()
     await dialog.locator('#session-agent').selectOption('codex')
     await expect(model).toHaveCount(0)
     await dialog.locator('#session-agent').selectOption('pi')

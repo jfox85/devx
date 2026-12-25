@@ -136,6 +136,15 @@ func TestAntigravityModelsAreListedAndStarted(t *testing.T) {
 	if args := strings.Join(f.lastArgs.Load().([]string), " "); !strings.Contains(args, "--model=agy/claude-opus-5-5-low") {
 		t.Fatalf("create args %q", args)
 	}
+	// With no agent named, the default agent's models count, not always Pi's.
+	t.Setenv("DEVX_DEFAULT_AGENT", "agy-chat")
+	resolvePi := resolvePiModel
+	t.Cleanup(func() { resolvePiModel = resolvePi })
+	resolvePiModel = func(string) (string, error) { return "", errors.New("asked Pi") }
+	if code, body := f.post(t, `{"prompt":"y","name":"by-default","model":"agy/claude-opus-5-5-low"}`); code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, body)
+	}
+	f.settle(t, "by-default")
 }
 
 func TestMatchModelsFollowsPisEnabledPatterns(t *testing.T) {

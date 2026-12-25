@@ -38,7 +38,7 @@
   // Pi and Antigravity (agy, agy-chat) each have their own models, so each
   // keeps its own choice while the agent is switched back and forth.
   let modelChoices = initial.model ? { [initial.model.startsWith('agy/') || ['agy', 'agy-chat'].includes(initial.agent) ? 'agy' : 'pi']: initial.model } : {}
-  let modelLists = {}          // { pi|agy: { models, names, default, loading } }
+  let modelLists = {}          // { pi|agy: { models, names, default, error, loading } }
   let modelPickerOpen = false
   let pickedModel = ''
   let modelButton
@@ -96,17 +96,22 @@
   $: models = modelList.models || []
   $: defaultModel = modelList.default || ''
   $: shownModel = model || defaultModel ? namedModel(model || defaultModel, modelList.names) : null
-  $: if (modelAgent) loadModels(modelAgent)
+  $: if (modelAgent && !modelLists[modelAgent]) loadModels(modelAgent)
+  // The picker lists one agent's models, so it goes when the agent changes.
+  let pickerAgent = ''
+  $: if (modelPickerOpen && pickerAgent !== modelAgent) modelPickerOpen = false
+  // A model that came with a handoff or retry is never dropped without a word.
+  $: modelUnused = !modelAgent && modelChoices.agy && ['agy', 'agy-chat'].includes(selectedAgent) ? namedModel(modelChoices.agy, modelLists.agy?.names).name : ''
 
   function namedModel(ref, names) {
     const found = modelFromRef(ref)
     return names?.[ref] ? { ...found, name: names[ref] } : found
   }
   async function loadModels(agent) {
-    if (modelLists[agent]) return
     modelLists = { ...modelLists, [agent]: { loading: true } }
-    let list = {}
-    try { list = await listModels(agent) } catch { /* the agent's default still works */ }
+    let list
+    // The agent's default still works without a list.
+    try { list = await listModels(agent) } catch (e) { list = { error: e.message || 'Could not list models' } }
     modelLists = { ...modelLists, [agent]: list }
   }
 
@@ -144,6 +149,8 @@
 
   function openModelPicker() {
     pickedModel = model || defaultModel
+    pickerAgent = modelAgent
+    if (modelList.error) loadModels(modelAgent)
     modelPickerOpen = true
   }
   function closeModelPicker() {
@@ -289,7 +296,7 @@
     progress = []
     const options = {
       target: selectedTarget,
-      agent: agents.length ? selectedAgent : undefined,
+      agent: agents.length || model ? selectedAgent : undefined,
       yolo: yoloAvailable && yolo,
       model: model.trim(),
     }
@@ -560,6 +567,8 @@
             <span aria-hidden="true" class="ml-auto shrink-0 text-gray-600 text-[10px]">▾</span>
           </button>
         </div>
+      {:else if modelUnused}
+        <p role="status" class="text-amber-300/80 text-[11px] font-sans">{modelUnused} will not be used: Antigravity models can be chosen for host sessions only.</p>
       {/if}
 
       <div class="border-t border-[#1e2d4a] pt-2">
@@ -684,8 +693,8 @@
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div class="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-6 bg-black/50" on:keydown|stopPropagation>
       <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeModelPicker}></button>
-      <ModelPicker bind:chosen={pickedModel} models={models.map(ref => namedModel(ref, modelList.names))} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" isPi={modelAgent === 'pi'} busy={!!modelList.loading} onClose={closeModelPicker}>
-        <svelte:fragment slot="status">{#if modelList.loading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{/if}</svelte:fragment>
+      <ModelPicker bind:chosen={pickedModel} models={models.map(ref => namedModel(ref, modelList.names))} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" isPi={modelAgent === 'pi'} busy={!!(modelList.loading || modelList.error)} onClose={closeModelPicker}>
+        <svelte:fragment slot="status">{#if modelList.loading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{:else if modelList.error}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{modelList.error}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={() => loadModels(modelAgent)}>Try again</button>{/if}</svelte:fragment>
         <svelte:fragment slot="footer">
           <div class="flex items-center justify-between gap-2">
             <button type="button" class="min-h-[44px] px-3 rounded-lg text-[13px] text-gray-400 hover:text-gray-200" on:click={() => useModel('')}>Use default</button>

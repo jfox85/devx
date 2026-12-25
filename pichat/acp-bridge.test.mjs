@@ -185,7 +185,7 @@ test('a chosen model is used from the start and survives reopening the conversat
   const dir = mkdtempSync(join(tmpdir(), 'agy-model-'));
   try {
     const open = async (options, handlers) => {
-      const chat = new AcpChat({ instance: 'inst-1', modelMemory: fileModelMemory(join(dir, 'chat', 'agy-model.json')) });
+      const chat = new AcpChat({ instance: 'inst-1', modelMemory: fileModelMemory(join(dir, 'models')) });
       const acp = fakeAcp({ 'session/load': () => SESSION, ...handlers });
       chat.attach(acp);
       await chat.start({ cwd: '/w', ...options });
@@ -198,9 +198,26 @@ test('a chosen model is used from the start and survives reopening the conversat
     const reopened = await open({ conversation: SESSION.sessionId });
     assert.deepEqual(reopened.switched, ['gemini-4-neon-low']);
     assert.equal(reopened.chat.snapshot().model, 'agy/gemini-4-neon-low');
-    // /new keeps it too.
+    // /new keeps it too, under the new conversation's id, which is published
+    // before agy is asked to switch.
+    const request = reopened.chat.acp.request;
+    let published = '';
+    reopened.chat.onChange = () => { published = reopened.chat.sessionId; };
+    reopened.chat.acp.request = (method, params) => {
+      if (method === 'session/new') return Promise.resolve({ ...SESSION, sessionId: 'second' });
+      if (method === 'session/set_model') assert.equal(published, 'second');
+      return request(method, params);
+    };
     await reopened.chat.newConversation('/w');
     assert.equal(reopened.chat.snapshot().model, 'agy/gemini-4-neon-low');
+    assert.deepEqual((await open({ conversation: 'second' })).switched, ['gemini-4-neon-low']);
+    // The first conversation still has its own.
+    assert.deepEqual((await open({ conversation: SESSION.sessionId })).switched, ['gemini-4-neon-low']);
+    // Choosing what happens to be today's default is remembered as a choice.
+    const same = await open({ conversation: 'third', model: 'gemini-4-neon-high' });
+    assert.deepEqual(same.switched, []);
+    const later = { ...SESSION, models: { ...SESSION.models, currentModelId: 'gemini-4-neon-low' } };
+    assert.deepEqual((await open({ conversation: 'third' }, { 'session/load': () => later })).switched, ['gemini-4-neon-high']);
     // It belongs to that conversation only.
     assert.deepEqual((await open({ conversation: 'another' })).switched, []);
     // A model that cannot be used is reported, and the chat still opens.

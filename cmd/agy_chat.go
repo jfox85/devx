@@ -67,11 +67,13 @@ func parseAgyChatArgs(args []string) (agyChatOptions, error) {
 
 // agyChatBridgeArgs returns node's arguments for the bridge. A conversation id
 // (after a terminal hand-off) takes precedence over --continue.
-// model is the one chosen for the session's first launch, if any.
-func agyChatBridgeArgs(bridge, bin, conversation, handoffFile, model string, o agyChatOptions) []string {
+// model is the one chosen for the session's first launch, if any. modelDir is
+// where the bridge remembers each conversation's model; it is outside the
+// worktree, so repository files cannot stand in for it.
+func agyChatBridgeArgs(bridge, bin, conversation, handoffFile, modelDir, model string, o agyChatOptions) []string {
 	// agy acp has no --settings flag and does not stop at the folder-trust
 	// prompt, so unlike the TUI it needs no per-run trusted workspace.
-	out := []string{bridge, "--agy", bin, "--handoff-file", handoffFile, "--devx", devxExecutable()}
+	out := []string{bridge, "--agy", bin, "--handoff-file", handoffFile, "--model-dir", modelDir, "--devx", devxExecutable()}
 	if o.yolo {
 		out = append(out, "--agy-arg", "--dangerously-skip-permissions")
 	}
@@ -84,6 +86,13 @@ func agyChatBridgeArgs(bridge, bin, conversation, handoffFile, model string, o a
 		out = append(out, "--continue")
 	}
 	return out
+}
+
+// parseAgyHandoff reads what the bridge left for the terminal UI: the
+// conversation and, on a second line, the model chosen for it, if any.
+func parseAgyHandoff(data []byte) (conversation, model string) {
+	conversation, model, _ = strings.Cut(strings.TrimSpace(string(data)), "\n")
+	return conversation, model
 }
 
 func runAgyChat(cmd *cobra.Command, args []string) error {
@@ -176,11 +185,12 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 
 	conversation := ""
 	for {
-		child := exec.CommandContext(cmd.Context(), node, agyChatBridgeArgs(bridge, bin, conversation, handoffFile, agy.ModelID(sess.StartModel), opts)...)
+		startModel := agy.ModelID(sess.StartModel)
+		child := exec.CommandContext(cmd.Context(), node, agyChatBridgeArgs(bridge, bin, conversation, handoffFile, filepath.Join(runtimeDir, "agy-models"), startModel, opts)...)
 		child.Env = env
 		child.Dir = sess.Path
 		child.Stdin, child.Stdout, child.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-		err := runPiChild(child, sess)
+		err := runAgentChild(child, sess, startModel)
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != pichat.HandoffExitCode {
 			if errors.As(err, &exitErr) {
@@ -197,13 +207,17 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 		}
 		// The chat ran, so its start model is used up. From here the bridge
 		// remembers the conversation's model itself.
-		if sess.StartModel != "" {
+		if startModel != "" {
 			_ = session.ClearStartModel(sess.Name)
 			sess.StartModel = ""
 		}
 		data, _ := os.ReadFile(handoffFile)
-		conversation = strings.TrimSpace(string(data))
+		var model string
+		conversation, model = parseAgyHandoff(data)
 		tuiArgs := []string{}
+		if model != "" {
+			tuiArgs = append(tuiArgs, "--model", model)
+		}
 		if conversation != "" {
 			tuiArgs = append(tuiArgs, "--conversation", conversation)
 		} else {

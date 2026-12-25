@@ -119,7 +119,9 @@ func TestHandoffTakesAnAntigravityModel(t *testing.T) {
 	old := resolveAgyModel
 	t.Cleanup(func() { resolveAgyModel = old })
 	resolveAgyModel = func(m string) (string, error) { return "agy/" + m, nil }
-	set := func() { handoffFlags.agent, handoffFlags.model = "agy-chat", "claude-opus-5-5-low" }
+	set := func() {
+		handoffFlags.agent, handoffFlags.model, handoffFlags.target = "agy-chat", "claude-opus-5-5-low", "host"
+	}
 	if _, err := runHandoffCmd(t, "x", set); err != nil {
 		t.Fatal(err)
 	}
@@ -130,8 +132,19 @@ func TestHandoffTakesAnAntigravityModel(t *testing.T) {
 		t.Fatalf("%q, %v", out, err)
 	}
 	m, _ := artifactpkg.LoadManifest(sess)
-	if h := m.Artifacts[0].Handoff; h.Agent != "agy-chat" || h.Model != "agy/claude-opus-5-5-low" {
-		t.Fatalf("handoff = %+v", h)
+	for _, a := range m.Artifacts {
+		if h := a.Handoff; h.Agent != "agy-chat" || h.Model != "agy/claude-opus-5-5-low" {
+			t.Fatalf("handoff = %+v", h)
+		}
+	}
+	// Where the model could not be used, the agent hears about it now.
+	for want, change := range map[string]func(){
+		"host sessions only": func() { set(); handoffFlags.target = "docker" },
+		"only Pi runs there": func() { set(); handoffFlags.project = "scratch" },
+	} {
+		if _, err := runHandoffCmd(t, "x", change); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", want, err)
+		}
 	}
 }
 
@@ -146,14 +159,14 @@ func TestPiStartsOnTheChosenModelOnce(t *testing.T) {
 		t.Fatalf("args = %q", got)
 	}
 	// A Pi that cannot start leaves the choice for the next try.
-	if err := runPiChild(exec.Command(filepath.Join(t.TempDir(), "no-pi")), sess); err == nil {
+	if err := runAgentChild(exec.Command(filepath.Join(t.TempDir(), "no-pi")), sess, "a/b"); err == nil {
 		t.Fatal("expected a start error")
 	}
 	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "a/b" {
 		t.Fatal("the model was dropped without being used")
 	}
 	// Nor one that exits at once, before it can have taken the prompt.
-	if err := runPiChild(exec.Command("go", "version"), sess); err != nil {
+	if err := runAgentChild(exec.Command("go", "version"), sess, "a/b"); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "a/b" {
@@ -162,7 +175,14 @@ func TestPiStartsOnTheChosenModelOnce(t *testing.T) {
 	old := startModelSettled
 	startModelSettled = time.Millisecond
 	t.Cleanup(func() { startModelSettled = old })
-	if err := runPiChild(exec.Command("sleep", "0.5"), sess); err != nil {
+	// Another agent, which was not given the model, leaves it alone.
+	if err := runAgentChild(exec.Command("sleep", "0.2"), sess, ""); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "a/b" {
+		t.Fatal("an agent that was not given the model used it up")
+	}
+	if err := runAgentChild(exec.Command("sleep", "0.5"), sess, "a/b"); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "" {

@@ -1,9 +1,53 @@
 package agy
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jfox85/devx/config"
 )
+
+// A slow or failing agy is run once for everybody waiting, not once each.
+func TestCallersShareOneListing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script")
+	}
+	dir := t.TempDir()
+	bin, runs, cfg := filepath.Join(dir, "agy"), filepath.Join(dir, "runs"), filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho run >> '"+runs+"'\nsleep 0.2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	use := func(command string) {
+		if err := os.WriteFile(cfg, []byte("agy:\n  command: "+command+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config.SetOwnerConfigPath(cfg)
+	}
+	t.Cleanup(func() { config.SetOwnerConfigPath("") })
+	use(bin)
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := Models(); err == nil {
+				t.Error("a failed listing reported no error")
+			}
+		}()
+	}
+	wg.Wait()
+	if data, _ := os.ReadFile(runs); strings.Count(string(data), "run") != 1 {
+		t.Errorf("agy ran %d times", strings.Count(string(data), "run"))
+	}
+	use("bin/agy")
+	if _, err := Models(); err == nil || !strings.Contains(err.Error(), "relative path") {
+		t.Errorf("relative command: %v", err)
+	}
+}
 
 func TestModelsAreReadAndMatched(t *testing.T) {
 	// Trimmed from `agy models` 1.6.4.

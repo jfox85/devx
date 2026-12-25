@@ -164,7 +164,7 @@ func runAgy(cmd *cobra.Command, args []string) error {
 		for range sigs {
 		}
 	}()
-	err := runPiChild(child, current)
+	err := runAgentChild(child, current, agy.ModelID(current.StartModel))
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		os.Exit(exitErr.ExitCode())

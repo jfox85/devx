@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
 const MAX_TOOL_TEXT = 8192;
@@ -121,7 +121,7 @@ export class AcpConnection {
 
 export class AcpChat {
   constructor({ instance, onChange = () => {}, log = () => {}, onPermissionChange = () => {}, modelMemory = { read: () => '', write: () => {} } }) {
-    this.modelMemory = modelMemory;
+    this.modelMemory = modelMemory; this.chosenModel = '';
     this.instance = instance; this.onChange = onChange; this.log = log; this.onPermissionChange = onPermissionChange; this.permissionShown = false;
     this.revision = 0; this.historyGeneration = 0; this.messages = []; this.seq = 0;
     this.sessionId = null; this.runId = null; this.activity = null; this.waiting = null; this.permission = null;
@@ -144,6 +144,10 @@ export class AcpChat {
   async setModel(id) {
     await this.acp.request('session/set_model', { sessionId: this.sessionId, modelId: id });
     this.currentModel = id;
+    this.rememberModel(id);
+  }
+  rememberModel(id) {
+    this.chosenModel = id;
     try { this.modelMemory.write(this.sessionId, id); } catch (error) { this.log(`Could not remember the model: ${error.message}`); }
   }
   // agy reopens a conversation on its default model, not the one it was on,
@@ -151,7 +155,9 @@ export class AcpChat {
   // launch, wins over that.
   async restoreModel(model) {
     const wanted = model || this.modelMemory.read(this.sessionId);
-    if (!wanted || wanted === this.currentModel) return;
+    if (!wanted) return;
+    // Already on it, but only because it is agy's default today: keep it.
+    if (wanted === this.currentModel) return this.rememberModel(wanted);
     try {
       if (!this.models.some(m => m.id === wanted)) throw new Error('Antigravity no longer offers it');
       await this.setModel(wanted);
@@ -334,11 +340,13 @@ export class AcpChat {
     });
   }
   async newConversation(cwd) {
-    const chosen = this.modelMemory.read(this.sessionId);
+    const chosen = this.chosenModel;
     const created = await this.acp.request('session/new', { cwd, mcpServers: [] });
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(created?.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
     this.sessionId = created.sessionId; this.applySession(created);
     this.messages = []; this.tools.clear(); this.sentImages.clear(); this.title = ''; this.historyGeneration++; this.catalogRevision++;
+    this.chosenModel = '';
+    this.changed(); // publish the new conversation id before waiting on agy again
     await this.restoreModel(chosen);
   }
   // Mode, model and /new run as ACP requests; the chat counts as busy until
@@ -421,19 +429,20 @@ export class AcpChat {
   }
 }
 
-// Remembers the model of the worktree's current conversation in one small file.
-export function fileModelMemory(path) {
+// Remembers each conversation's chosen model in a small file named after it, so
+// several chats never overwrite each other's. dir is DevX's own, outside the worktree.
+export function fileModelMemory(dir) {
   return {
     read(conversation) {
-      try { const saved = JSON.parse(readFileSync(path, 'utf8')); return saved.conversation === conversation && typeof saved.model === 'string' ? saved.model : ''; }
+      try { const { model } = JSON.parse(readFileSync(join(dir, `${conversation}.json`), 'utf8')); return /^[\w.-]{1,128}$/.test(model) ? model : ''; }
       catch { return ''; }
     },
-    write(conversation, model) { mkdirSync(dirname(path), { recursive: true, mode: 0o700 }); atomic(path, { conversation, model }); },
+    write(conversation, model) { mkdirSync(dir, { recursive: true, mode: 0o700 }); atomic(join(dir, `${conversation}.json`), { model }); },
   };
 }
 
 function parseArgs(argv) {
-  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '', devx: '', model: '' };
+  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '', devx: '', model: '', modelDir: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--agy') out.agy = argv[++i];
@@ -443,6 +452,7 @@ function parseArgs(argv) {
     else if (a === '--handoff-file') out.handoffFile = argv[++i];
     else if (a === '--devx') out.devx = argv[++i];
     else if (a === '--model') out.model = argv[++i];
+    else if (a === '--model-dir') out.modelDir = argv[++i];
     else throw new Error(`unknown argument ${a}`);
   }
   return out;
@@ -478,7 +488,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const event = waiting ? 'DevxPermissionWaiting' : 'DevxPermissionSettled';
     hookChain = hookChain.then(() => runHook(event));
   };
-  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission, modelMemory: fileModelMemory(join(dir, 'agy-model.json')) });
+  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission, ...(options.modelDir ? { modelMemory: fileModelMemory(options.modelDir) } : {}) });
   const child = spawn(options.agy, ['acp', ...options.agyArgs], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
   let stderrTail = '';
   child.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-4000); });
@@ -558,7 +568,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       if (key === 'q' || key === '\u0003') finish(0);
       if (key === 't') {
         if (chat.runId || chat.waiting || chat.controlPending) { say('Antigravity is busy; stop it or wait before switching to the terminal UI.'); return; }
-        if (options.handoffFile) { try { writeFileSync(options.handoffFile, chat.sessionId, { mode: 0o600 }); } catch (error) { say(`Could not hand off: ${error.message}`); return; } }
+        if (options.handoffFile) { try { writeFileSync(options.handoffFile, `${chat.sessionId}\n${chat.chosenModel}`, { mode: 0o600 }); } catch (error) { say(`Could not hand off: ${error.message}`); return; } }
         say('Switching to the agy terminal UI…');
         finish(HANDOFF_EXIT);
       }

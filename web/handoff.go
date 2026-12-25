@@ -71,17 +71,21 @@ var (
 )
 
 // checkStartModel replaces model with its full provider/model form, or
-// answers the request with an error and reports false.
-func checkStartModel(w http.ResponseWriter, model *string, agent string) bool {
+// answers the request with an error and reports false. Without an agent it
+// checks against the one the project would start.
+func checkStartModel(w http.ResponseWriter, model *string, agent, project string) bool {
 	if strings.TrimSpace(*model) == "" {
 		*model = ""
 		return true
+	}
+	if agent == "" {
+		agent = projectAgent(project)
 	}
 	resolve := resolvePiModel
 	switch {
 	case agy.IsAgent(agent):
 		resolve = resolveAgyModel
-	case agent != "" && agent != config.DefaultAgentName:
+	case agent != config.DefaultAgentName:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a model can be chosen for Pi and Antigravity only"})
 		return false
 	}
@@ -94,22 +98,39 @@ func checkStartModel(w http.ResponseWriter, model *string, agent string) bool {
 	return true
 }
 
+// projectAgent is the agent `devx session create` would pick for project.
+func projectAgent(project string) string {
+	path, noWorktree := startProjectPath(project)
+	if noWorktree {
+		return config.DefaultAgentName
+	}
+	fromProject := ""
+	if path != "" {
+		if cfg, err := config.GetProjectConfig(path); err == nil && cfg != nil {
+			fromProject = cfg.DefaultAgent
+		}
+	}
+	return config.ResolveAgentName("", fromProject)
+}
+
 // handleListModels lists the models to offer for a new Pi session: those the
 // owner enabled in Pi's settings, or every available one if none are. With
 // ?agent=agy (or agy-chat) it lists the agy account's models instead, with
-// agy's own names for them.
+// agy's own names for them, and an error if agy could not list them.
 func handleListModels(w http.ResponseWriter, r *http.Request) {
 	if agy.IsAgent(r.URL.Query().Get("agent")) {
 		refs, names := []string{}, map[string]string{}
 		models, err := listAgyModels()
+		failed := ""
 		if err != nil {
 			log.Printf("models: %v", err)
+			failed = "Could not list Antigravity's models. Check that agy is signed in on this machine."
 		}
 		for _, m := range models {
 			refs = append(refs, m.Ref())
 			names[m.Ref()] = m.Name
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"models": refs, "names": names, "default": ""})
+		writeJSON(w, http.StatusOK, map[string]any{"models": refs, "names": names, "default": "", "error": failed})
 		return
 	}
 	models, err := listPiModels()
