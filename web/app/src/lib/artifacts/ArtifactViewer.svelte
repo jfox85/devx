@@ -89,6 +89,7 @@
     if (e.defaultPrevented) return
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose() }
     else if (trapTab(e, root)) return
+    else if (e.altKey || e.ctrlKey || e.metaKey) return
     else if (e.key === 'ArrowLeft' && kind !== 'video') { e.preventDefault(); go(-1) }
     else if (e.key === 'ArrowRight' && kind !== 'video') { e.preventDefault(); go(1) }
   }

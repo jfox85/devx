@@ -151,5 +151,33 @@ test('table keys scroll the table without switching gallery files',async({page})
  await bar.press('Home');await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBe(0)
  await table.focus();await table.press('ArrowRight');await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0)
  await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Report')
+ await table.press('End');await expect.poll(()=>table.evaluate(el=>Math.abs(el.scrollLeft-(el.scrollWidth-el.clientWidth)))).toBeLessThanOrEqual(1)
+ await table.press('Home');await expect.poll(()=>table.evaluate(el=>el.scrollLeft)).toBe(0)
+ for(const control of [bar,table]) for(const modifier of ['altKey','ctrlKey','metaKey']) {
+  await control.dispatchEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true,[modifier]:true})
+  await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Report')
+ }
  await dialog.focus();await dialog.press('ArrowRight');await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Other response')
+})
+
+
+test('fitting table keys reach the gallery and modified arrows do not navigate',async({page})=>{
+ const markdown='| A | B |\n|---|---|\n| One | Two |'
+ await setup(page,{conversation:{...snapshot,messages:[{id:'a1',role:'assistant',text:'[Report](https://agentlibrary.croutonhq.com/team/demo/a/art_report) [Other](https://agentlibrary.croutonhq.com/team/demo/a/art_other)'}]},contentHandler:async(route,key)=>{if(key!=='report')return false;await route.fulfill({contentType:'text/markdown',body:markdown});return true}})
+ await page.getByRole('button',{name:'Preview Report',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'artifact viewer'}),table=dialog.getByRole('region',{name:'Table',exact:true})
+ await expect(table).toBeVisible()
+ await expect(dialog.getByRole('slider',{name:'Scroll table horizontally'})).toHaveCount(0)
+ await table.focus();await table.press('ArrowRight')
+ await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Other response')
+ await dialog.focus();await dialog.press('ArrowLeft');await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Report')
+ for(const modifier of ['altKey','ctrlKey','metaKey']) {
+  await table.dispatchEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true,[modifier]:true})
+  await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Report')
+ }
+ await table.locator('table').evaluate(el=>el.style.minWidth='2400px')
+ await expect(table).toHaveAttribute('tabindex','0');await table.focus()
+ await table.locator('table').evaluate(el=>el.style.minWidth='')
+ await expect(table).toHaveAttribute('tabindex','-1');await expect(table).toBeFocused()
+ await page.keyboard.press('Escape');await expect(dialog).toBeHidden()
 })

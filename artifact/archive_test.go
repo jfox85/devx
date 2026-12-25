@@ -42,6 +42,35 @@ func TestArchiveSessionArtifactsUsesUniqueDirectory(t *testing.T) {
 	}
 }
 
+func TestArchiveNoWorktreeSessionStaysOutOfProjectDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	work := t.TempDir()
+	state, err := session.PrepareNoWorktreeStateDir("scratch-a", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := &session.Session{Name: "scratch-a", Path: state, WorkDir: work, ProjectPath: work, ProjectAlias: "scratch"}
+	source := filepath.Join(t.TempDir(), "plan.html")
+	if err := os.WriteFile(source, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Add(sess, AddOptions{Source: source, Type: "plan", Title: "Plan", Retention: ArchiveRetention}); err != nil {
+		t.Fatal(err)
+	}
+	dir, _, err := ArchiveSessionArtifacts(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".local", "share", "devx", "archive", "scratch"); filepath.Dir(dir) != want {
+		t.Fatalf("archive dir = %s, want under %s", dir, want)
+	}
+	if _, err := os.Stat(filepath.Join(work, ".devx")); !os.IsNotExist(err) {
+		t.Fatalf(".devx created in shared project dir: %v", err)
+	}
+}
+
 func TestArchiveSessionArtifactsCopiesArchivedFilesAndReferencedAssets(t *testing.T) {
 	project := t.TempDir()
 	worktree := filepath.Join(project, ".worktrees", "feature-auth")

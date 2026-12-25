@@ -73,6 +73,7 @@ func initConfig() {
 	if cfgFile != "" {
 		// Use config file from the flag.
 		viper.SetConfigFile(cfgFile)
+		config.SetOwnerConfigPath(cfgFile)
 	} else {
 		// Check for project-level config first, then fall back to global config
 		projectConfigDir := config.FindProjectConfigDir()

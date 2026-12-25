@@ -29,6 +29,27 @@ type piChatFixture struct {
 	snapshot    atomic.Value
 	image       atomic.Value
 	lastCommand atomic.Value
+	// postState and getState override the receipt state the fixture answers
+	// with for POST and GET /commands; unset means "accepted".
+	postState atomic.Value
+	getState  atomic.Value
+	// snapshots counts how often the conversation was read.
+	snapshots atomic.Int32
+	// noCommands makes POST /commands answer 404, like a bridge that cannot
+	// take commands.
+	noCommands atomic.Bool
+	// noCommandsInWindow makes POST /commands answer 404 when the last
+	// connection was made to this tmux window, like a bridge there that
+	// cannot take commands while another window's can.
+	noCommandsInWindow atomic.Value
+	lastWindow         atomic.Value
+}
+
+func fixtureState(v *atomic.Value) string {
+	if state, ok := v.Load().(string); ok {
+		return state
+	}
+	return "accepted"
 }
 
 func setupPiChat(t *testing.T) *piChatFixture {
@@ -78,12 +99,17 @@ func setupPiChat(t *testing.T) *piChatFixture {
 				t.Errorf("write Pi chat fixture: %v", err)
 			}
 		case "/snapshot":
+			f.snapshots.Add(1)
 			if _, err := io.WriteString(w, f.snapshot.Load().(string)); err != nil {
 				t.Errorf("write Pi chat fixture: %v", err)
 			}
 		case "/commands":
 			if r.Method == http.MethodPost {
 				f.calls.Add(1)
+				if win, ok := f.noCommandsInWindow.Load().(string); f.noCommands.Load() || (ok && f.lastWindow.Load() == win) {
+					http.NotFound(w, r)
+					return
+				}
 				var body map[string]any
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Errorf("decode command fixture: %v", err)
@@ -91,11 +117,11 @@ func setupPiChat(t *testing.T) *piChatFixture {
 					return
 				}
 				f.lastCommand.Store(body)
-				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": "accepted"}); err != nil {
+				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": fixtureState(&f.postState)}); err != nil {
 					t.Errorf("encode receipt fixture: %v", err)
 				}
 			} else {
-				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": r.URL.Query().Get("request_id"), "state": "accepted"}); err != nil {
+				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": r.URL.Query().Get("request_id"), "state": fixtureState(&f.getState)}); err != nil {
 					t.Errorf("encode receipt fixture: %v", err)
 				}
 			}
@@ -392,5 +418,63 @@ func TestPiChatSnapshotPreservesMessageTimestampAndTruncation(t *testing.T) {
 	message := result.Snapshot.Messages[0]
 	if message["timestamp"] != "2026-11-26T12:34:56.123Z" || message["truncated"] != true {
 		t.Fatalf("lost message metadata: %#v", message)
+	}
+}
+
+func TestPiChatAgyBridgeBinding(t *testing.T) {
+	f := setupPiChat(t)
+	f.registry.Agent = "agy"
+	f.writeRegistry(t)
+	f.snapshot.Store(`{"agent":"agy","instance":"launch-a","session_id":"pi-session-a","revision":1,"state":"idle","model":"agy/gemini-4-neon-high","messages":[]}`)
+	w := piChatRequest(t, "GET", f.target("/api/pi-chat"), "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"available":true`) || !strings.Contains(w.Body.String(), `"agent":"agy"`) {
+		t.Fatalf("agy chat not discovered: %d %s", w.Code, w.Body)
+	}
+	// A snapshot from a different bridge kind than the registry advertised is
+	// another process and must fail closed.
+	f.snapshot.Store(`{"instance":"launch-a","session_id":"pi-session-a","revision":2,"state":"idle","model":"x","messages":[]}`)
+	if w := piChatRequest(t, "GET", f.target("/api/pi-chat"), ""); strings.Contains(w.Body.String(), `"available":true`) {
+		t.Fatalf("accepted a Pi snapshot for an agy registry: %s", w.Body)
+	}
+	f.registry.Agent = "codex"
+	f.writeRegistry(t)
+	if w := piChatRequest(t, "GET", f.target("/api/pi-chat"), ""); strings.Contains(w.Body.String(), `"available":true`) {
+		t.Fatalf("accepted an unknown chat agent: %s", w.Body)
+	}
+}
+
+// The agy bridge switches conversations (/new) within one instance: it updates
+// its snapshot and rewrites the registry. A stream that read the old registry
+// must re-read it instead of going offline.
+func TestPiChatAgyConversationSwitchKeepsStream(t *testing.T) {
+	f := setupPiChat(t)
+	f.registry.Agent = "agy"
+	f.writeRegistry(t)
+	f.snapshot.Store(`{"agent":"agy","instance":"launch-a","session_id":"pi-session-a","revision":1,"state":"idle","model":"agy/m","messages":[{"id":"m1","role":"assistant","text":"old conversation"}]}`)
+	conn, err := connectPiChat(context.Background(), f.sess.Name, "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bridge has switched conversations, but this connection still holds
+	// the old registry: its snapshot no longer matches.
+	f.snapshot.Store(`{"agent":"agy","instance":"launch-a","session_id":"conv-b","revision":2,"state":"idle","model":"agy/m","messages":[]}`)
+	if _, err := conn.snapshot(context.Background()); err == nil {
+		t.Fatal("a stale registry must not accept the new conversation's snapshot")
+	}
+	f.registry.SessionID = "conv-b"
+	f.writeRegistry(t)
+	server := httptest.NewServer(piChatMux())
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", server.URL+f.target("/api/pi-chat/events")+"&instance=launch-a", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	frame, _ := bufio.NewReader(res.Body).ReadString('\n')
+	if !strings.HasPrefix(frame, "event: snapshot") {
+		t.Fatalf("expected the new conversation's snapshot, got %q", frame)
 	}
 }

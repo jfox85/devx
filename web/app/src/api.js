@@ -65,9 +65,26 @@ export async function denyAsk(id) {
   return res.json()
 }
 
+// listModels returns the models to offer for a new session of agent 'pi' or 'agy'.
+export async function listModels(agent = 'pi') {
+  const res = await apiFetch(agent === 'pi' ? '/models' : '/models?agent=' + encodeURIComponent(agent))
+  await requireOK(res, 'Failed to list models')
+  return res.json()
+}
+
+// getArtifactText reads a text artifact by its own URL.
+export async function getArtifactText(artifact) {
+  const res = await fetch(artifact.url, { credentials: 'same-origin' })
+  if (!res.ok) throw new Error(`Could not read ${artifact.title}: ${res.status}`)
+  return res.text()
+}
+
 export async function createSession(name, project, options = {}) {
   const body = { name, project }
   if (options.target) body.target = options.target
+  if (options.agent) body.agent = options.agent
+  if (options.yolo) body.yolo = true
+  if (options.model) body.model = options.model
   const res = await apiFetch('/sessions', {
     method: 'POST',
     body: JSON.stringify(body),
@@ -83,21 +100,81 @@ export async function createSession(name, project, options = {}) {
   return res.json()
 }
 
-async function pollSessionCreate(name, onProgress, timeoutMs = 300000) {
+// startSession starts a session from a prompt. The server names it from the
+// prompt and answers at once with { name, display_name }; creation, the agent
+// start and the first prompt carry on in the background.
+export async function startSession(prompt, project, options = {}) {
+  const body = { prompt, project }
+  if (options.name) body.name = options.name
+  if (options.target) body.target = options.target
+  if (options.agent) body.agent = options.agent
+  if (options.yolo) body.yolo = true
+  if (options.model) body.model = options.model
+  if (options.title) body.title = options.title
+  if (options.handoff) body.handoff = options.handoff
+  const res = await apiFetch('/sessions/start', { method: 'POST', body: JSON.stringify(body) })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error || 'Failed to start session')
+  }
+  return res.json()
+}
+
+export function waitForSessionCreate(name, onProgress, options = {}) {
+  return pollSessionCreate(name, onProgress, options)
+}
+
+// getStartStatus reports what happened to a prompt-first session's first
+// prompt. `unknown` means the server no longer has a record of it.
+export async function getStartStatus(name) {
+  const res = await apiFetch('/sessions/start-status?name=' + encodeURIComponent(name))
+  if (res.status === 404) return { state: 'unknown', message: '' }
+  await requireOK(res, 'Failed to read start status')
+  return res.json()
+}
+
+// pollSessionCreate waits for an asynchronous session create. A dropped
+// request or a gateway error is retried: reporting it as a failed start would
+// invite a second session for the same prompt. A 404 a few times in a row
+// means the server has no record of the create (it restarted), which is final.
+//
+// An error with createFailed set means the server said the create itself
+// failed. Any other error means this page could not find out; the session may
+// well exist, so the caller should look before offering a retry.
+async function pollSessionCreate(name, onProgress, { timeoutMs = 300000, intervalMs = 2000 } = {}) {
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, 2000))
-    const res = await apiFetch('/sessions/create-status?name=' + encodeURIComponent(name))
-    if (res.status === 202) {
-      const data = await res.json()
+  let missing = 0
+  // The deadline is checked after each answer, never before asking: a laptop
+  // that slept through the allowance still asks once more before giving up.
+  for (let last = false; ; ) {
+    await new Promise(r => setTimeout(r, intervalMs))
+    let res
+    try {
+      res = await apiFetch('/sessions/create-status?name=' + encodeURIComponent(name))
+    } catch (e) {
+      if (e?.message === 'Unauthorized') throw e
+      res = null
+    }
+    if (res?.ok && res.status !== 202) {
+      // Created. A body that cannot be read does not undo that.
+      return res.json().catch(() => ({ name }))
+    }
+    if (res?.status === 202) {
+      missing = 0
+      const data = await res.json().catch(() => ({}))
       if (onProgress && data.messages?.length) onProgress(data.messages)
-      continue
+    } else if (res?.status === 500) {
+      const err = await res.json().catch(() => ({}))
+      throw Object.assign(new Error(err.error || 'Session creation failed'), { createFailed: true })
+    } else if (res?.status === 404) {
+      if (++missing >= 3) throw new Error('DevX no longer knows about this session. Check the list before starting it again.')
+    } else if (res && res.status >= 400 && res.status < 500) {
+      // A refusal will not change by asking again.
+      const err = await res.json().catch(() => ({}))
+      throw new Error(err.error || `Could not check on the session (${res.status})`)
     }
-    if (res.status === 500) {
-      const err = await res.json()
-      throw new Error(err.error || 'Session creation failed')
-    }
-    if (res.ok) return res.json()
+    if (last) break
+    last = Date.now() >= deadline
   }
   throw new Error('Timed out waiting for session to be created')
 }
@@ -105,6 +182,25 @@ async function pollSessionCreate(name, onProgress, timeoutMs = 300000) {
 export async function deleteSession(name) {
   const res = await apiFetch('/sessions?name=' + encodeURIComponent(name), { method: 'DELETE' })
   if (!res.ok) throw new Error(`Failed to delete session: ${res.status}`)
+}
+
+// getWorktreeRepair says what is left of a session whose worktree folder is
+// gone, or null when it has its worktree.
+export async function getWorktreeRepair(name) {
+  const res = await apiFetch('/sessions/repair?name=' + encodeURIComponent(name))
+  if (res.status === 404) return null
+  await requireOK(res, 'Failed to check the worktree')
+  const body = await res.json().catch(() => null)
+  // Only a real diagnosis counts; anything else opens the terminal as before.
+  return body && ['nothing_left', 'unmerged_branch', 'remote_branch', 'unknown'].includes(body.kind) ? body : null
+}
+
+// repairWorktree restores the worktree from its branch, or removes the session.
+export async function repairWorktree(name, action, { discard = false } = {}) {
+  const query = `?name=${encodeURIComponent(name)}&action=${action}${discard ? '&discard=1' : ''}`
+  const res = await apiFetch('/sessions/repair' + query, { method: 'POST' })
+  await requireOK(res, action === 'restore' ? 'Failed to restore the worktree' : 'Failed to remove the session')
+  return res.status === 204 ? null : res.json()
 }
 
 export async function pruneStaleCleanSessions(days) {
@@ -143,6 +239,63 @@ export async function pinSession(name) {
 export async function unpinSession(name) {
   const res = await apiFetch('/sessions/pin?name=' + encodeURIComponent(name), { method: 'DELETE' })
   await requireOK(res, 'Failed to unpin session')
+}
+
+// Done files a session on the Done shelf. Its worktree, branch and tmux stay.
+// markSessionDone and dismissSession answer { undo, undo_seconds } when the
+// click can be taken back with undoSessionAction.
+export async function markSessionDone(name) {
+  const res = await apiFetch('/sessions/done?name=' + encodeURIComponent(name), { method: 'POST' })
+  await requireOK(res, 'Failed to mark session done')
+  return res.json().catch(() => ({}))
+}
+
+export async function dismissSession(name) {
+  const res = await apiFetch('/sessions/dismiss?name=' + encodeURIComponent(name), { method: 'POST' })
+  await requireOK(res, 'Failed to dismiss')
+  return res.json().catch(() => ({}))
+}
+
+// undoSessionAction answers { restored }. restored is false when the session
+// moved on in the meantime; it throws when the undo has expired.
+export async function undoSessionAction(name, token) {
+  const res = await apiFetch('/sessions/undo?name=' + encodeURIComponent(name) + '&token=' + encodeURIComponent(token), { method: 'POST' })
+  if (res.status === 410) throw new Error('Too late to undo')
+  await requireOK(res, 'Failed to undo')
+  return res.json()
+}
+
+// snoozeSession hides a session until `until` (a Date); wakeSession ends it.
+export async function snoozeSession(name, until) {
+  const res = await apiFetch('/sessions/snooze?name=' + encodeURIComponent(name) + '&until=' + encodeURIComponent(until.toISOString()), { method: 'POST' })
+  await requireOK(res, 'Failed to snooze session')
+  return res.json()
+}
+
+export async function wakeSession(name) {
+  const res = await apiFetch('/sessions/snooze?name=' + encodeURIComponent(name), { method: 'DELETE' })
+  await requireOK(res, 'Failed to wake session')
+}
+
+// keepSession reopens a session DevX filed by itself and keeps it out of
+// automatic filing.
+export async function keepSession(name) {
+  const res = await apiFetch('/sessions/keep?name=' + encodeURIComponent(name), { method: 'POST' })
+  await requireOK(res, 'Failed to keep session')
+}
+
+export async function reopenSession(name) {
+  const res = await apiFetch('/sessions/done?name=' + encodeURIComponent(name), { method: 'DELETE' })
+  await requireOK(res, 'Failed to reopen session')
+}
+
+// markSessionSeen records that the session was opened. A finished turn or a
+// new artifact clears; a question or permission request stays until it is
+// answered or dismissed. Resolves to { still_flagged }.
+export async function markSessionSeen(name) {
+  const res = await apiFetch('/sessions/seen?name=' + encodeURIComponent(name), { method: 'POST' })
+  await requireOK(res, 'Failed to mark session seen')
+  return res.json()
 }
 
 export async function unflagSession(name) {
@@ -197,7 +350,24 @@ export async function switchWindow(sessionName, windowIndex) {
 export async function listProjects() {
   const res = await apiFetch('/projects')
   const data = await res.json()
-  return { projects: data.projects || [], targets: data.targets || {} }
+  return { projects: data.projects || [], targets: data.targets || {}, agents: data.agents || {}, no_worktree: data.no_worktree || [], names: data.names || {} }
+}
+
+// getTidyPlan says what is lying around in a project's main folder. plan is
+// null for a project that has no such folder to tidy.
+export async function getTidyPlan(project) {
+  const res = await apiFetch('/projects/tidy?project=' + encodeURIComponent(project))
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Could not check the project folder')
+  return data
+}
+
+// tidyProject resolves to { branches, warnings, review_prompt, review_name }.
+export async function tidyProject(body) {
+  const res = await apiFetch('/projects/tidy', { method: 'POST', body: JSON.stringify(body) })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || 'Could not tidy the project folder')
+  return data
 }
 
 export async function getSettings() {

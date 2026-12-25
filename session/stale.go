@@ -271,7 +271,11 @@ func probeStaleSession(sess *Session, opts StaleAnalysisOptions) StaleStatus {
 		status.Reasons = append(status.Reasons, "worktree inaccessible")
 	}
 
-	if opts.includeGit {
+	if sess.IsNoWorktree() {
+		// Removal deletes only DevX state, never files in the shared project
+		// directory, so there is no git state to protect.
+		status.Reasons = append(status.Reasons, "no worktree")
+	} else if opts.includeGit {
 		inspectGitState(sess.Path, &status, opts)
 	} else {
 		status.GitChecksIncomplete = true
@@ -307,6 +311,12 @@ func classifyStaleStatus(status StaleStatus, sess *Session, opts StaleAnalysisOp
 	}
 
 	blocked := status.TmuxStatus != "none" || status.EditorStatus == "running" || status.HasUncommitted || status.HasUntracked || status.HasUnpushedCommits
+	if sess.IsNoWorktree() {
+		// There is no git state to prove the session disposable, and removal
+		// drops its artifacts and the link to its Pi conversation, so it is
+		// never removed by automatic stale cleanup.
+		blocked = true
+	}
 	if status.GitStatusUnknown && opts.unknownGitBlocks {
 		blocked = true
 	}

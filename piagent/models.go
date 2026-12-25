@@ -306,3 +306,10 @@ func reportedModel(a *Agent, b *Bridge) string {
 	}
 	return b.Model
 }
+
+// NewModelCatalog lists and resolves the models a Pi command offers, without
+// a managed-agent store. It can only be used for AvailableModels and
+// ResolveModel.
+func NewModelCatalog(piCommand string, piArgs []string) *Manager {
+	return NewManager(nil, Tmux{}, nil, Config{PiCommand: piCommand, PiArgs: piArgs})
+}

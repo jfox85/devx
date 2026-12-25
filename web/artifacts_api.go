@@ -413,10 +413,7 @@ func clearArtifactAttentionFlag(name string) error {
 	}
 	return store.UpdateSession(name, func(s *session.Session) {
 		if s.AttentionSource == "artifact" {
-			s.AttentionFlag = false
-			s.AttentionReason = ""
-			s.AttentionSource = ""
-			s.AttentionTime = time.Time{}
+			s.ResetAttention()
 		}
 	})
 }
@@ -461,10 +458,7 @@ func markArtifactsSeen(sessionName string, manifest *artifactpkg.Manifest) error
 			s.LastArtifactSeenAt = latest
 		}
 		if s.AttentionSource == "artifact" {
-			s.AttentionFlag = false
-			s.AttentionReason = ""
-			s.AttentionSource = ""
-			s.AttentionTime = time.Time{}
+			s.ResetAttention()
 		}
 		return nil
 	}); err != nil {

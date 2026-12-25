@@ -97,11 +97,14 @@ test('fitting tables omit scroll chrome and detect later content growth',async({
  await page.addInitScript(s=>{window.EventSource=class{addEventListener(t,cb){if(t==='snapshot')setTimeout(()=>cb({data:JSON.stringify(s)}),0)}close(){}}},conversation)
  await setup(page,{conversation});const region=page.getByRole('region',{name:'Table',exact:true}),bar=page.getByRole('slider',{name:'Scroll table horizontally'})
  await expect(region).toBeVisible();await expect(bar).toHaveCount(0)
+ await expect(region).not.toHaveAttribute("tabindex","0");await expect(region).not.toHaveAttribute("aria-description",/Scroll/)
  await region.locator('table').evaluate(el=>el.style.minWidth='900px')
  await expect(bar).toBeVisible()
+ await expect(region).toHaveAttribute("tabindex","0");await expect(region).toHaveAttribute("aria-description",/Scroll/)
  await bar.fill('200');await expect.poll(()=>region.evaluate(el=>el.scrollLeft)).toBe(200)
  await region.locator('table').evaluate(el=>el.style.minWidth='')
  await expect(bar).toHaveCount(0);await expect(page.getByText('Scroll sideways to see all columns',{exact:true})).toHaveCount(0)
+ await expect(region).not.toHaveAttribute('tabindex','0');await expect(region).not.toHaveAttribute('aria-description',/Scroll/)
 })
 
 test('touch table scroll control has a full-height target and percentage label',async({browser})=>{

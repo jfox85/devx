@@ -10,6 +10,7 @@ import (
 
 type Config struct {
 	Target                 string               `mapstructure:"target"`
+	DefaultAgent           string               `mapstructure:"default_agent"`
 	BaseDomain             string               `mapstructure:"basedomain"`
 	CaddyAPI               string               `mapstructure:"caddy_api"`
 	TmuxpTemplate          string               `mapstructure:"tmuxp_template"`

@@ -14,6 +14,7 @@ var (
 	projectDesc          string
 	projectDefaultBranch string
 	projectAutoPull      bool
+	projectNoWorktree    bool
 )
 
 var projectAddCmd = &cobra.Command{
@@ -25,7 +26,13 @@ Examples:
   devx project add . --alias myapp
   devx project add ~/code/backend --alias backend --name "Backend API"
   devx project add /path/to/frontend --alias fe --desc "React frontend" --default-branch develop
-  devx project add . --alias myapp --auto-pull  # Auto-pull from origin when creating sessions`,
+  devx project add . --alias myapp --auto-pull=false  # Start sessions from the folder's current commit
+  devx project add ~/projects --alias scratch --no-worktree  # Sessions run Pi directly in ~/projects
+
+With --no-worktree, sessions of the project create no git worktree, branch,
+ports or routes. Each runs Pi in the project directory itself (shared by all
+of the project's sessions), and removing a session never deletes files there.
+The directory does not need to be a git repository.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		projectPath := args[0]
@@ -53,8 +60,11 @@ Examples:
 
 		// Check if it's a git repository
 		gitPath := filepath.Join(absPath, ".git")
-		if _, err := os.Stat(gitPath); err != nil {
+		if _, err := os.Stat(gitPath); err != nil && !projectNoWorktree {
 			fmt.Printf("Warning: %s does not appear to be a git repository\n", absPath)
+		}
+		if projectNoWorktree && projectAutoPull && cmd.Flags().Changed("auto-pull") {
+			return fmt.Errorf("--auto-pull cannot be used with --no-worktree")
 		}
 
 		// Load project registry
@@ -80,11 +90,16 @@ Examples:
 
 		// Create project
 		project := &config.Project{
-			Name:             projectName,
-			Path:             absPath,
-			Description:      projectDesc,
-			DefaultBranch:    projectDefaultBranch,
-			AutoPullOnCreate: projectAutoPull,
+			Name:          projectName,
+			Path:          absPath,
+			Description:   projectDesc,
+			DefaultBranch: projectDefaultBranch,
+			NoWorktree:    projectNoWorktree,
+		}
+
+		if cmd.Flags().Changed("auto-pull") {
+			autoPull := projectAutoPull
+			project.AutoPullOnCreate = &autoPull
 		}
 
 		// Add to registry
@@ -94,6 +109,10 @@ Examples:
 
 		fmt.Printf("Successfully added project '%s' (%s)\n", alias, projectName)
 		fmt.Printf("Path: %s\n", absPath)
+		if projectNoWorktree {
+			fmt.Printf("Sessions run in this directory without a worktree: devx session create <name> --project %s\n", alias)
+			return nil
+		}
 
 		// Check if project has .devx config
 		devxPath := config.GetProjectConfigDir(absPath)
@@ -114,7 +133,8 @@ func init() {
 	projectAddCmd.Flags().StringVarP(&projectName, "name", "n", "", "Display name for the project")
 	projectAddCmd.Flags().StringVarP(&projectDesc, "desc", "d", "", "Description of the project")
 	projectAddCmd.Flags().StringVar(&projectDefaultBranch, "default-branch", "main", "Default branch for new sessions")
-	projectAddCmd.Flags().BoolVar(&projectAutoPull, "auto-pull", false, "Automatically pull from origin when creating sessions")
+	projectAddCmd.Flags().BoolVar(&projectAutoPull, "auto-pull", true, "Start new sessions from the latest default branch on origin")
+	projectAddCmd.Flags().BoolVar(&projectNoWorktree, "no-worktree", false, "Run sessions directly in the project directory instead of a git worktree")
 
 	_ = projectAddCmd.MarkFlagRequired("alias")
 }

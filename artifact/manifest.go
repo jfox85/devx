@@ -59,6 +59,8 @@ type Artifact struct {
 	Tags      []string  `json:"tags,omitempty"`
 	Assets    []string  `json:"assets,omitempty"`
 	Focus     bool      `json:"focus,omitempty"`
+	// Handoff is set on a prompt written for a new session (see handoff.go).
+	Handoff *Handoff `json:"handoff,omitempty"`
 }
 
 // ListItem is the agent/web-facing artifact shape with computed paths.
