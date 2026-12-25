@@ -197,9 +197,29 @@ func handoffSettings(warn io.Writer, sess *session.Session) (*artifactpkg.Handof
 	return h, nil
 }
 
+// passesModelOn reports an agent whose configured command is not DevX's own
+// wrapper, the only thing that hands a start model to the agent.
+func passesModelOn(agent, command string) error {
+	wrapper := "devx pi"
+	if agy.IsAgent(agent) {
+		wrapper = "devx agy"
+	}
+	if !strings.HasPrefix(command, wrapper) {
+		return fmt.Errorf("--model needs the %s agent to be started with %q; your config starts it with %q", agent, wrapper, command)
+	}
+	return nil
+}
+
 // agyModelUsable reports why a session of this handoff could not start on an
 // agy model: only host sessions in a worktree run DevX's agy wrapper.
 func agyModelUsable(h *artifactpkg.Handoff) error {
+	_, command, err := config.AgentCommand(h.Agent, false)
+	if err != nil {
+		return err
+	}
+	if err := passesModelOn(h.Agent, command); err != nil {
+		return err
+	}
 	path := ""
 	if registry, err := config.LoadProjectRegistry(); err == nil {
 		if p, err := registry.GetProject(h.Project); err == nil && p != nil {

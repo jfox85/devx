@@ -295,16 +295,14 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	}
 	if startModel != "" {
 		// Only DevX's own wrappers pass the model on.
-		wrapper := "devx pi"
 		if agy.IsAgent(agentName) {
-			wrapper = "devx agy"
 			// Containers run agy itself, without the wrapper.
 			if targetType != "" && targetType != "host" {
 				return fmt.Errorf("--model works for Antigravity in host sessions only, not %s", targetType)
 			}
 		}
-		if !strings.HasPrefix(agentCommand, wrapper) {
-			return fmt.Errorf("--model needs the %s agent to be started with %q; your config starts it with %q", agentName, wrapper, agentCommand)
+		if err := passesModelOn(agentName, agentCommand); err != nil {
+			return err
 		}
 	}
 

@@ -88,7 +88,7 @@ func agyChatBridgeArgs(bridge, bin, conversation, handoffFile, modelDir, model s
 	return out
 }
 
-// parseAgyHandoff reads what the bridge left for the terminal UI: the
+// parseAgyHandoff reads what the bridge left when it stopped: the
 // conversation and, on a second line, the model chosen for it, if any.
 func parseAgyHandoff(data []byte) (conversation, model string) {
 	conversation, model, _ = strings.Cut(strings.TrimSpace(string(data)), "\n")
@@ -191,6 +191,13 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 		child.Dir = sess.Path
 		child.Stdin, child.Stdout, child.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
 		err := runAgentChild(child, sess, startModel)
+		data, _ := os.ReadFile(handoffFile)
+		nextConversation, model := parseAgyHandoff(data)
+		// The owner switched models in Chat, however briefly it ran: the next
+		// launch must not go back to the start model.
+		if startModel != "" && model != "" && model != startModel {
+			_ = session.ClearStartModel(sess)
+		}
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != pichat.HandoffExitCode {
 			if errors.As(err, &exitErr) {
@@ -208,12 +215,10 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 		// The chat ran, so its start model is used up. From here the bridge
 		// remembers the conversation's model itself.
 		if startModel != "" {
-			_ = session.ClearStartModel(sess.Name)
+			_ = session.ClearStartModel(sess)
 			sess.StartModel = ""
 		}
-		data, _ := os.ReadFile(handoffFile)
-		var model string
-		conversation, model = parseAgyHandoff(data)
+		conversation = nextConversation
 		tuiArgs := []string{}
 		if model != "" {
 			tuiArgs = append(tuiArgs, "--model", model)

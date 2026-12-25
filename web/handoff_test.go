@@ -145,6 +145,9 @@ func TestAntigravityModelsAreListedAndStarted(t *testing.T) {
 		t.Fatalf("%d %v", code, body)
 	}
 	f.settle(t, "by-default")
+	if args := strings.Join(f.lastArgs.Load().([]string), " "); !strings.Contains(args, "--agent agy-chat") {
+		t.Fatalf("created with another agent than the model was checked for: %q", args)
+	}
 }
 
 func TestMatchModelsFollowsPisEnabledPatterns(t *testing.T) {

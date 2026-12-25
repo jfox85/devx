@@ -184,6 +184,12 @@ func TestPiStartsOnTheChosenModelOnce(t *testing.T) {
 	old := startModelSettled
 	startModelSettled = time.Millisecond
 	t.Cleanup(func() { startModelSettled = old })
+	// Nor does an agent of an earlier session with this name use it up.
+	earlier := *sess
+	earlier.InstanceID = "earlier"
+	if err := session.ClearStartModel(&earlier); err != nil {
+		t.Fatal(err)
+	}
 	// Another agent, which was not given the model, leaves it alone.
 	if err := runAgentChild(exec.Command("sleep", "0.2"), sess, ""); err != nil {
 		t.Fatal(err)

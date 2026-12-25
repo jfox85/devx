@@ -501,6 +501,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // a hand-off starts on the same conversation.
   const finish = code => {
     if (exiting) return; exiting = true; cleanup();
+    // Tell devx agy chat which model this conversation is on.
+    if (options.handoffFile && chat.chosenModel) try { writeFileSync(options.handoffFile, `${chat.sessionId}\n${chat.chosenModel}`, { mode: 0o600 }); } catch {}
     if (process.stdin.isTTY) try { process.stdin.setRawMode(false); } catch {}
     if (child.exitCode !== null || child.signalCode !== null) process.exit(code);
     const force = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} setTimeout(() => process.exit(code), 200); }, 5000);

@@ -72,20 +72,21 @@ var (
 
 // checkStartModel replaces model with its full provider/model form, or
 // answers the request with an error and reports false. Without an agent it
-// checks against the one the project would start.
-func checkStartModel(w http.ResponseWriter, model *string, agent, project string) bool {
+// fills in the one the project would start, so that the session is created with
+// the agent the model was checked against.
+func checkStartModel(w http.ResponseWriter, model, agent *string, project string) bool {
 	if strings.TrimSpace(*model) == "" {
 		*model = ""
 		return true
 	}
-	if agent == "" {
-		agent = projectAgent(project)
+	if *agent == "" {
+		*agent = projectAgent(project)
 	}
 	resolve := resolvePiModel
 	switch {
-	case agy.IsAgent(agent):
+	case agy.IsAgent(*agent):
 		resolve = resolveAgyModel
-	case agent != config.DefaultAgentName:
+	case *agent != config.DefaultAgentName:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a model can be chosen for Pi and Antigravity only"})
 		return false
 	}

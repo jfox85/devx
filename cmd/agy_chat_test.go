@@ -34,6 +34,17 @@ func TestAgyHandoffCarriesTheModel(t *testing.T) {
 	}
 }
 
+func TestOnlyDevxWrappersTakeAModel(t *testing.T) {
+	for command, ok := range map[string]bool{"devx agy -c": true, "devx agy chat -c": true, "agy -c": false, "devx pi -c": false} {
+		if err := passesModelOn("agy", command); (err == nil) != ok {
+			t.Errorf("%q: %v", command, err)
+		}
+	}
+	if err := passesModelOn("pi", "devx pi -c"); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestStartModelGoesOnlyToItsOwnAgent(t *testing.T) {
 	args := []string{"-c"}
 	agySess, piSess := &session.Session{StartModel: "agy/claude-opus-5-5-low"}, &session.Session{StartModel: "anthropic/opus"}

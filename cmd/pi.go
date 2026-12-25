@@ -169,7 +169,7 @@ func runAgentChild(child *exec.Cmd, sess *session.Session, given string) error {
 	case <-time.After(startModelSettled):
 	}
 	// Nothing is printed on failure: the agent owns the screen by now.
-	_ = session.ClearStartModel(sess.Name)
+	_ = session.ClearStartModel(sess)
 	return <-done
 }
 
