@@ -44,7 +44,10 @@ untracked=$(git ls-files --others web/dist)
 test -z "$untracked" || { echo "$untracked"; exit 1; }
 ```
 
-These checks are enforced in CI and will cause builds to fail if not passing.
+The main branch ruleset requires up-to-date branches and the GitHub Actions
+build, test, web and lint checks. When renaming jobs or changing a matrix
+(including Go versions), update the required check names in the ruleset
+so pull requests can still merge.
 
 ## Common Development Commands
 

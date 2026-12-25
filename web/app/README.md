@@ -30,6 +30,3 @@ Run `npm run build` before building the Go binary. Vite replaces
 rebuilt directory with `git add -f web/dist`, including deletions and
 new hashed filenames. Rebuild and check that `git diff --exit-code web/dist`
 and `git ls-files --others web/dist` produce no output.
-
-The separate `web/dist-classic` snapshot backs the classic UI switch.
-Leave it intact when rebuilding the current app.
