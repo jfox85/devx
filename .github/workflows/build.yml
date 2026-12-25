@@ -43,6 +43,20 @@ jobs:
                     -X github.com/jfox85/devx/version.GitCommit=$(git rev-parse HEAD) \
                     -X github.com/jfox85/devx/version.BuildDate=$(date -u +%Y-%m-%d)"
     
+    - name: Cross-build optional manager and check standalone isolation
+      if: matrix.os == 'linux' && matrix.arch == 'arm64'
+      env:
+        CGO_ENABLED: '0'
+        GOOS: linux
+        GOARCH: arm64
+      run: |
+        go build -o "$RUNNER_TEMP/devx-manager" ./cmd/devx-manager
+        go list -deps . > "$RUNNER_TEMP/devx-deps"
+        if grep -Ex 'github.com/jfox85/devx/internal/fleet|modernc.org/sqlite' "$RUNNER_TEMP/devx-deps"; then
+          echo "Standalone DevX must not link the session manager"
+          exit 1
+        fi
+
     - name: Upload artifacts
       uses: actions/upload-artifact@v4
       with:

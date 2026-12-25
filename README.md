@@ -10,6 +10,8 @@ Built on battle-tested open tools (tmuxp, Caddy, direnv) with powerful configura
 
 ![devx TUI demo](screenshots/tui-final.gif)
 
+DevX works on a single host without a central service. The optional [session directory](docs/session-directory.md) provides a separate API for experimenting with worker-reported session summaries.
+
 ## Features
 
 ### Terminal Interface
