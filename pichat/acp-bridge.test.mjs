@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { AcpChat, AcpConnection } from './acp-bridge.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AcpChat, AcpConnection, fileModelMemory } from './acp-bridge.mjs';
 
 // Shapes below are trimmed from a real `agy acp` 1.6.0 transcript.
 const SESSION = {
@@ -176,6 +179,52 @@ test('commands: mode, new conversation, agy slash commands and rejections', asyn
   assert.equal(chat.sessionId, 'fresh-1');
   assert.equal(chat.snapshot().messages.length, 0);
   assert.equal(chat.snapshot().history_generation, generation + 1);
+});
+
+test('a chosen model is used from the start and survives reopening the conversation', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-model-'));
+  try {
+    const open = async (options, handlers) => {
+      const chat = new AcpChat({ instance: 'inst-1', modelMemory: fileModelMemory(join(dir, 'models')) });
+      const acp = fakeAcp({ 'session/load': () => SESSION, ...handlers });
+      chat.attach(acp);
+      await chat.start({ cwd: '/w', ...options });
+      return { chat, switched: acp.calls.filter(([m]) => m === 'session/set_model').map(([, p]) => p.modelId) };
+    };
+    const first = await open({ model: 'gemini-4-neon-low' });
+    assert.deepEqual(first.switched, ['gemini-4-neon-low']);
+    assert.equal(first.chat.snapshot().model, 'agy/gemini-4-neon-low');
+    // agy reports its default again after a load; the choice is put back.
+    const reopened = await open({ conversation: SESSION.sessionId });
+    assert.deepEqual(reopened.switched, ['gemini-4-neon-low']);
+    assert.equal(reopened.chat.snapshot().model, 'agy/gemini-4-neon-low');
+    // /new keeps it too, under the new conversation's id, which is published
+    // before agy is asked to switch.
+    const request = reopened.chat.acp.request;
+    let published = '';
+    reopened.chat.onChange = () => { published = reopened.chat.sessionId; };
+    reopened.chat.acp.request = (method, params) => {
+      if (method === 'session/new') return Promise.resolve({ ...SESSION, sessionId: 'second' });
+      if (method === 'session/set_model') assert.equal(published, 'second');
+      return request(method, params);
+    };
+    await reopened.chat.newConversation('/w');
+    assert.equal(reopened.chat.snapshot().model, 'agy/gemini-4-neon-low');
+    assert.deepEqual((await open({ conversation: 'second' })).switched, ['gemini-4-neon-low']);
+    // The first conversation still has its own.
+    assert.deepEqual((await open({ conversation: SESSION.sessionId })).switched, ['gemini-4-neon-low']);
+    // Choosing what happens to be today's default is remembered as a choice.
+    const same = await open({ conversation: 'third', model: 'gemini-4-neon-high' });
+    assert.deepEqual(same.switched, []);
+    const later = { ...SESSION, models: { ...SESSION.models, currentModelId: 'gemini-4-neon-low' } };
+    assert.deepEqual((await open({ conversation: 'third' }, { 'session/load': () => later })).switched, ['gemini-4-neon-high']);
+    // It belongs to that conversation only.
+    assert.deepEqual((await open({ conversation: 'another' })).switched, []);
+    // A model that cannot be used is reported, and the chat still opens.
+    const gone = await open({ model: 'gone' });
+    assert.equal(gone.chat.snapshot().model, 'agy/gemini-4-neon-high');
+    assert.match(gone.chat.snapshot().messages.at(-1).text, /Could not switch to gone/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('stale binding, replayed request ids and attachments', async () => {

@@ -287,7 +287,7 @@ func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !checkStartModel(w, &req.Model, req.Agent) {
+	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) {
 		return
 	}
 	store, err := session.LoadSessions()

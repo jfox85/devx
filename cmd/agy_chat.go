@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jfox85/devx/agy"
-	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/piagent"
 	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/session"
@@ -68,12 +67,18 @@ func parseAgyChatArgs(args []string) (agyChatOptions, error) {
 
 // agyChatBridgeArgs returns node's arguments for the bridge. A conversation id
 // (after a terminal hand-off) takes precedence over --continue.
-func agyChatBridgeArgs(bridge, bin, worktree, conversation, handoffFile string, o agyChatOptions) []string {
+// model is the one chosen for the session's first launch, if any. modelDir is
+// where the bridge remembers each conversation's model; it is outside the
+// worktree, so repository files cannot stand in for it.
+func agyChatBridgeArgs(bridge, bin, conversation, handoffFile, modelDir, model string, o agyChatOptions) []string {
 	// agy acp has no --settings flag and does not stop at the folder-trust
 	// prompt, so unlike the TUI it needs no per-run trusted workspace.
-	out := []string{bridge, "--agy", bin, "--handoff-file", handoffFile, "--devx", devxExecutable()}
+	out := []string{bridge, "--agy", bin, "--handoff-file", handoffFile, "--model-dir", modelDir, "--devx", devxExecutable()}
 	if o.yolo {
 		out = append(out, "--agy-arg", "--dangerously-skip-permissions")
+	}
+	if model != "" {
+		out = append(out, "--model", model)
 	}
 	if conversation != "" {
 		out = append(out, "--conversation", conversation)
@@ -81,6 +86,13 @@ func agyChatBridgeArgs(bridge, bin, worktree, conversation, handoffFile string, 
 		out = append(out, "--continue")
 	}
 	return out
+}
+
+// parseAgyHandoff reads what the bridge left when it stopped: the
+// conversation and, on a second line, the model chosen for it, if any.
+func parseAgyHandoff(data []byte) (conversation, model string) {
+	conversation, model, _ = strings.Cut(strings.TrimSpace(string(data)), "\n")
+	return conversation, model
 }
 
 func runAgyChat(cmd *cobra.Command, args []string) error {
@@ -139,10 +151,7 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not install DevX agy hooks: %v\n", err)
 		}
 	}
-	bin := config.OwnerConfig().GetString("agy.command")
-	if bin == "" {
-		bin = "agy"
-	}
+	bin := agy.Command()
 	handoff, err := os.CreateTemp(runtimeDir, "agy-handoff-*")
 	if err != nil {
 		return err
@@ -176,11 +185,19 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 
 	conversation := ""
 	for {
-		child := exec.CommandContext(cmd.Context(), node, agyChatBridgeArgs(bridge, bin, sess.Path, conversation, handoffFile, opts)...)
+		startModel := agy.ModelID(sess.StartModel)
+		child := exec.CommandContext(cmd.Context(), node, agyChatBridgeArgs(bridge, bin, conversation, handoffFile, filepath.Join(runtimeDir, "agy-models"), startModel, opts)...)
 		child.Env = env
 		child.Dir = sess.Path
 		child.Stdin, child.Stdout, child.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
-		err := child.Run()
+		err := runAgentChild(child, sess, startModel)
+		data, _ := os.ReadFile(handoffFile)
+		nextConversation, model := parseAgyHandoff(data)
+		// The owner switched models in Chat, however briefly it ran: the next
+		// launch must not go back to the start model.
+		if startModel != "" && model != "" && model != startModel {
+			_ = session.ClearStartModel(sess)
+		}
 		var exitErr *exec.ExitError
 		if !errors.As(err, &exitErr) || exitErr.ExitCode() != pichat.HandoffExitCode {
 			if errors.As(err, &exitErr) {
@@ -195,9 +212,17 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 			}
 			return err
 		}
-		data, _ := os.ReadFile(handoffFile)
-		conversation = strings.TrimSpace(string(data))
+		// The chat ran, so its start model is used up. From here the bridge
+		// remembers the conversation's model itself.
+		if startModel != "" {
+			_ = session.ClearStartModel(sess)
+			sess.StartModel = ""
+		}
+		conversation = nextConversation
 		tuiArgs := []string{}
+		if model != "" {
+			tuiArgs = append(tuiArgs, "--model", model)
+		}
 		if conversation != "" {
 			tuiArgs = append(tuiArgs, "--conversation", conversation)
 		} else {

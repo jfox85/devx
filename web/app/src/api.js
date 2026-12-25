@@ -65,9 +65,9 @@ export async function denyAsk(id) {
   return res.json()
 }
 
-// listModels returns the models to offer for a new Pi session.
-export async function listModels() {
-  const res = await apiFetch('/models')
+// listModels returns the models to offer for a new session of agent 'pi' or 'agy'.
+export async function listModels(agent = 'pi') {
+  const res = await apiFetch(agent === 'pi' ? '/models' : '/models?agent=' + encodeURIComponent(agent))
   await requireOK(res, 'Failed to list models')
   return res.json()
 }

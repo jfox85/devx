@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/piagent"
 	"github.com/jfox85/devx/pichat"
@@ -123,30 +124,41 @@ pi_mcp.pi_command and pi_mcp.pi_args from your own config are honored.`,
 		child.Stdin = cmd.InOrStdin()
 		child.Stdout = cmd.OutOrStdout()
 		child.Stderr = cmd.ErrOrStderr()
-		return runPiChild(child, sess)
+		return runAgentChild(child, sess, piStartModel(sess))
 	},
 }
 
 // withStartModel puts the model chosen for the session's first launch before
 // the caller's own arguments, so an explicit --model there still wins.
 func withStartModel(sess *session.Session, args []string) []string {
-	if sess.StartModel == "" {
+	model := piStartModel(sess)
+	if model == "" {
 		return args
 	}
-	return append([]string{"--model", sess.StartModel}, args...)
+	return append([]string{"--model", model}, args...)
 }
 
-// startModelSettled is how long Pi must run before its start model counts as
-// used. A Pi that quits sooner (not signed in, say) gets it again next time.
+// piStartModel is the session's start model if it is one of Pi's; an agy
+// model chosen for the session means nothing to Pi.
+func piStartModel(sess *session.Session) string {
+	if agy.ModelID(sess.StartModel) != "" {
+		return ""
+	}
+	return sess.StartModel
+}
+
+// startModelSettled is how long an agent must run before its start model counts as
+// used. One that quits sooner (not signed in, say) gets it again next time.
 var startModelSettled = 20 * time.Second
 
-// runPiChild runs Pi and, once it is up, drops the session's start model:
-// the next launch resumes the conversation on whatever model it is on by then.
-func runPiChild(child *exec.Cmd, sess *session.Session) error {
+// runAgentChild runs an agent and, once it is up, drops the start model it was
+// given: the next launch resumes the conversation on whatever model it is on by
+// then. With none given, one chosen for another agent is left for that agent.
+func runAgentChild(child *exec.Cmd, sess *session.Session, given string) error {
 	if err := child.Start(); err != nil {
 		return err
 	}
-	if sess.StartModel == "" {
+	if given == "" {
 		return child.Wait()
 	}
 	done := make(chan error, 1)
@@ -156,8 +168,8 @@ func runPiChild(child *exec.Cmd, sess *session.Session) error {
 		return err
 	case <-time.After(startModelSettled):
 	}
-	// Nothing is printed on failure: Pi owns the screen by now.
-	_ = session.ClearStartModel(sess.Name)
+	// Nothing is printed on failure: the agent owns the screen by now.
+	_ = session.ClearStartModel(sess)
 	return <-done
 }
 
@@ -187,5 +199,5 @@ func runContainerPiChat(cmd *cobra.Command, sess *session.Session, pane string, 
 	child.Stdin = cmd.InOrStdin()
 	child.Stdout = cmd.OutOrStdout()
 	child.Stderr = cmd.ErrOrStderr()
-	return runPiChild(child, sess)
+	return runAgentChild(child, sess, piStartModel(sess))
 }

@@ -1,11 +1,14 @@
 package web
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jfox85/devx/agy"
 	artifactpkg "github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/session"
 )
@@ -93,8 +96,8 @@ func TestStartRefusesAModelItCannotUse(t *testing.T) {
 	stubModels(t)
 	f := setupStart(t, nil)
 	for body, want := range map[string]string{
-		`{"prompt":"x","model":"nope"}`:               "unknown",
-		`{"prompt":"x","agent":"agy","model":"opus"}`: "Pi only",
+		`{"prompt":"x","model":"nope"}`:                 "unknown",
+		`{"prompt":"x","agent":"codex","model":"opus"}`: "Pi and Antigravity only",
 	} {
 		if code, got := f.post(t, body); code != http.StatusBadRequest || !strings.Contains(got["error"], want) {
 			t.Errorf("%s: %d %v", body, code, got)
@@ -102,6 +105,48 @@ func TestStartRefusesAModelItCannotUse(t *testing.T) {
 	}
 	if f.creates.Load() != 0 {
 		t.Fatal("a session was created")
+	}
+}
+
+func TestAntigravityModelsAreListedAndStarted(t *testing.T) {
+	oldList, oldResolve := listAgyModels, resolveAgyModel
+	t.Cleanup(func() { listAgyModels, resolveAgyModel = oldList, oldResolve })
+	listAgyModels = func() ([]agy.Model, error) {
+		return []agy.Model{{ID: "gemini-4-neon-high", Name: "Gemini Neon (High)"}, {ID: "claude-opus-5-5-low", Name: "Claude Opus 5.5 (Low)"}}, nil
+	}
+	resolveAgyModel = func(m string) (string, error) { return m, nil }
+	w := httptest.NewRecorder()
+	handleListModels(w, httptest.NewRequest("GET", "/api/models?agent=agy-chat", nil))
+	var got struct {
+		Models []string
+		Names  map[string]string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got.Models, " ") != "agy/gemini-4-neon-high agy/claude-opus-5-5-low" || got.Names["agy/claude-opus-5-5-low"] != "Claude Opus 5.5 (Low)" {
+		t.Fatalf("listed %+v", got)
+	}
+	f := setupStart(t, nil)
+	code, body := f.post(t, `{"prompt":"x","agent":"agy-chat","model":"agy/claude-opus-5-5-low"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, body)
+	}
+	f.settle(t, body["name"])
+	if args := strings.Join(f.lastArgs.Load().([]string), " "); !strings.Contains(args, "--model=agy/claude-opus-5-5-low") {
+		t.Fatalf("create args %q", args)
+	}
+	// With no agent named, the default agent's models count, not always Pi's.
+	t.Setenv("DEVX_DEFAULT_AGENT", "agy-chat")
+	resolvePi := resolvePiModel
+	t.Cleanup(func() { resolvePiModel = resolvePi })
+	resolvePiModel = func(string) (string, error) { return "", errors.New("asked Pi") }
+	if code, body := f.post(t, `{"prompt":"y","name":"by-default","model":"agy/claude-opus-5-5-low"}`); code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, body)
+	}
+	f.settle(t, "by-default")
+	if args := strings.Join(f.lastArgs.Load().([]string), " "); !strings.Contains(args, "--agent agy-chat") {
+		t.Fatalf("created with another agent than the model was checked for: %q", args)
 	}
 }
 

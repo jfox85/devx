@@ -341,7 +341,9 @@ terminal UI on the same conversation, and quit it to return to Chat. Press `q` t
 quit. Chat needs Node.js on PATH. It works for host sessions only; container
 sessions run the agy terminal UI instead. Pi-only features (follow-up queue,
 thinking-level picker, subagents panel) are hidden for agy. Choose the model's
-effort level by picking a High, Medium or Low model.
+effort level by picking a High, Medium or Low model. To switch models, click the
+model name at the top of the chat; it lists everything `agy models` does, Claude
+models included. The chat keeps that model when it is reopened.
 
 Local file links in chat replies (agy writes `[plan.md](file:///…)`) open in the
 chat's file viewer and show as preview cards under the reply, alongside DevX
@@ -619,8 +621,9 @@ on the session's row (or **review and start** on the artifact) opens the start
 box filled in; change anything, then start. The new session records where the
 prompt came from, and the handoff can be started again with another model.
 
-The start box shows the prompt, project, agent and model (Pi's enabled models;
-`devx session create --model` does the same). Until you pick a project yourself, it
+The start box shows the prompt, project, agent and model (Pi's enabled models, or
+your agy account's models for Antigravity host sessions; `devx session create
+--model` does the same). Until you pick a project yourself, it
 follows a single project named in the prompt (by alias or display name; links and
 paths don't count) and otherwise stays on the last one used. Session type, branch name and
 permission prompts are under **advanced**. The model applies to the first

@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jfox85/devx/agy"
 	artifactpkg "github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/session"
@@ -101,7 +103,7 @@ func TestHandoffRefusesWhatCouldNotBeStarted(t *testing.T) {
 		"unknown project": {"x", func() { handoffFlags.project = "nope" }, "scratch"},
 		"unknown agent":   {"x", func() { handoffFlags.agent = "nope" }, "unknown agent"},
 		"unknown target":  {"x", func() { handoffFlags.target = "moon" }, "moon"},
-		"model for agy":   {"x", func() { handoffFlags.agent, handoffFlags.model = "agy", "opus" }, "Pi only"},
+		"model for codex": {"x", func() { handoffFlags.agent, handoffFlags.model = "codex", "opus" }, "Pi and Antigravity only"},
 	} {
 		if _, err := runHandoffCmd(t, c.prompt, c.set); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v", name, err)
@@ -109,6 +111,49 @@ func TestHandoffRefusesWhatCouldNotBeStarted(t *testing.T) {
 	}
 	if m, _ := artifactpkg.LoadManifest(sess); len(m.Artifacts) != 0 {
 		t.Fatalf("a refused handoff was saved: %+v", m.Artifacts)
+	}
+}
+
+func TestHandoffTakesAnAntigravityModel(t *testing.T) {
+	sess := seedHandoffSession(t)
+	old := resolveAgyModel
+	t.Cleanup(func() { resolveAgyModel = old })
+	resolveAgyModel = func(m string) (string, error) { return "agy/" + m, nil }
+	set := func() {
+		handoffFlags.agent, handoffFlags.model, handoffFlags.target = "agy-chat", "claude-opus-5-5-low", "host"
+	}
+	if _, err := runHandoffCmd(t, "x", set); err != nil {
+		t.Fatal(err)
+	}
+	// Without agy to ask, the model is kept for the start box to check.
+	resolveAgyModel = func(string) (string, error) { return "", &agy.ModelsError{Err: errors.New("no agy")} }
+	out, err := runHandoffCmd(t, "x", set)
+	if err != nil || !strings.Contains(out, "no agy") {
+		t.Fatalf("%q, %v", out, err)
+	}
+	m, _ := artifactpkg.LoadManifest(sess)
+	for _, a := range m.Artifacts {
+		if h := a.Handoff; h.Agent != "agy-chat" || h.Model != "agy/claude-opus-5-5-low" {
+			t.Fatalf("handoff = %+v", h)
+		}
+	}
+	// The target of the project this session belongs to says nothing about
+	// where the handoff would run.
+	t.Setenv("DEVX_TARGET", "")
+	oldTarget := viper.Get("target")
+	t.Cleanup(func() { viper.Set("target", oldTarget) })
+	viper.Set("target", "docker")
+	if _, err := runHandoffCmd(t, "x", func() { set(); handoffFlags.target = "" }); err != nil {
+		t.Errorf("checked against the wrong project: %v", err)
+	}
+	// Where the model could not be used, the agent hears about it now.
+	for want, change := range map[string]func(){
+		"host sessions only": func() { set(); handoffFlags.target = "docker" },
+		"only Pi runs there": func() { set(); handoffFlags.project = "scratch" },
+	} {
+		if _, err := runHandoffCmd(t, "x", change); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", want, err)
+		}
 	}
 }
 
@@ -123,14 +168,14 @@ func TestPiStartsOnTheChosenModelOnce(t *testing.T) {
 		t.Fatalf("args = %q", got)
 	}
 	// A Pi that cannot start leaves the choice for the next try.
-	if err := runPiChild(exec.Command(filepath.Join(t.TempDir(), "no-pi")), sess); err == nil {
+	if err := runAgentChild(exec.Command(filepath.Join(t.TempDir(), "no-pi")), sess, "a/b"); err == nil {
 		t.Fatal("expected a start error")
 	}
 	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "a/b" {
 		t.Fatal("the model was dropped without being used")
 	}
 	// Nor one that exits at once, before it can have taken the prompt.
-	if err := runPiChild(exec.Command("go", "version"), sess); err != nil {
+	if err := runAgentChild(exec.Command("go", "version"), sess, "a/b"); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "a/b" {
@@ -139,7 +184,20 @@ func TestPiStartsOnTheChosenModelOnce(t *testing.T) {
 	old := startModelSettled
 	startModelSettled = time.Millisecond
 	t.Cleanup(func() { startModelSettled = old })
-	if err := runPiChild(exec.Command("sleep", "0.5"), sess); err != nil {
+	// Nor does an agent of an earlier session with this name use it up.
+	earlier := *sess
+	earlier.InstanceID = "earlier"
+	if err := session.ClearStartModel(&earlier); err != nil {
+		t.Fatal(err)
+	}
+	// Another agent, which was not given the model, leaves it alone.
+	if err := runAgentChild(exec.Command("sleep", "0.2"), sess, ""); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "a/b" {
+		t.Fatal("an agent that was not given the model used it up")
+	}
+	if err := runAgentChild(exec.Command("sleep", "0.5"), sess, "a/b"); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "" {

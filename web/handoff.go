@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jfox85/devx/agy"
 	artifactpkg "github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/piagent"
@@ -64,20 +65,32 @@ var piModels = sync.OnceValue(func() *piagent.Manager {
 var (
 	resolvePiModel = func(m string) (string, error) { return piModels().ResolveModel(m) }
 	listPiModels   = func() ([]string, error) { return piModels().AvailableModels() }
+
+	resolveAgyModel = agy.ResolveModel
+	listAgyModels   = agy.Models
 )
 
 // checkStartModel replaces model with its full provider/model form, or
-// answers the request with an error and reports false.
-func checkStartModel(w http.ResponseWriter, model *string, agent string) bool {
+// answers the request with an error and reports false. Without an agent it
+// fills in the one the project would start, so that the session is created with
+// the agent the model was checked against.
+func checkStartModel(w http.ResponseWriter, model, agent *string, project string) bool {
 	if strings.TrimSpace(*model) == "" {
 		*model = ""
 		return true
 	}
-	if agent != "" && agent != config.DefaultAgentName {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a model can be chosen for Pi only"})
+	if *agent == "" {
+		*agent = projectAgent(project)
+	}
+	resolve := resolvePiModel
+	switch {
+	case agy.IsAgent(*agent):
+		resolve = resolveAgyModel
+	case *agent != config.DefaultAgentName:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a model can be chosen for Pi and Antigravity only"})
 		return false
 	}
-	resolved, err := resolvePiModel(*model)
+	resolved, err := resolve(*model)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": strings.TrimSuffix(err.Error(), ". Pass one of valid_models as provider/model")})
 		return false
@@ -86,9 +99,41 @@ func checkStartModel(w http.ResponseWriter, model *string, agent string) bool {
 	return true
 }
 
+// projectAgent is the agent `devx session create` would pick for project.
+func projectAgent(project string) string {
+	path, noWorktree := startProjectPath(project)
+	if noWorktree {
+		return config.DefaultAgentName
+	}
+	fromProject := ""
+	if path != "" {
+		if cfg, err := config.GetProjectConfig(path); err == nil && cfg != nil {
+			fromProject = cfg.DefaultAgent
+		}
+	}
+	return config.ResolveAgentName("", fromProject)
+}
+
 // handleListModels lists the models to offer for a new Pi session: those the
-// owner enabled in Pi's settings, or every available one if none are.
+// owner enabled in Pi's settings, or every available one if none are. With
+// ?agent=agy (or agy-chat) it lists the agy account's models instead, with
+// agy's own names for them, and an error if agy could not list them.
 func handleListModels(w http.ResponseWriter, r *http.Request) {
+	if agy.IsAgent(r.URL.Query().Get("agent")) {
+		refs, names := []string{}, map[string]string{}
+		models, err := listAgyModels()
+		failed := ""
+		if err != nil {
+			log.Printf("models: %v", err)
+			failed = "Could not list Antigravity's models. Check that agy is signed in on this machine."
+		}
+		for _, m := range models {
+			refs = append(refs, m.Ref())
+			names[m.Ref()] = m.Name
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"models": refs, "names": names, "default": "", "error": failed})
+		return
+	}
 	models, err := listPiModels()
 	if err != nil {
 		log.Printf("models: %v", err)
