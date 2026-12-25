@@ -20,6 +20,7 @@ const ORDERED = /^ {0,3}(\d{1,9})[.)]\s+(.*)$/
 const CONTINUATION = /^ {2,}\S/
 
 import { webLinkHref, unescapeLinkURL } from './chatLinks.js'
+import { localFileHref } from './localFileLinks.js'
 
 export function safeHref(raw) {
   if(typeof raw!=='string')return null
@@ -71,7 +72,9 @@ function markdownLink(text,index,separator){
   }
   if(depth)return {end:text.length}
   const raw=text.slice(rawStart,rawEnd)
-  return {end:end+1,rawStart,rawEnd,text:text.slice(index+1,labelEnd),href:safeHref(unescapeLinkURL(raw))}
+  // Explicit [label](file:///…) links become local-file tokens (never <a href>).
+  const unescaped=unescapeLinkURL(raw)
+  return {end:end+1,rawStart,rawEnd,text:text.slice(index+1,labelEnd),href:safeHref(unescaped)??localFileHref(unescaped)}
 }
 function parseInlineText(text,format=true,depth=0) {
   const tokens=[];if(typeof text!=='string')return tokens

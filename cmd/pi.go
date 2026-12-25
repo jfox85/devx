@@ -8,12 +8,13 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/jfox85/devx/agy"
+	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/piagent"
 	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/web"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 var piChatPane = regexp.MustCompile(`^%[0-9]+$`)
@@ -63,7 +64,7 @@ Managed/container connections retain manual bridge updates.
 For Docker/Gatepost targets, run this host wrapper in a dedicated host tmux
 pane of the session. It executes Pi inside the verified container without
 restarting another pane or publishing a port. Pi must be installed in the image.
-The configured pi_mcp.pi_command and pi_mcp.pi_args are honored.`,
+pi_mcp.pi_command and pi_mcp.pi_args from your own config are honored.`,
 	DisableFlagParsing: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
@@ -94,9 +95,14 @@ The configured pi_mcp.pi_command and pi_mcp.pi_args are honored.`,
 		if sess.CreatedAt.IsZero() {
 			return fmt.Errorf("session has no creation time; repair its metadata before enabling Chat")
 		}
-		if err := pichat.IgnoreRuntimeFiles(sess.Path); err != nil {
-			return err
+		// A no-worktree session's state dir is not a repository; git would
+		// walk up and edit whatever repository contains it.
+		if !sess.IsNoWorktree() {
+			if err := pichat.IgnoreRuntimeFiles(sess.Path); err != nil {
+				return err
+			}
 		}
+		args = withStartModel(sess, args)
 		if sess.IsContainerized() {
 			return runContainerPiChat(cmd, sess, pane, args)
 		}
@@ -109,17 +115,62 @@ The configured pi_mcp.pi_command and pi_mcp.pi_args are honored.`,
 			return err
 		}
 		defer os.Remove(extension)
-		bin := viper.GetString("pi_mcp.pi_command")
+		bin := config.OwnerConfig().GetString("pi_mcp.pi_command")
 		if bin == "" {
 			bin = "pi"
 		}
-		child := exec.CommandContext(cmd.Context(), bin, piChatArgs(viper.GetStringSlice("pi_mcp.pi_args"), args, extension)...)
+		child := exec.CommandContext(cmd.Context(), bin, piChatArgs(config.OwnerConfig().GetStringSlice("pi_mcp.pi_args"), args, extension)...)
 		child.Env = append(os.Environ(), "DEVX_PI_CHAT_DIR="+filepath.Join(sess.Path, ".devx", "pi-chat"), "DEVX_PI_CHAT_WORKTREE="+sess.Path, "DEVX_PI_CHAT_SESSION_INSTANCE="+sess.InstanceID, "DEVX_PI_CHAT_SESSION_CREATED_AT="+sess.CreatedAt.Format(time.RFC3339Nano))
 		child.Stdin = cmd.InOrStdin()
 		child.Stdout = cmd.OutOrStdout()
 		child.Stderr = cmd.ErrOrStderr()
-		return child.Run()
+		return runAgentChild(child, sess, piStartModel(sess))
 	},
+}
+
+// withStartModel puts the model chosen for the session's first launch before
+// the caller's own arguments, so an explicit --model there still wins.
+func withStartModel(sess *session.Session, args []string) []string {
+	model := piStartModel(sess)
+	if model == "" {
+		return args
+	}
+	return append([]string{"--model", model}, args...)
+}
+
+// piStartModel is the session's start model if it is one of Pi's; an agy
+// model chosen for the session means nothing to Pi.
+func piStartModel(sess *session.Session) string {
+	if agy.ModelID(sess.StartModel) != "" {
+		return ""
+	}
+	return sess.StartModel
+}
+
+// startModelSettled is how long an agent must run before its start model counts as
+// used. One that quits sooner (not signed in, say) gets it again next time.
+var startModelSettled = 20 * time.Second
+
+// runAgentChild runs an agent and, once it is up, drops the start model it was
+// given: the next launch resumes the conversation on whatever model it is on by
+// then. With none given, one chosen for another agent is left for that agent.
+func runAgentChild(child *exec.Cmd, sess *session.Session, given string) error {
+	if err := child.Start(); err != nil {
+		return err
+	}
+	if given == "" {
+		return child.Wait()
+	}
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(startModelSettled):
+	}
+	// Nothing is printed on failure: the agent owns the screen by now.
+	_ = session.ClearStartModel(sess)
+	return <-done
 }
 
 func init() { rootCmd.AddCommand(piCmd) }
@@ -140,13 +191,13 @@ func runContainerPiChat(cmd *cobra.Command, sess *session.Session, pane string, 
 	if err = installContainerPiChat(sess.Path); err != nil {
 		return fmt.Errorf("install container Chat source: %w", err)
 	}
-	bin := viper.GetString("pi_mcp.pi_command")
+	bin := config.OwnerConfig().GetString("pi_mcp.pi_command")
 	if bin == "" {
 		bin = "pi"
 	}
-	child := exec.CommandContext(cmd.Context(), "docker", containerPiChatArgs(sess, pane, id, bin, viper.GetStringSlice("pi_mcp.pi_args"), args)...)
+	child := exec.CommandContext(cmd.Context(), "docker", containerPiChatArgs(sess, pane, id, bin, config.OwnerConfig().GetStringSlice("pi_mcp.pi_args"), args)...)
 	child.Stdin = cmd.InOrStdin()
 	child.Stdout = cmd.OutOrStdout()
 	child.Stderr = cmd.ErrOrStderr()
-	return child.Run()
+	return runAgentChild(child, sess, piStartModel(sess))
 }

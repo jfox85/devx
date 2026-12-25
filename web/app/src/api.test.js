@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { recordSessionActivity } from './api.js'
+import { recordSessionActivity, waitForSessionCreate } from './api.js'
 
 test('activity receipt is not consumed after the frame becomes stale', async () => {
   const requests = []
@@ -53,4 +53,63 @@ test('current frame consumes its one-time activity receipt', async () => {
   const recorded = await recordSessionActivity('alpha', 'attempt-12345678', () => true)
   assert.equal(recorded, true)
   assert.deepEqual(requests, ['/api/terminal/activity-receipt', '/api/sessions/activity'])
+})
+
+test('waiting for a session to be created rides out a dropped request', async () => {
+  const answers = [
+    () => { throw new TypeError('Failed to fetch') },
+    () => ({ ok: false, status: 502, json: async () => ({}) }),
+    () => ({ ok: true, status: 202, json: async () => ({ messages: ['creating worktree'] }) }),
+    () => ({ ok: true, status: 200, json: async () => ({ name: 'alpha' }) }),
+  ]
+  let call = 0
+  globalThis.fetch = async () => answers[Math.min(call++, answers.length - 1)]()
+  const progress = []
+  const created = await waitForSessionCreate('alpha', lines => progress.push(...lines), { intervalMs: 1 })
+  assert.deepEqual(created, { name: 'alpha' })
+  assert.deepEqual(progress, ['creating worktree'])
+  assert.equal(call, 4)
+})
+
+test('waiting for a session reports a create failure and a create that vanished', async () => {
+  globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: "project 'alpha' not found" }) })
+  await assert.rejects(() => waitForSessionCreate('alpha', null, { intervalMs: 1 }), /project 'alpha' not found/)
+  // The server no longer knows the session (it restarted): stop, do not poll for minutes.
+  let calls = 0
+  globalThis.fetch = async () => { calls++; return { ok: false, status: 404, json: async () => ({ error: 'session not found' }) } }
+  await assert.rejects(() => waitForSessionCreate('alpha', null, { intervalMs: 1 }), /no longer knows/)
+  assert.ok(calls <= 6, `polled ${calls} times`)
+})
+
+test('waiting for a session asks once more when the last request before the deadline was dropped', async () => {
+  // The laptop slept through the allowance and the request in flight died
+  // with the connection. The create finished long ago; ask before giving up.
+  let calls = 0
+  globalThis.fetch = async () => {
+    if (++calls === 1) throw new TypeError('Failed to fetch')
+    return { ok: true, status: 200, json: async () => ({ name: 'alpha' }) }
+  }
+  const created = await waitForSessionCreate('alpha', null, { intervalMs: 20, timeoutMs: 1 })
+  assert.equal(created.name, 'alpha')
+  assert.equal(calls, 2)
+})
+
+test('waiting for a session gives up after the allowance when it is still creating', async () => {
+  globalThis.fetch = async () => ({ ok: false, status: 202, json: async () => ({ messages: [] }) })
+  await assert.rejects(() => waitForSessionCreate('alpha', null, { intervalMs: 5, timeoutMs: 20 }), /Timed out/)
+})
+
+test('a created session whose answer cannot be read still counts as created', async () => {
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => { throw new Error('connection reset') } })
+  const created = await waitForSessionCreate('alpha', null, { intervalMs: 1 })
+  assert.equal(created.name, 'alpha')
+})
+
+test('a refusal ends the wait with its message; only a create failure is marked as one', async () => {
+  let calls = 0
+  globalThis.fetch = async () => { calls++; return { ok: false, status: 403, json: async () => ({ error: 'same-origin request required' }) } }
+  await assert.rejects(() => waitForSessionCreate('alpha', null, { intervalMs: 1 }), err => /same-origin/.test(err.message) && !err.createFailed)
+  assert.equal(calls, 1)
+  globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: 'worktree add failed' }) })
+  await assert.rejects(() => waitForSessionCreate('alpha', null, { intervalMs: 1 }), err => err.createFailed === true)
 })

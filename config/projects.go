@@ -5,17 +5,68 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/viper"
 )
 
 // Project represents a registered project in devx
 type Project struct {
-	Name             string `json:"name"`
-	Path             string `json:"path"`
-	Description      string `json:"description,omitempty"`
-	DefaultBranch    string `json:"default_branch,omitempty"`
-	AutoPullOnCreate bool   `json:"auto_pull_on_create,omitempty"`
+	Name          string `json:"name"`
+	Path          string `json:"path"`
+	Description   string `json:"description,omitempty"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+	// AutoPullOnCreate is the owner's choice for StartsFromOrigin; nil means
+	// they never made one.
+	AutoPullOnCreate *bool `json:"auto_pull_on_create,omitempty"`
+	// NoWorktree makes sessions of this project run directly in the project
+	// directory (shared by all its sessions) instead of a new git worktree.
+	// The directory does not need to be a git repository.
+	NoWorktree bool `json:"no_worktree,omitempty"`
+}
+
+// StartsFromOrigin reports whether new sessions start from the latest default
+// branch on origin, which they do unless the owner turned that off.
+func (p *Project) StartsFromOrigin() bool {
+	return !p.NoWorktree && (p.AutoPullOnCreate == nil || *p.AutoPullOnCreate)
+}
+
+// ProjectBootstrapFiles lists the files copied from the project folder into
+// new sessions: the project's own setting, else the global one.
+func ProjectBootstrapFiles(projectPath string) ([]string, error) {
+	cfg, err := GetProjectConfig(projectPath)
+	if err != nil {
+		return nil, err
+	}
+	if cfg != nil && cfg.BootstrapFiles != nil {
+		return cfg.BootstrapFiles, nil
+	}
+	return viper.GetStringSlice("bootstrap_files"), nil
+}
+
+// FindProjectForDir returns the registered project that contains dir: the
+// one with the longest path equal to dir or an ancestor of it. A no-worktree
+// project only matches its own directory, never its descendants, so
+// registering a catch-all directory such as ~/projects does not capture the
+// unregistered repositories inside it.
+func (r *ProjectRegistry) FindProjectForDir(dir string) (string, *Project) {
+	dir = filepath.Clean(dir)
+	bestAlias, bestLen := "", -1
+	var best *Project
+	for alias, p := range r.Projects {
+		if p == nil || p.Path == "" {
+			continue
+		}
+		root := filepath.Clean(p.Path)
+		match := dir == root
+		if !match && !p.NoWorktree {
+			match = strings.HasPrefix(dir, root+string(filepath.Separator)) || root == string(filepath.Separator)
+		}
+		if match && (len(root) > bestLen || (len(root) == bestLen && alias < bestAlias)) {
+			bestAlias, bestLen, best = alias, len(root), p
+		}
+	}
+	return bestAlias, best
 }
 
 // ProjectRegistry manages multiple projects

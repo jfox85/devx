@@ -22,6 +22,19 @@
     viewport.scrollLeft = Math.max(0, Math.min(maximum, position + direction * Math.max(24, width * (event.key.startsWith('Page') ? 0.9 : 0.1))))
     measure()
   }
+  function viewportKeydown(event) {
+    if (maximum <= 1 || event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      // WebKit does not consistently scroll a focused overflow region by
+      // default. Use the same bounded movement as the visible scrollbar.
+      keydown(event)
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault()
+      event.stopPropagation()
+      viewport.scrollLeft = event.key === 'Home' ? 0 : maximum
+      measure()
+    }
+  }
   onMount(() => {
     measure()
     const observer = new ResizeObserver(measure)
@@ -32,7 +45,7 @@
 </script>
 <div class="table-shell">
   {#if maximum > 1}<div class="scroll-hint">Scroll sideways to see all columns</div>{/if}
-  <div bind:this={viewport} role="region" aria-label="Table" aria-description="Scroll horizontally to view additional columns" tabindex="0" class="table-viewport" on:scroll={measure} on:keydown={(event) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) event.stopPropagation() }}>
+  <div bind:this={viewport} role="region" aria-label="Table" aria-description={maximum > 1 ? "Scroll horizontally to view additional columns" : undefined} tabindex={maximum > 1 ? 0 : -1} class="table-viewport" on:scroll={measure} on:keydown={viewportKeydown}>
     {@render children()}
   </div>
   {#if maximum > 1}

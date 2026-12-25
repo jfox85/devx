@@ -61,6 +61,18 @@ type TmuxpData struct {
 	Ports          map[string]int    // service name -> port number
 	Routes         map[string]string // service name -> local hostname (*.localhost)
 	ExternalRoutes map[string]string // service name -> external hostname (*.domain.com), if CF configured
+	// AgentName and AgentCommand describe the coding agent chosen for the
+	// session (see config.Agents). Templates put {{.AgentCommand}} (or
+	// {{yamlQuote .AgentCommand}}) in their agent pane instead of a fixed
+	// command such as "devx pi -c".
+	AgentName    string
+	AgentLabel   string
+	AgentCommand string
+}
+
+// yamlQuote renders s as a single-quoted YAML scalar, safe for any command.
+func yamlQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 // GenerateTmuxpConfig creates a .tmuxp.yaml file in the worktree directory.
@@ -94,12 +106,22 @@ func GenerateTmuxpConfig(worktreePath string, data TmuxpData, projectPath string
 			upper := strings.ToUpper(serviceName)
 			return strings.ReplaceAll(upper, "-", "_") + "_EXTERNAL_HOST"
 		},
+		"yamlQuote": yamlQuote,
 		"defaultTmuxMouse": func() string {
 			return DefaultTmuxMouse
 		},
 		"defaultTmuxHistoryLimit": func() int {
 			return DefaultTmuxHistoryLimit
 		},
+	}
+
+	if data.AgentCommand == "" {
+		data.AgentCommand = config.Agents()[config.DefaultAgentName].Command
+		data.AgentName = config.DefaultAgentName
+	}
+
+	if data.AgentName != config.DefaultAgentName && !strings.Contains(templateContent, "AgentCommand") {
+		fmt.Printf("Warning: the session template has no {{.AgentCommand}} pane, so agent %q is recorded but not started. Add {{yamlQuote .AgentCommand}} to your session.yaml.tmpl (see scripts/migrate-agent-template.py).\n", data.AgentName)
 	}
 
 	tmpl, err := template.New("tmuxp").Funcs(funcMap).Parse(templateContent)

@@ -66,10 +66,14 @@ func runSessionAttach(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("Attaching to session '%s' at %s\n", name, sess.Path)
 
-	// Clear attention flag since user is now looking at this session
+	// The user is now looking at this session. A finished turn or a new
+	// artifact clears; a question or permission request stays flagged, marked
+	// seen, until it is answered or dismissed.
 	if sess.AttentionFlag {
-		if err := session.ClearAttentionFlag(name); err != nil {
-			fmt.Printf("Warning: Failed to clear attention flag: %v\n", err)
+		if stillFlagged, err := session.AcknowledgeAttention(name); err != nil {
+			fmt.Printf("Warning: Failed to acknowledge attention flag: %v\n", err)
+		} else if stillFlagged {
+			fmt.Printf("Still waiting on you: %s\n", sess.AttentionReason)
 		} else {
 			fmt.Printf("Cleared attention flag\n")
 		}

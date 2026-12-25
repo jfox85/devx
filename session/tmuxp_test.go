@@ -217,3 +217,45 @@ windows:
 		t.Error("custom template should contain rendered custom text")
 	}
 }
+
+func TestGenerateTmuxpConfigAgentCommand(t *testing.T) {
+	projectDir := t.TempDir()
+	t.Setenv("HOME", projectDir)
+	t.Setenv("USERPROFILE", projectDir)
+	if err := os.MkdirAll(filepath.Join(projectDir, ".devx"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := "session_name: {{.Name}}\nwindows:\n  - window_name: {{.AgentName}}\n    panes:\n      - {{yamlQuote .AgentCommand}}\n      - {{.AgentCommand}}\n"
+	if err := os.WriteFile(filepath.Join(projectDir, ".devx", "session.yaml.tmpl"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	render := func(data TmuxpData) string {
+		t.Helper()
+		if err := GenerateTmuxpConfig(projectDir, data, projectDir); err != nil {
+			t.Fatal(err)
+		}
+		content, err := os.ReadFile(filepath.Join(projectDir, ".tmuxp.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
+
+	got := render(TmuxpData{Name: "s1", Path: projectDir, AgentName: "codex", AgentCommand: "codex resume --last || codex"})
+	if !strings.Contains(got, "window_name: codex") || !strings.Contains(got, "- 'codex resume --last || codex'") {
+		t.Fatalf("agent command not rendered:\n%s", got)
+	}
+
+	// An agent command with a quote must stay one valid YAML scalar.
+	got = render(TmuxpData{Name: "s1", Path: projectDir, AgentName: "x", AgentCommand: "say 'hi'"})
+	if !strings.Contains(got, "- 'say ''hi'''") {
+		t.Fatalf("quote not escaped:\n%s", got)
+	}
+
+	// Callers that set no agent (older code paths) get the default agent.
+	got = render(TmuxpData{Name: "s1", Path: projectDir})
+	if !strings.Contains(got, "window_name: pi") || !strings.Contains(got, "- 'devx pi -c'") {
+		t.Fatalf("default agent not applied:\n%s", got)
+	}
+}

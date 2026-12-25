@@ -82,6 +82,20 @@ export function downloadArtifact(session, id) {
   return binding(session, id)
 }
 
+// openChatFile / downloadChatFile are the native Open and Download for a local
+// file linked in a chat reply. The host re-checks the path against the chat's
+// allowed folders. They return null in a browser.
+export function openChatFile(file) {
+  const binding = host()?.OpenChatFile
+  if (typeof binding !== 'function' || !file) return null
+  return binding(file.session, Number(file.window), file.instance, file.path)
+}
+export function downloadChatFile(file) {
+  const binding = host()?.DownloadChatFile
+  if (typeof binding !== 'function' || !file) return null
+  return binding(file.session, Number(file.window), file.instance, file.path)
+}
+
 // notify shows a native OS notification via the host. Returns true if handled
 // (desktop), false in a browser so the caller can fall back to a Web/in-app
 // notification. onError runs if the native call rejects.

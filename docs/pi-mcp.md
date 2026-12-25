@@ -433,6 +433,14 @@ above. A future steer would need all of these:
   - no project template windows (no editor Pi, no services)
   - no Caddy/Cloudflare sync
 
+  Its branch starts from the latest default branch on origin, as in
+  `devx session create`, unless the project has `auto-pull false`. The fetch
+  gets 10 seconds; after that the last fetched version is used. If origin has
+  no such branch, it starts from the project folder's current commit. The
+  folder itself is not updated. `pi_start_task` returns `warnings` when the
+  code may be out of date or local commits were left out. Resuming an
+  interrupted start keeps the branch it already made.
+
   Its tmux session has one inert `devx-local` window plus the `pi-agent`
   window. Caddy, the Cloudflare tunnel, the health check and the web API
   skip any marked session, even if ports or routes are later added to its
@@ -462,6 +470,15 @@ pi_mcp:
 ```
 
 MCP client config: `{"mcpServers": {"devx-pi": {"command": "devx", "args": ["mcp", "pi"]}}}`
+
+To allow every current and future registered project, use
+`allowed_projects: ["*"]`. Quote the asterisk so YAML treats it as a string.
+Only the complete `"*"` entry is a wildcard; other entries match aliases
+exactly. Missing or empty lists still deny every start. Sessions must still
+belong to registered projects, and artifact session restrictions, exclusions
+and upload settings still apply. `pi_list_sessions` reports the `"*"` entry
+in `allowed_projects` to indicate this policy. Restart existing `devx mcp pi`
+processes after changing the launch policy; artifact policy reloads per call.
 
 **Only the owner's file sets the launch policy.** `allowed_projects`,
 `pi_command`, `pi_args` and `pass_env` are read directly from the owner's

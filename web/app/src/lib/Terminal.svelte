@@ -1,17 +1,20 @@
 <!-- web/app/src/lib/Terminal.svelte -->
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { getActivePane, getPiChat, listWindows, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, unflagSession } from '../api.js'
+  import { getActivePane, getPiChat, listWindows, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, markSessionSeen, getWorktreeRepair } from '../api.js'
   import ChatView from './chat/ChatView.svelte'
   import SoftKeybar from './SoftKeybar.svelte'
   import ImageToast from './ImageToast.svelte'
   import ArtifactPane from './artifacts/ArtifactPane.svelte'
   import MobileActionsMenu from './terminal/MobileActionsMenu.svelte'
   import SessionTopbar from './terminal/SessionTopbar.svelte'
+  import MobileSessionHeader from './terminal/MobileSessionHeader.svelte'
   import SessionStatusPanel from './terminal/SessionStatusPanel.svelte'
   import PaneViewerModal from './terminal/PaneViewerModal.svelte'
   import ArtifactSearchOverlay from './terminal/ArtifactSearchOverlay.svelte'
+  import WorktreeRepair from './terminal/WorktreeRepair.svelte'
   import PromptComposer from './composer/PromptComposer.svelte'
+  import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from './undeliveredPrompt.js'
   import { getSessionChrome, setSessionChrome, markIframeLoad, markTerminalReady } from './stores/sessionUiState.js'
   import { createTerminalAttempt, terminalFramePath } from './terminalActivity.js'
   import { isImageFile } from './imagePolicy.js'
@@ -23,6 +26,50 @@
   export let onBack
   export let onTogglePin = () => {}
   export let pinPending = false
+  export let onRenamed = () => {}
+  // Send and go to next: the session that needs the owner after this one
+  // (null when none), and the callback that opens it once a prompt was sent.
+  export let nextSession = null
+  export let onSendNext = () => {}
+  // Called with (session name, artifact) to review and start a handoff.
+  export let onStartHandoff = () => {}
+  // Called after the repair panel removes this session.
+  export let onSessionRemoved = () => {}
+
+  // repair holds what is left of a session whose worktree folder is gone; the
+  // repair panel replaces the terminal until it is fixed. null: worktree is
+  // there (or not checked yet: repairChecked tells which).
+  let repair = null
+  let repairChecked = ''
+  let repairGeneration = 0
+  async function checkWorktree(name) {
+    const generation = ++repairGeneration
+    repair = null
+    repairChecked = ''
+    try {
+      const found = await getWorktreeRepair(name)
+      if (generation !== repairGeneration) return
+      repair = found
+    } catch {
+      // Could not tell: open the terminal as before.
+      if (generation !== repairGeneration) return
+      repair = null
+    }
+    repairChecked = name
+  }
+  // Check once per session opened; checkWorktree's generation drops a late
+  // answer for a session already left.
+  let repairFor = ''
+  $: if (session?.name && session.name !== repairFor) {
+    repairFor = session.name
+    setTimeout(() => checkWorktree(repairFor), 0)
+  }
+  function handleRepairRestored() {
+    repair = null
+    repairChecked = session.name
+    reloadActiveFrame()
+    loadWindows()
+  }
   export let usageEnabled = false  // resolved usage_enabled setting, owned by App.svelte
   export let usage = null          // provider usage state, owned by App.svelte
 
@@ -157,6 +204,14 @@
     const url = new URL(path, desktop.terminalBase)
     url.searchParams.set('desktop_token', desktop.terminalToken)
     return url.toString()
+  }
+
+  // Drops the kept-alive terminal of a session that no longer exists.
+  export function forgetSession(name) {
+    if (name === session.name) return
+    pool = pool.filter(p => p.name !== name)
+    delete frameEls[name]
+    delete frameHealthy[name]
   }
 
   function reloadActiveFrame() {
@@ -346,7 +401,7 @@
     // readiness, which otherwise races the user's first interactions and
     // silently redirects Escape/typing into xterm.
     if (dockedComposerComponent?.hasFocusWithin?.()) return
-    if (document.activeElement?.closest?.('[role="dialog"]')) return
+    if (document.activeElement?.closest?.('[role="dialog"], [data-keeps-focus]')) return
     try {
       const textarea = iframeEl?.contentDocument?.querySelector('.xterm-helper-textarea')
       if (textarea) {
@@ -381,9 +436,10 @@
   }
 
   export function focusTerminalSurface() {
-    // Session-switch retries must not steal focus from Chat or terminal dialogs.
-    if (document.activeElement?.closest?.('[role="dialog"]')) return
-    if (chatActive) { document.querySelector('[aria-label="Message Pi"]')?.focus(); return }
+    // Session-switch retries must not steal focus from Chat, terminal dialogs
+    // or a session being renamed in the sidebar.
+    if (document.activeElement?.closest?.('[role="dialog"], [data-keeps-focus]')) return
+    if (chatActive) { (document.querySelector('.chat-pane [role="combobox"][aria-label^="Message "][contenteditable]') || document.querySelector('.chat-pane [role="combobox"][aria-label^="Message "]'))?.focus(); return }
     focusTerminalSoon()
   }
 
@@ -699,7 +755,7 @@
   // Viewing session status acknowledges the attention flag, mirroring how
   // opening the session from the list clears it in App.svelte.
   function acknowledgeAttention() {
-    if (session.attention_flag) unflagSession(session.name).catch(() => {})
+    if (session.attention_flag) markSessionSeen(session.name).catch(() => {})
   }
 
   function openPasteArtifactFromMenu() {
@@ -838,6 +894,14 @@
       && session.name === name && frameEls[name] === loadedFrame
       && pool.find(p => p.name === name)?.attempt === attempt
     if (!isCurrent()) return
+    // The server refused because the worktree folder is gone (it went away
+    // after the first check): show the repair panel instead of its JSON.
+    try {
+      if (loadedFrame.contentDocument?.body?.textContent?.includes('"worktree_missing"')) {
+        checkWorktree(name)
+        return
+      }
+    } catch { /* cross-origin frame: a real terminal */ }
     markIframeLoad(name)
     // Inject Nerd Font into the iframe immediately so the font is available
     // before xterm.js initialises and measures character cell size.
@@ -1302,6 +1366,15 @@
 
   async function handleComposerSent(event) {
     scheduleRefresh()
+    // Send and go to next: the prompt is on its way, so move on. Nothing here
+    // runs for this session afterwards; the composer overlay closes with it.
+    if (event.detail?.next) {
+      // Only the session that sent moves on; a send that finishes after the
+      // owner went elsewhere leaves them there.
+      if (event.detail.target !== session.name) return
+      composerOpen = false
+      if (onSendNext(event.detail.target)) return
+    }
     // Sending from the desktop overlay dismisses it; paste-only keeps it open
     // so the user can continue composing while reviewing the staged text.
     if (composerOpen && event.detail?.submit) {
@@ -1391,7 +1464,29 @@
     if (moreMenuOpen && !e.target?.closest?.('[data-more-menu]')) moreMenuOpen = false
   }
 
+  // A prompt DevX could not deliver to this session waits for a composer the
+  // owner can see. On desktop the terminal composer is an overlay that is
+  // normally closed, so open it; a phone shows the docked one already, and
+  // Pi chat takes it into its own box.
+  function openComposerForUndelivered() {
+    if (chatActive || piDiscoveryPending || composerOpen) return
+    if (!undeliveredPrompts.get(session.name)) return
+    if (!window.matchMedia?.('(min-width: 1024px)').matches) return
+    composerOpen = true
+  }
+  const handleUndeliveredPrompt = event => { if (event.detail?.name === session.name) openComposerForUndelivered() }
+  // Also when a session opens, or its chat discovery settles on the terminal.
+  // The open runs on a timer, outside this reactive pass: a state change made
+  // from inside it does not render the overlay.
+  let undeliveredCheckKey = ''
+  $: {
+    const key = session?.name && !piDiscoveryPending && !chatActive ? session.name : ''
+    if (key && key !== undeliveredCheckKey) setTimeout(openComposerForUndelivered, 0)
+    undeliveredCheckKey = key
+  }
+
   onMount(() => {
+    window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndeliveredPrompt)
     // Defer non-critical chrome/artifact settings so switching sessions prioritizes
     // the terminal iframe connection first.
     loadWindows()
@@ -1416,6 +1511,7 @@
     window.addEventListener('message', handleTerminalMessage)
   })
   onDestroy(() => {
+    window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndeliveredPrompt)
     clearInterval(windowPollTimer)
     piDiscoveryController?.abort()
     piDiscoveryGeneration++
@@ -1484,6 +1580,8 @@
     </div>
   {/if}
 
+  <MobileSessionHeader {session} {onBack} {onTogglePin} {pinPending} {onRenamed} />
+
   <!-- Session header: crumbs + title + status pill + facts (desktop) + Status toggle -->
   <SessionTopbar
     {session}
@@ -1497,7 +1595,7 @@
 
   {#if piChat}
     <div class="flex items-center gap-1 px-4 py-1.5 bg-[#0a0e1a] border-b border-white/[0.06] shrink-0 font-sans" role="group" aria-label="Workspace view">
-      <span class="text-[14px] text-gray-200 mr-auto font-semibold">Pi</span>
+      <span class="text-[14px] text-gray-200 mr-auto font-semibold">{piChat.snapshot?.agent === 'agy' ? 'Antigravity' : 'Pi'}</span>
       <button on:click={() => choosePresentation('chat')} aria-pressed={chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Chat</button>
       <button on:click={() => choosePresentation('terminal')} aria-pressed={!chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {!chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Terminal</button>
     </div>
@@ -1505,24 +1603,6 @@
 
   <!-- Window bar: tmux window tabs + labeled workspace actions -->
   <div class="flex items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-9">
-    <!-- Mobile back button; desktop keeps the persistent sidebar. -->
-    <button
-      on:click={onBack}
-      class="lg:hidden px-3 text-gray-400 hover:text-cyan-400 text-xs font-mono shrink-0 border-r border-[#1e2d4a] flex items-center transition-colors"
-      aria-label="Back to session list"
-      title="back to session list"
-    >←</button>
-    <!-- Mobile pin toggle: the sidebar's per-row pin is hidden while a session is open. -->
-    <button
-      on:click={onTogglePin}
-      disabled={pinPending}
-      aria-pressed={!!session.pinned}
-      aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${session.display_name || session.name}`}
-      title={session.pinned ? 'unpin session' : 'pin session'}
-      class="lg:hidden px-3 min-w-11 text-sm font-mono shrink-0 border-r border-[#1e2d4a] flex items-center justify-center transition-colors
-        {session.pinned ? 'text-cyan-300' : 'text-gray-500 hover:text-cyan-400'}"
-    ><span aria-hidden="true">{pinPending ? '…' : session.pinned ? '●' : '○'}</span></button>
-
     {#if windows.length > 0}
       <div role="tablist" aria-label="tmux windows" class="flex items-center gap-1 px-2 overflow-x-auto flex-1 min-w-0">
         {#each windows as win}
@@ -1632,8 +1712,10 @@
         -->
         {#if chatActive}
           {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-            <ChatView onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
+            <ChatView onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
           {/key}
+        {:else if repair && repairChecked === session.name}
+          <WorktreeRepair sessionName={session.name} diagnosis={repair} onRestored={handleRepairRestored} onRemoved={onSessionRemoved} />
         {:else if !piDiscoveryPending}
         {#each pool as frame (frame.name + '::' + frame.key + '::' + frame.attempt)}
           {@const isActiveFrame = frame.name === session.name}
@@ -1663,7 +1745,7 @@
     {#if artifactsIsVisible && !artifactFullScreen}
       <div class="min-h-0 min-w-0" style={artifactPaneCSS}>
         {#key session.name}
-          <ArtifactPane bind:this={artifactPaneComponent} {session} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
+          <ArtifactPane bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
         {/key}
       </div>
     {/if}
@@ -1672,7 +1754,7 @@
   {#if artifactsIsVisible && artifactFullScreen}
     <div class="fixed inset-0 z-[1000] bg-[#0b1020] border border-[#1e2d4a] shadow-2xl">
       {#key session.name}
-        <ArtifactPane bind:this={artifactPaneComponent} {session} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={true} onToggleFullScreen={() => closeArtifactFullScreen()} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
+        <ArtifactPane bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={true} onToggleFullScreen={() => closeArtifactFullScreen()} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
       {/key}
     </div>
   {/if}
@@ -1687,7 +1769,7 @@
 
   <!-- Desktop: transient composer overlay (Cmd/Ctrl+K) -->
   {#if composerOpen && !chatActive && !piDiscoveryPending}
-    <PromptComposer bind:this={composerComponent} variant="overlay" sessionName={session.name} on:sent={handleComposerSent} on:close={closeComposer} on:imagepaste={handleComposerImagePaste} on:desktopclipboardimage={handleDesktopClipboardPaste} />
+    <PromptComposer bind:this={composerComponent} variant="overlay" sessionName={session.name} {nextSession} on:sent={handleComposerSent} on:close={closeComposer} on:imagepaste={handleComposerImagePaste} on:desktopclipboardimage={handleDesktopClipboardPaste} />
   {/if}
 
   <!-- Mobile: docked composer is THE input; terminal is mostly a display surface.
@@ -1698,6 +1780,7 @@
         bind:this={dockedComposerComponent}
         variant="docked"
         sessionName={session.name}
+        {nextSession}
         keysOpen={softKeysOpen}
         on:sent={handleComposerSent}
         on:layoutchange={scheduleRefresh}

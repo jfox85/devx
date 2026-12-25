@@ -46,7 +46,11 @@ func ArchiveSessionArtifacts(sess *session.Session) (archiveDir string, count in
 		if info, err := os.Lstat(filepath.Join(DirForSession(sess), "theme.css")); err == nil && info.Mode()&os.ModeSymlink == 0 {
 			files["theme.css"] = true
 		}
-		archiveDir, err = uniqueArchiveDir(projectRootForSession(sess), sess.Name, time.Now())
+		base, err := archiveBaseForSession(sess)
+		if err != nil {
+			return err
+		}
+		archiveDir, err = uniqueArchiveDir(base, sess.Name, time.Now())
 		if err != nil {
 			return err
 		}
@@ -77,8 +81,27 @@ func ArchiveSessionArtifacts(sess *session.Session) (archiveDir string, count in
 	return archiveDir, count, err
 }
 
-func uniqueArchiveDir(projectRoot, sessionName string, now time.Time) (string, error) {
-	base := filepath.Join(projectRoot, ".devx", "archive")
+// archiveBaseForSession is where a removed session's archived artifacts go:
+// <project>/.devx/archive for worktree sessions. A no-worktree session shares
+// its project directory (often a catch-all such as ~/projects, where a .devx
+// directory would become the config of every repository below it), so its
+// archive lives in a DevX-owned directory instead.
+func archiveBaseForSession(sess *session.Session) (string, error) {
+	if sess.IsNoWorktree() {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		alias := Slugify(sess.ProjectAlias)
+		if alias == "" {
+			alias = "no-project"
+		}
+		return filepath.Join(home, ".local", "share", "devx", "archive", alias), nil
+	}
+	return filepath.Join(projectRootForSession(sess), ".devx", "archive"), nil
+}
+
+func uniqueArchiveDir(base, sessionName string, now time.Time) (string, error) {
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		return "", err
 	}

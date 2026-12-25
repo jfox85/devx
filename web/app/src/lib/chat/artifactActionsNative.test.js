@@ -17,3 +17,16 @@ describe('external library desktop actions',()=>{
   await expect(openArtifactExternally('session',file)).rejects.toThrow('Cannot open browser')
  })
 })
+describe('local chat file desktop actions',()=>{
+ const local={id:'local:/w/plan.md',localFile:'/w/plan.md',url:'/api/pi-chat/file?path=x',file:'plan.md',chatFile:{session:'s',window:'2',instance:'inst',path:'/w/plan.md'}}
+ it('opens and saves through the native host, which re-checks the path',async()=>{
+  const OpenChatFile=vi.fn().mockResolvedValue(undefined),DownloadChatFile=vi.fn().mockResolvedValue('/Users/me/Downloads/plan.md');window.go={main:{Host:{OpenChatFile,DownloadChatFile}}}
+  const open=vi.spyOn(window,'open').mockImplementation(()=>null)
+  await openArtifactExternally('s',local);expect(OpenChatFile).toHaveBeenCalledWith('s',2,'inst','/w/plan.md');expect(open).not.toHaveBeenCalled()
+  expect(await downloadArtifactFile('s',local)).toBe('Saved to /Users/me/Downloads/plan.md');expect(DownloadChatFile).toHaveBeenCalledWith('s',2,'inst','/w/plan.md')
+ })
+ it('opens the preview URL in a browser',async()=>{
+  const open=vi.spyOn(window,'open').mockImplementation(()=>null)
+  await openArtifactExternally('s',local);expect(open).toHaveBeenCalledWith(local.url,'_blank','noopener,noreferrer')
+ })
+})
