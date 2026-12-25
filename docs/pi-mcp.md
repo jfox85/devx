@@ -594,8 +594,8 @@ its marker until it's migrated. An agent whose session was recreated must be
 adopted again deliberately (which creates a new agent) or retired.
 `devx session rm` retires the marker's agent and every agent bound to
 that exact instance, even if an older writer dropped the marker.
-Sessions removed with `devx session clear` leave their agents unretired,
-but those agents can never match a later session with the same name.
+`devx session clear` uses the same retirement rules for each successfully
+removed session. Failed sessions stay registered for retry.
 
 **Migration: `devx session instances`.** Records created before
 instance ids have none. The migration assigns them and binds each agent
