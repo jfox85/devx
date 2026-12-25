@@ -70,6 +70,11 @@ func ReviewSession(sess *Session, opts ReviewOptions) (*SessionReview, error) {
 		maxFiles = 80
 	}
 	review := &SessionReview{ReviewedAt: time.Now(), Classification: ReviewClassificationError}
+	if sess.IsNoWorktree() {
+		review.Classification = ReviewClassificationSafe
+		review.Summary = fmt.Sprintf("This session has no worktree. Removing it deletes only its DevX state; files in %s are kept.", sess.WorkDir)
+		return review, nil
+	}
 	if sess.Path == "" {
 		review.Classification = ReviewClassificationMissingWorktree
 		review.Error = "session has no worktree path"
@@ -171,7 +176,7 @@ func ResolveReviewBase(repoPath, requested string) (string, error) {
 }
 
 func ReviewIsStale(sess *Session) bool {
-	if sess == nil || sess.Review == nil || sess.Path == "" {
+	if sess == nil || sess.Review == nil || sess.Path == "" || sess.IsNoWorktree() {
 		return false
 	}
 	if _, err := os.Stat(sess.Path); err != nil {

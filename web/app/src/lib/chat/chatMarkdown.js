@@ -20,6 +20,7 @@ const ORDERED = /^ {0,3}(\d{1,9})[.)]\s+(.*)$/
 const CONTINUATION = /^ {2,}\S/
 
 import { webLinkHref, unescapeLinkURL } from './chatLinks.js'
+import { localFileHref } from './localFileLinks.js'
 
 export function safeHref(raw) {
   if(typeof raw!=='string')return null
@@ -71,7 +72,9 @@ function markdownLink(text,index,separator){
   }
   if(depth)return {end:text.length}
   const raw=text.slice(rawStart,rawEnd)
-  return {end:end+1,rawStart,rawEnd,text:text.slice(index+1,labelEnd),href:safeHref(unescapeLinkURL(raw))}
+  // Explicit [label](file:///…) links become local-file tokens (never <a href>).
+  const unescaped=unescapeLinkURL(raw)
+  return {end:end+1,rawStart,rawEnd,text:text.slice(index+1,labelEnd),href:safeHref(unescaped)??localFileHref(unescaped)}
 }
 function parseInlineText(text,format=true,depth=0) {
   const tokens=[];if(typeof text!=='string')return tokens
@@ -232,11 +235,14 @@ function alignedHeader(line,next){
   const count=next.trim().split(/[ \t]{2,}/).length
   return count>=2&&line.trim().split(/[ \t]{2,}/).length===count
 }
-function plainTable(lines,start) {
-  if(boxTop(lines[start])){
+function plainTable(lines,start,scan) {
+  if(start>=scan.failedBoxEnd&&boxTop(lines[start])){
     let end=start+1,rows=0,lastBorder=true
     while(end<lines.length){const border=boxBorder(lines[end]),row=/^[|│┃║].*[|│┃║]$/.test(lines[end].trim());if(!border&&!row)break;if(row)rows++;lastBorder=border;end++}
-    if(rows&&(lastBorder||lines.slice(end).every(line=>!line.trim())))return {end,block:{type:'preformatted',text:lines.slice(start,end).join('\n')}}
+    if(rows&&(lastBorder||end>scan.lastNonblank))return {end,block:{type:'preformatted',text:lines.slice(start,end).join('\n')}}
+    // Every later border in this rejected run shares the same ending.
+    // Skip repeated scans of border-only or unterminated table runs.
+    scan.failedBoxEnd=end
   }
   if(alignedHeader(lines[start],lines[start+1])){
     const count=lines[start].trim().split(/[ \t]{2,}/).length;let end=start+2
@@ -253,6 +259,9 @@ export function parseMarkdown(source) {
   const blocks = []
   if (typeof source !== 'string' || !source) return blocks
   const lines = source.replace(/\r\n?/g, '\n').split('\n')
+  let lastNonblank=lines.length-1
+  while(lastNonblank>=0&&!lines[lastNonblank].trim())lastNonblank--
+  const tableScan={failedBoxEnd:0,lastNonblank}
   let i = 0
 
   while (i < lines.length) {
@@ -317,7 +326,7 @@ export function parseMarkdown(source) {
 
     const table=pipeTable(lines,i)
     if(table){blocks.push(...table.blocks);i=table.end;continue}
-    const plain=plainTable(lines,i)
+    const plain=plainTable(lines,i,tableScan)
     if(plain){blocks.push(plain.block);i=plain.end;continue}
 
     const para = []

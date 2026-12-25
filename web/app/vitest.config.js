@@ -11,6 +11,10 @@ export default defineConfig({
       'src/api.test.js',
       'src/lib/piChatTransport.test.js',
       'src/lib/sessionOrdering.test.js',
+      'src/lib/snooze.test.js',
+      'src/lib/undeliveredPrompt.test.js', 'src/lib/firstPromptWatch.test.js', 'src/lib/handoff.test.js', 'src/lib/guessProject.test.js',
+      'src/lib/tidySummary.test.js',
+      'src/lib/projectFilter.test.js',
       'src/lib/terminalActivity.test.js',
       'src/lib/usage/usageFormat.test.js',
       'src/lib/composer/composerStorage.test.js',
@@ -18,6 +22,7 @@ export default defineConfig({
       'src/lib/stores/sessionUiState.test.js',
       'src/lib/artifacts/artifactKinds.test.js',
       'src/lib/artifacts/artifactLinks.test.js',
+      'src/lib/artifacts/libraryLinks.test.js',
     ],
   },
 })

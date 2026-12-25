@@ -12,6 +12,7 @@
   export let fullScreen = false
   export let onToggleFullScreen = () => {}
   export let onInsert = () => {}
+  export let onStartHandoff = () => {}
   export let onClose = () => {}
   // The host (Terminal) owns browser history so mobile/browser Back closes the
   // topmost layer. These notify it when the fullscreen viewer opens or is
@@ -557,6 +558,15 @@
       <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" on:click={archiveSelected}>[archive]</button>
       <button class="text-[11px] font-mono text-red-700 hover:text-red-400" on:click={removeSelected}>[remove]</button>
     </div>
+    {#if selected.handoff}
+      <div class="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 border-b border-cyan-900/60 bg-[#0f2a36]" role="group" aria-label="Handoff">
+        <div class="flex-1 min-w-[12rem] text-[12px] text-[#c2d0e6]">
+          <div>A side task for a new session. Nothing runs until you start it.</div>
+          <div class="font-mono text-[10px] text-[#8fb4c4]">{[selected.handoff.project, selected.handoff.agent, selected.handoff.model, selected.handoff.target].filter(Boolean).join(' · ') || 'default settings'}{#if selected.handoff.started_as?.length} · started as {selected.handoff.started_as.join(', ')}{/if}</div>
+        </div>
+        <button type="button" on:click={() => onStartHandoff(session.name, selected)} class="shrink-0 min-h-11 lg:min-h-0 px-3 lg:py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-[#06222b] text-xs font-mono font-bold">{selected.handoff.started_as?.length ? 'start again' : 'review and start'}</button>
+      </div>
+    {/if}
     {#if notice}
       <div class="shrink-0 text-xs font-mono text-cyan-200 bg-cyan-950/40 border-b border-cyan-900 px-3 py-1.5 flex items-center gap-2" role="status"><span class="flex-1 truncate">{notice}</span><button aria-label="dismiss" on:click={() => notice = ''}>×</button></div>
     {/if}

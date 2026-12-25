@@ -261,3 +261,21 @@ func TestEnsurePinnedNativePiDoesNotRecreateExistingContainerSession(t *testing.
 		t.Fatal("native Pi caused existing container session to be killed")
 	}
 }
+
+func TestWriteGuardScriptRunsPlainAgyInContainers(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"devx agy -c":      "( agy -c )",
+		"devx agy chat -c": "( agy -c )",
+		"devx agy chat -c --dangerously-skip-permissions": "( agy -c --dangerously-skip-permissions )",
+		"devx agy chat": "( agy )",
+	} {
+		path, err := writeGuardScript(t.TempDir(), "container", "w", []string{"cd /workspace"}, cmd)
+		if err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+		data, _ := os.ReadFile(path)
+		if !strings.Contains(string(data), want) || strings.Contains(string(data), "devx agy") {
+			t.Errorf("%s: guard script should run %q, got:\n%s", cmd, want, data)
+		}
+	}
+}

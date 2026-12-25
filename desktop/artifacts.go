@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 
 	artifactpkg "github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/session"
+	"github.com/jfox85/devx/web"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -76,6 +78,53 @@ func (h *Host) OpenArtifact(sessionName, id string) error {
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
+}
+
+// OpenChatFile opens a local file linked from a chat reply with the default
+// app. The path is checked by the same rules as the web preview endpoint
+// (session worktree or agy's conversation folder, no hidden paths).
+func (h *Host) OpenChatFile(sessionName string, window int, instance, path string) error {
+	abs, err := web.ResolveChatFile(context.Background(), sessionName, window, instance, path)
+	if err != nil {
+		return err
+	}
+	cmd, err := openCommand(goruntime.GOOS, abs)
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("open file: %w", err)
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// DownloadChatFile saves a copy of a local chat file through a Save dialog.
+// Returns the saved path, or "" if the user cancelled.
+func (h *Host) DownloadChatFile(sessionName string, window int, instance, path string) (string, error) {
+	if h.ctx == nil {
+		return "", fmt.Errorf("host not started")
+	}
+	abs, err := web.ResolveChatFile(context.Background(), sessionName, window, instance, path)
+	if err != nil {
+		return "", err
+	}
+	home, _ := os.UserHomeDir()
+	defaultDir := ""
+	if home != "" {
+		defaultDir = filepath.Join(home, "Downloads")
+	}
+	dest, err := wailsruntime.SaveFileDialog(h.ctx, wailsruntime.SaveDialogOptions{Title: "Save file", DefaultDirectory: defaultDir, DefaultFilename: filepath.Base(abs), CanCreateDirectories: true})
+	if err != nil {
+		return "", fmt.Errorf("save dialog: %w", err)
+	}
+	if dest == "" {
+		return "", nil
+	}
+	if err := copyArtifactFile(abs, dest); err != nil {
+		return "", err
+	}
+	return dest, nil
 }
 
 // DownloadArtifact shows a native Save dialog and copies the artifact to the

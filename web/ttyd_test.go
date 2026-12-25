@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -34,6 +35,53 @@ func TestTtydArgsUseExactMatchTarget(t *testing.T) {
 	joined := fmt.Sprint(args)
 	if !containsSequence(args, []string{"tmux", "new-session", "-A", "-s", "demo/session-web", "-t", "=demo/session"}) {
 		t.Fatalf("expected exact-match tmux target in args, got %s", joined)
+	}
+}
+
+// ttyd runs its command again when the browser reconnects. Once the session is
+// gone that must not make a new tmux session in its place.
+func TestTtydReconnectDoesNotRecreateARemovedSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("tmux and sh are Unix-only")
+	}
+	args := ttydArgs("demo/session", 7681)
+	start := 0
+	for i, arg := range args {
+		if arg == "sh" {
+			start = i
+		}
+	}
+	if start == 0 {
+		t.Fatalf("no attach command in %v", args)
+	}
+	for name, c := range map[string]struct {
+		exists string // the target has-session finds
+		attach bool
+	}{
+		"session running":       {"=demo/session", true},
+		"only the web twin":     {"=demo/session-web", true},
+		"session and twin gone": {"none", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "tmux.log")
+			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = has-session ]; then [ \"$3\" = '%s' ]; exit; fi\necho \"$@\" >> '%s'\n", c.exists, logPath)
+			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if out, err := exec.Command(args[start], args[start+1:]...).CombinedOutput(); err != nil {
+				t.Fatalf("attach command failed: %v\n%s", err, out)
+			}
+			ran, _ := os.ReadFile(logPath)
+			want := ""
+			if c.attach {
+				want = "new-session -A -s demo/session-web -t =demo/session\n"
+			}
+			if string(ran) != want {
+				t.Fatalf("tmux ran %q, want %q", ran, want)
+			}
+		})
 	}
 }
 
