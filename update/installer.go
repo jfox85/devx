@@ -54,3 +54,13 @@ func PerformUpdate(force bool) error {
 
 	return nil
 }
+
+// UpdateAvailable checks if an update is available without downloading
+func UpdateAvailable() (bool, string, error) {
+	info, err := CheckForUpdates()
+	if err != nil {
+		return false, "", err
+	}
+
+	return info.Available, info.LatestVersion, nil
+}

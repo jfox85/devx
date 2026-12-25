@@ -5,7 +5,7 @@
  $: preview=markdownPreview(text)
  $: blocks=preview.blocks
 </script>
-{#snippet inline(tokens)}{#each tokens as t}{#if t.type==='link'}<a href={t.href} target="_blank" rel="noopener noreferrer">{t.text}</a>{:else if t.type==='strong'}<strong>{@render inline(t.inline||[{type:'text',text:t.text}])}</strong>{:else if t.type==='em'}<em>{@render inline(t.inline||[{type:'text',text:t.text}])}</em>{:else if t.type==='code'}<code>{t.text}</code>{:else if t.type==='br'}<br/>{:else}{t.text}{/if}{/each}{/snippet}
+{#snippet inline(tokens)}{#each tokens as t}{#if t.type==='link'&&t.href?.startsWith('devx-file:')}<code>{t.text}</code>{:else if t.type==='link'}<a href={t.href} target="_blank" rel="noopener noreferrer">{t.text}</a>{:else if t.type==='strong'}<strong>{@render inline(t.inline||[{type:'text',text:t.text}])}</strong>{:else if t.type==='em'}<em>{@render inline(t.inline||[{type:'text',text:t.text}])}</em>{:else if t.type==='code'}<code>{t.text}</code>{:else if t.type==='br'}<br/>{:else}{t.text}{/if}{/each}{/snippet}
 <article class="markdown-preview">{#if preview.plain}<p role="status">{preview.truncated ? 'Large document: showing a plain-text excerpt. Open or download the file to read it all.' : 'Showing this document as plain text to keep the preview responsive.'}</p><pre aria-label="Plain text document preview"><code>{preview.text}</code></pre>{/if}{#each blocks as block}
  {#if block.type==='para'}<p>{@render inline(block.inline)}</p>
  {:else if block.type==='heading'}<svelte:element this={'h'+block.level}>{@render inline(block.inline)}</svelte:element>

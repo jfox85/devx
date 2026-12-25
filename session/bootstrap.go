@@ -89,3 +89,32 @@ func copyFile(sourcePath, destPath string) error {
 
 	return nil
 }
+
+// GetProjectRoot finds the git repository root directory
+func GetProjectRoot() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("failed to get current directory: %w", err)
+	}
+
+	// Walk up the directory tree looking for .git directory
+	currentPath := cwd
+	for {
+		gitPath := filepath.Join(currentPath, ".git")
+		if info, err := os.Stat(gitPath); err == nil && info.IsDir() {
+			return currentPath, nil
+		}
+
+		// Get parent directory
+		parentPath := filepath.Dir(currentPath)
+
+		// If we've reached the root directory, stop searching
+		if parentPath == currentPath {
+			break
+		}
+
+		currentPath = parentPath
+	}
+
+	return "", fmt.Errorf("not in a git repository")
+}

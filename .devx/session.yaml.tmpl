@@ -16,13 +16,23 @@ window_options:
   window-status-format: ' #{window_index}:#{window_name} '
   window-status-current-format: ' #[reverse]#{window_index}:#{window_name}#[default] '
 windows:
+  # Agent pane: runs the agent picked at session creation (the AgentCommand
+  # template value: devx session create --agent, else default_agent, else pi).
+  - window_name: {{.AgentName}}
+    layout: tiled
+    shell_command_before:
+      - cd {{.Path}}
+      - export SESSION_NAME={{.Name}}
+    panes:
+      - {{yamlQuote .AgentCommand}}
+
   - window_name: editor
     layout: tiled
     shell_command_before:
       - cd /workspace
       - export SESSION_NAME={{.Name}}
     panes:
-      - 'devx pi -c'
+      - exec bash -i
 
   # The web UI runs as a single containerized devx service. Panes run inside the
   # container via docker exec (paths are container-internal: /workspace). The

@@ -128,6 +128,12 @@ func paneAbsent(err error) bool {
 	return strings.Contains(s, "error connecting to") && strings.Contains(s, "No such file or directory")
 }
 
+// HasSession reports whether an exact tmux session name exists.
+func (t Tmux) HasSession(name string) bool {
+	_, err := t.Run("has-session", "-t", "="+name)
+	return err == nil
+}
+
 // NewWindow creates a detached window running command and returns its ids.
 func (t Tmux) NewWindow(session, name, dir, command string) (windowID, paneID string, err error) {
 	out, err := t.Run("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id}", "-t", "="+session+":", "-n", name, "-c", dir, command)

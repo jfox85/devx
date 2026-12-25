@@ -61,6 +61,18 @@ type TmuxpData struct {
 	Ports          map[string]int    // service name -> port number
 	Routes         map[string]string // service name -> local hostname (*.localhost)
 	ExternalRoutes map[string]string // service name -> external hostname (*.domain.com), if CF configured
+	// AgentName and AgentCommand describe the coding agent chosen for the
+	// session (see config.Agents). Templates put {{.AgentCommand}} (or
+	// {{yamlQuote .AgentCommand}}) in their agent pane instead of a fixed
+	// command such as "devx pi -c".
+	AgentName    string
+	AgentLabel   string
+	AgentCommand string
+}
+
+// yamlQuote renders s as a single-quoted YAML scalar, safe for any command.
+func yamlQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 // GenerateTmuxpConfig creates a .tmuxp.yaml file in the worktree directory.
@@ -94,12 +106,22 @@ func GenerateTmuxpConfig(worktreePath string, data TmuxpData, projectPath string
 			upper := strings.ToUpper(serviceName)
 			return strings.ReplaceAll(upper, "-", "_") + "_EXTERNAL_HOST"
 		},
+		"yamlQuote": yamlQuote,
 		"defaultTmuxMouse": func() string {
 			return DefaultTmuxMouse
 		},
 		"defaultTmuxHistoryLimit": func() int {
 			return DefaultTmuxHistoryLimit
 		},
+	}
+
+	if data.AgentCommand == "" {
+		data.AgentCommand = config.Agents()[config.DefaultAgentName].Command
+		data.AgentName = config.DefaultAgentName
+	}
+
+	if data.AgentName != config.DefaultAgentName && !strings.Contains(templateContent, "AgentCommand") {
+		fmt.Printf("Warning: the session template has no {{.AgentCommand}} pane, so agent %q is recorded but not started. Add {{yamlQuote .AgentCommand}} to your session.yaml.tmpl (see scripts/migrate-agent-template.py).\n", data.AgentName)
 	}
 
 	tmpl, err := template.New("tmuxp").Funcs(funcMap).Parse(templateContent)
@@ -144,7 +166,8 @@ func loadTmuxpTemplate(projectPath string) (string, error) {
 	return tmuxpTemplate, nil
 }
 
-// launchTmuxDetached checks for tmuxp, loads the .tmuxp.yaml in detached
+// launchTmuxDetached is the shared core of EnsureTmuxSession and
+// LaunchTmuxSession. It checks for tmuxp, loads the .tmuxp.yaml in detached
 // mode, waits for panes to initialise, and removes a stray index-0 window if
 // tmuxp left one behind in addition to the template windows.
 //
@@ -248,6 +271,39 @@ func EnsureTmuxSession(sessionName, worktreePath string) error {
 	return nil
 }
 
+// LaunchTmuxSession launches a tmux session using tmuxp
+func LaunchTmuxSession(worktreePath, sessionName string) error {
+	// Check if tmux is available (tmuxp check is inside launchTmuxDetached)
+	if _, err := exec.LookPath("tmux"); err != nil {
+		return fmt.Errorf("tmux not found in PATH")
+	}
+
+	// Kill any existing session first
+	// "=name" forces exact matching so "/" in session names is not treated as a
+	// pane separator in tmux target syntax.
+	_ = exec.Command("tmux", "kill-session", "-t", "="+sessionName).Run()
+
+	if err := launchTmuxDetached(worktreePath, sessionName); err != nil {
+		return err
+	}
+
+	// Attach to the session (switch-client when already inside tmux, attach otherwise)
+	cmd := attachOrSwitchCmd(sessionName)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	// Run in the current terminal
+	if err := cmd.Run(); err != nil {
+		// If attach fails, it might be because we're not in a terminal
+		// or the session doesn't exist. Don't treat this as fatal.
+		fmt.Printf("Note: Could not attach to tmux session '%s': %v\n", sessionName, err)
+		fmt.Printf("You can manually attach with: tmux attach -t %s\n", sessionName)
+	}
+
+	return nil
+}
+
 // IsTmuxRunning checks if we're already inside a tmux session
 func IsTmuxRunning() bool {
 	return os.Getenv("TMUX") != ""
@@ -261,6 +317,22 @@ func attachOrSwitchCmd(sessionName string) *exec.Cmd {
 		return exec.Command("tmux", "switch-client", "-t", sessionName)
 	}
 	return exec.Command("tmux", "attach", "-t", sessionName)
+}
+
+// AttachTmuxSession attaches to an existing tmux session
+func AttachTmuxSession(sessionName string) error {
+	// Check if tmux is available
+	if _, err := exec.LookPath("tmux"); err != nil {
+		return fmt.Errorf("tmux not found in PATH")
+	}
+
+	// Check if session exists ("=name" forces exact matching)
+	cmd := exec.Command("tmux", "has-session", "-t", "="+sessionName)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("tmux session '%s' does not exist", sessionName)
+	}
+
+	return AttachReadyTmuxSession(sessionName)
 }
 
 // StartReadyTmuxSession starts the terminal handoff and returns a waiter. Callers
@@ -279,4 +351,13 @@ func StartReadyTmuxSession(sessionName string) (func() error, error) {
 		}
 		return nil
 	}, nil
+}
+
+// AttachReadyTmuxSession performs a complete already-ensured handoff.
+func AttachReadyTmuxSession(sessionName string) error {
+	wait, err := StartReadyTmuxSession(sessionName)
+	if err != nil {
+		return err
+	}
+	return wait()
 }

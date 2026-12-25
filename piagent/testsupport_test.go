@@ -22,6 +22,7 @@ type dirCreator struct {
 	owner    map[string]string // session -> owning agent id
 	creates  int
 	instance string // instance id reported for created sessions (optional)
+	warnings []string
 }
 
 func (c *dirCreator) Create(name, project, agentID string) (CreatedSession, error) {
@@ -40,7 +41,7 @@ func (c *dirCreator) Create(name, project, agentID string) (CreatedSession, erro
 		c.existing[name] = time.Now()
 		c.owner[name] = agentID
 	}
-	return CreatedSession{Name: name, Path: p, Project: project, TmuxName: name, InstanceID: c.instance, CreatedAt: c.existing[name]}, nil
+	return CreatedSession{Name: name, Path: p, Project: project, TmuxName: name, InstanceID: c.instance, CreatedAt: c.existing[name], Warnings: c.warnings}, nil
 }
 
 func (c *dirCreator) EnsureTmux(name string, a *Agent) error {

@@ -134,3 +134,29 @@ func TerminateEditor(sessionName string) error {
 		s.EditorPID = 0
 	})
 }
+
+// AttachEditorToSession handles editor attachment logic for session attach
+func AttachEditorToSession(sessionName, path string) error {
+	store, err := LoadSessions()
+	if err != nil {
+		return fmt.Errorf("failed to load sessions: %w", err)
+	}
+
+	session, exists := store.GetSession(sessionName)
+	if !exists {
+		return fmt.Errorf("session '%s' not found", sessionName)
+	}
+
+	// Check if editor is still running
+	if session.EditorPID > 0 && IsProcessRunning(session.EditorPID) {
+		fmt.Printf("Editor is already running (PID: %d)\n", session.EditorPID)
+		return nil
+	}
+
+	// Editor is not running, launch a new one
+	if session.EditorPID > 0 {
+		fmt.Printf("Editor process %d is no longer running, launching new instance\n", session.EditorPID)
+	}
+
+	return LaunchEditorForSession(sessionName, path)
+}
