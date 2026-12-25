@@ -219,7 +219,7 @@ func displaySessionList(statuses []SessionStatus, caddyRoutes map[string]bool) {
 		// Format ports
 		var portsList []string
 		for serviceName, port := range status.Ports {
-			portVar := session.ServiceEnvPrefix(serviceName) + "_PORT"
+			portVar := strings.ToUpper(serviceName) + "_PORT"
 			portsList = append(portsList, fmt.Sprintf("%s:%d", portVar, port))
 		}
 		sort.Strings(portsList)

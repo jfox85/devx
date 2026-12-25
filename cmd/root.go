@@ -73,6 +73,7 @@ func initConfig() {
 	if cfgFile != "" {
 		// Use config file from the flag.
 		viper.SetConfigFile(cfgFile)
+		config.SetOwnerConfigPath(cfgFile)
 	} else {
 		// Check for project-level config first, then fall back to global config
 		projectConfigDir := config.FindProjectConfigDir()
@@ -96,7 +97,7 @@ func initConfig() {
 	// Set default values
 	viper.SetDefault("basedomain", "localhost")
 	viper.SetDefault("caddy_api", "http://localhost:2019")
-	viper.SetDefault("tmuxp_template", config.GetGlobalTmuxTemplatePath())
+	viper.SetDefault("tmuxp_template", config.GetTmuxTemplatePath())
 	viper.SetDefault("ports", []string{"ui", "api"})
 	viper.SetDefault("editor", "")
 	viper.SetDefault("bootstrap_files", []string{})

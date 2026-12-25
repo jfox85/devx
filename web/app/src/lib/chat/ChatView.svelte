@@ -10,6 +10,7 @@
   import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
   import LibraryGallery from '../artifacts/LibraryGallery.svelte'
   import TableScroll from './TableScroll.svelte'
+  import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
@@ -20,9 +21,10 @@
   import { createInlineComposer } from './inlineComposer.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
-  import { providerLogo } from './providerLogos.js'
+  import ModelPicker from './ModelPicker.svelte'
   import { modelDisplayName } from './modelDisplayName.js'
   import { imageKey } from './chatImages.js'
+  import { localFileLinks, localFileItem, localFilePath, isPreviewableFile } from './localFileLinks.js'
   import { noticeSummary, noticeMetrics, noticeBadge, resultBadge, resultRuns, noticeDuration, continuationSummary } from './subagentNotices.js'
 
   export let sessionName
@@ -36,7 +38,27 @@
   export let deps = {}
   export let onViewerOpened = () => {}
   export let onViewerClosed = () => {}
+  // Send and go to next: the session that needs the owner after this one
+  // (null when none), and the callback that opens it.
+  export let nextSession = null
+  export let onSendNext = () => {}
+  $: nextLabel = nextSession ? `Send, then open ${nextSession.display_name || nextSession.name}` : ''
   let artifacts = [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
+  // Local files linked from a reply (file:///…), previewed through the chat
+  // file endpoint. localViewer = {items, id} while that viewer is open.
+  let localViewer = null
+  $: localFileQuery = s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
+  function replyFiles(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
+  function openLocalFile(items,id){if(!items.length)return;localViewer={items,id};onViewerOpened()}
+  // An inline chip opens the reply's whole file set, so prev/next work as in
+  // the card strip. The reply is found from the clicked chip's message.
+  function openLinkedFile(node,path,label){
+    const id=node.closest('[data-message-id]')?.getAttribute('data-message-id')
+    const message=id&&(snap?.messages||[]).find(m=>m.id===id)
+    const files=message?replyFiles(message.text):[]
+    openLocalFile(files.some(f=>f.localFile===path)?files:[localFileItem(path,label,localFileQuery)],'local:'+path)
+  }
+  function closeLocalFile(){if(!localViewer)return;localViewer=null;onViewerClosed()}
   let artifactOrigin = '', artifactTimer
   async function refreshArtifacts() {
     if (artifactsLoading || disposed || document.visibilityState === 'hidden') return
@@ -72,7 +94,7 @@
     onViewerOpened()
     markArtifactsSeen(sessionName).catch(() => {})
   }
-  export function closeViewer() { artifactViewerID = null; libraryCloseNonce++ }
+  export function closeViewer() { artifactViewerID = null; localViewer = null; libraryCloseNonce++ }
   function closeChatArtifact() {
     if (!artifactViewerID) return
     artifactViewerID = null
@@ -104,7 +126,7 @@
   function endComposerComposition(){composerComposing=false;tick().then(autoGrow)}
   let composerHistoryRevision=0
   let composerApi,composerBox,composerLink=null,composerLinkElement,loadedLinkIcons=new Set(),failedLinkIcons=new Set()
-  $: composerOptions={value:s.draft,historyRevision:composerHistoryRevision,historyKey:JSON.stringify([sessionName,windowIndex,s.binding?.session_id]),readOnly:!!snap?.read_only,placeholder:snap?.read_only?'Read-only agent conversation':s.connected?'Message Pi…':'Pi chat is not connected',attributes:{'aria-label':'Message Pi','aria-autocomplete':'list','aria-expanded':String(paletteVisible),'aria-controls':paletteVisible?commandListId:undefined,'aria-activedescendant':activeCommandId,'aria-describedby':selectedHelp&&!paletteVisible?commandListId+'-docs pichat-hint':'pichat-hint',enterkeyhint:'enter',class:'inline-composer'},onChange:handleEditorInput,onKeydown:handleKeydown,onPaste:handlePaste,onSelectLink:selectComposerLink}
+  $: composerOptions={value:s.draft,historyRevision:composerHistoryRevision,historyKey:JSON.stringify([sessionName,windowIndex,s.binding?.session_id]),readOnly:!!snap?.read_only,placeholder:snap?.read_only?'Read-only agent conversation':s.connected?'Message '+agentLabel+'…':agentLabel+' chat is not connected',attributes:{'aria-label':'Message '+agentLabel,'aria-autocomplete':'list','aria-expanded':String(paletteVisible),'aria-controls':paletteVisible?commandListId:undefined,'aria-activedescendant':activeCommandId,'aria-describedby':selectedHelp&&!paletteVisible?commandListId+'-docs pichat-hint':'pichat-hint',enterkeyhint:'enter',class:'inline-composer'},onChange:handleEditorInput,onKeydown:handleKeydown,onPaste:handlePaste,onSelectLink:selectComposerLink}
   function inlineEditor(node,options){
     const api=createInlineComposer(node,options);composerApi=api
     return {update:next=>api.update(next),destroy(){if(composerApi===api)composerApi=null;api.destroy()}}
@@ -128,7 +150,7 @@
   let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsGeneration = 0
-  let settingsOpen = false, modelProvider = '', modelQuery = '', chosenModel = '', chosenThinking = '', settingsElement, settingsTrigger
+  let settingsOpen = false, chosenModel = '', chosenThinking = '', settingsTrigger
   let imageViewer=null, imageViewerElement
   $: imageOwnerStamp=JSON.stringify([s.binding?.instance,s.binding?.session_id,snap?.history_generation])
   $: if(imageViewer && imageViewer.owner!==imageOwnerStamp)closeImageViewer(false)
@@ -152,6 +174,9 @@
   $: editCurrent = !!editedItem && editedItem.status==='queued' && editedItem.version===queueEdit?.version && s.binding?.instance===queueEdit?.instance
   $: editTooLong = queueEdit && new TextEncoder().encode(queueEdit.text).length>65536
   $: flags = snap?.capabilities || {}
+  // The chat bridge reports which agent it serves; Pi when absent.
+  $: agentLabel = snap?.agent === 'agy' ? 'Antigravity' : 'Pi'
+  $: isPi = agentLabel === 'Pi'
   $: inlineQuestion = flags.questions && snap?.waiting?.id ? snap.waiting : null
   $: suggestions = commandMatches(commandsOpen && slashName(s.draft)===null ? '' : s.draft, s.catalog?.commands || [])
   $: paletteVisible = !!flags.commands && s.connected && (commandsOpen || (isCommandPrefix(s.draft) && !paletteHidden))
@@ -159,19 +184,14 @@
   $: activeCommandId = paletteVisible && suggestions[selectedCommand] ? commandListId+'-'+selectedCommand : undefined
   $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
   $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
-  const providerNames = {anthropic:'Anthropic',openai:'OpenAI',google:'Google', 'anthropic-cli':'Anthropic CLI', 'openai-codex':'OpenAI Codex', 'github-copilot':'GitHub Copilot', 'amazon-bedrock':'Amazon Bedrock', 'google-gemini-cli':'Gemini CLI', 'google-antigravity':'Google Antigravity', xai:'xAI', groq:'Groq', mistral:'Mistral', openrouter:'OpenRouter'}
-  const providerLabel = provider => Object.hasOwn(providerNames, provider) ? providerNames[provider] : provider
 
-  $: modelProviders = [...new Set((s.catalog?.models || []).map(model=>model.provider))]
-  $: activeProvider = modelProviders.includes(modelProvider) ? modelProvider : modelProviders[0] || ''
   $: currentModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)
   $: headerModel = currentModel ? modelDisplayName(currentModel) : snap?.model?.split('/').slice(1).join('/') || snap?.model
   $: currentPiProvider = currentModel?.provider || snap?.model?.split('/')[0] || ''
-  $: compactModel = (headerModel || 'Pi').replace(/\s+via\s+.+$/i,'')
+  $: compactModel = (headerModel || agentLabel).replace(/\s+via\s+.+$/i,'')
   $: modelVersion = /^(.*?)\s+(\d+(?:\.\d+)*(?:-[\w.-]+)?)$/.exec(compactModel)
   $: connectionLabel = waiting ? 'Needs you' : status.label
   $: connectionAttention = waiting || s.phase!=='live'
-  $: visibleModels = (s.catalog?.models || []).filter(model => `${modelDisplayName(model)} ${model.provider} ${model.id}`.toLowerCase().includes(modelQuery.trim().toLowerCase()) && (modelQuery.trim() || model.provider===activeProvider))
   $: if (inlineQuestion?.id && inlineQuestion.id !== focusedPrompt) {
     focusedPrompt = inlineQuestion.id; answerText = ''; answerChoice = null
     tick().then(() => { const element=questionElement; element?.focus() })
@@ -202,9 +222,9 @@
   $: showStop = !!snap && snap.state !== 'idle' && !snap.read_only
   $: sendHint = !s.connected
     ? 'Waiting for a live connection'
-    : waiting ? (inlineQuestion ? 'Answer the question above to continue' : 'Answer Pi in the terminal first')
+    : waiting ? (inlineQuestion ? 'Answer the question above to continue' : 'Answer '+agentLabel+' in the terminal first')
     : preparing ? 'Preparing attachments…'
-    : running ? (flags.queue ? 'Queue a follow-up or redirect Pi now.' : 'Pi is working')
+    : running ? (flags.queue ? 'Queue a follow-up or redirect '+agentLabel+' now.' : agentLabel+' is working')
     : s.pending ? 'Resolve the previous message first'
     : s.tooLong ? 'Message is over 64 KiB'
     : s.promptHistoryIndex>=0 ? 'History '+(s.promptHistoryIndex+1)+' of '+(s.promptHistory?.length || 0)+' · Esc restores your draft' : ''
@@ -271,10 +291,16 @@
     return true
   }
 
-  async function submit() {
+  async function submit(next = false) {
     if (!$chat.canSend || preparing) return
     stickToBottom = true
-    await chat.send()
+    const sending = $chat.draft
+    const from = sessionName
+    const accepted = await chat.send()
+    if (accepted) undeliveredPrompts.sent(from, sending)
+    // Move on only once Pi has taken the message; if it did not, stay here so
+    // the owner sees why.
+    if (next === true && accepted && !disposed) { onSendNext(from); return }
     await tick()
     autoGrow()
   }
@@ -299,6 +325,14 @@
       if((older || newer) && s.promptHistory?.length){e.preventDefault();recallPrompt(older?'older':'newer');return}
     }
     if (e.key !== 'Enter' || e.isComposing) return
+    // Alt+Enter = send, then open the next session that needs you.
+    // Only when the button would show: while Pi works a message queues or
+    // redirects it, and the owner should stay to see what happens.
+    if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      e.preventDefault()
+      if (nextSession && !queueInsteadOfStop && !running) submit(true)
+      return
+    }
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
     // Touch keyboards: Enter is a newline; send with the button. Desktop:
     // Enter sends, Shift+Enter is a newline. Cmd/Ctrl+Enter always sends.
@@ -349,6 +383,32 @@
     if(!disposed&&failures.length)chat.showError([...new Set(failures)].join(' '))
   }
   export function insertText(text) {chat.setDraft($chat.draft+text);tick().then(()=>inputEl?.focus())}
+
+  // A first prompt DevX could not deliver to this session waits in
+  // undeliveredPrompts; show it once the chat can take a draft, and only in an
+  // empty box.
+  // A handed-back prompt DevX could not confirm may already be in Pi's queue
+  // or conversation: say so before the owner sends it again.
+  let undeliveredWarning = false
+  function takeUndelivered() {
+    if ($chat.binding && undeliveredPrompts.takeBack(sessionName, $chat.draft)) {
+      chat.setDraft('')
+      undeliveredWarning = false
+      tick().then(autoGrow)
+      return
+    }
+    const waiting = undeliveredPrompts.get(sessionName)
+    if (!waiting || !$chat.binding || $chat.draft) return
+    undeliveredWarning = undeliveredPrompts.unconfirmed(sessionName)
+    chat.setDraft(waiting)
+    undeliveredPrompts.clear(sessionName)
+    tick().then(autoGrow)
+  }
+  const handleUndelivered = event => { if (event.detail?.name === sessionName) takeUndelivered() }
+  // Once when the chat is first ready, then only on the event: re-running on
+  // every change would refill the box the moment the owner sends or clears it.
+  let tookOnBinding = false
+  $: if ($chat.binding && !tookOnBinding) { tookOnBinding = true; takeUndelivered() }
   function chooseFiles(event){const files=Array.from(event.currentTarget.files || []);event.currentTarget.value='';actionsOpen=false;addFiles(files)}
   function handlePaste(event){
     const files=Array.from(event.clipboardData?.files || [])
@@ -422,16 +482,8 @@
     if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}
     else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}
   }
-  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';modelQuery='';modelProvider=snap?.model?.split('/')[0] || '';settingsOpen=true;if(!s.catalog)chat.loadCatalog();tick().then(()=>(settingsElement?.querySelector('input[type=search]') || settingsElement?.querySelector('select,button'))?.focus())}
+  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';settingsOpen=true;chat.loadCatalog()}
   function closeSettings(){settingsGeneration++;settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
-  function settingsKeydown(event){
-    if(event.key==='Escape'){event.preventDefault();closeSettings();return}
-    if(event.key!=='Tab')return
-    const buttons=Array.from(settingsElement?.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled])')||[])
-    const first=buttons[0],last=buttons.at(-1)
-    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}
-    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
-  }
   async function applySettings(){
     const binding={...$chat.binding}, generation=settingsGeneration
     const requested={model:chosenModel,thinking:chosenThinking}
@@ -480,6 +532,7 @@
     document.addEventListener('visibilitychange', handleVisibility)
     window.addEventListener('storage', handleHistoryStorage)
     window.addEventListener('pagehide', handlePageHide)
+    window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
     if (navigator.onLine === false) chat.offline()
@@ -489,8 +542,9 @@
   onDestroy(() => {
     disposed = true
     clearInterval(artifactTimer)
-    if (artifactViewerID) onViewerClosed()
+    if (artifactViewerID || localViewer) onViewerClosed()
     if (typeof window !== 'undefined') window.removeEventListener('focus', wakeArtifacts)
+    if (typeof window !== 'undefined') window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', wakeArtifacts)
     clearTimeout(copyTimer)
     chat.destroy()
@@ -517,9 +571,23 @@
   {#if !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
+  {@const files=!user && !streaming ? replyFiles(text) : []}
+  {#if files.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Linked files">{#each files as file (file.id)}
+    <button type="button" class="chat-artifact-card" title={file.localFile} aria-label={'View file: '+file.title} on:click={()=>openLocalFile(files,file.id)}>
+      <ArtifactThumbnail artifact={file} compact />
+      <span class="chat-artifact-caption"><span class="truncate font-medium">{file.title}</span><span class="text-[11px] text-gray-400 truncate">{file.file}</span></span>
+    </button>
+  {/each}</div>{/if}
 {/snippet}
 
 {#snippet compactLink(token)}
+  {@const localPath=localFilePath(token.href)}
+  {#if localPath}
+    {@const name=localPath.split('/').pop()}
+    {#if localFileQuery && isPreviewableFile(localPath)}
+      <button type="button" class="chat-link" title={localPath} aria-label={'Open file: '+name} on:click={event=>openLinkedFile(event.currentTarget,localPath,token.text)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{token.text && !/^file:\/\//i.test(token.text) ? token.text : name}</span></button>
+    {:else}<code class="font-mono px-1.5 py-0.5 rounded-md bg-white/[0.06] text-gray-100 text-[0.875em] break-words" title={localPath}>{token.text && !/^file:\/\//i.test(token.text) ? token.text : name}</code>{/if}
+  {:else}
   {@const link=presentedLink(token)}
   {@const artifact=artifactForHref(token.href,artifacts,artifactOrigin)}
   {#if artifact}
@@ -532,6 +600,7 @@
       </span><span class="chat-link-label">{link.label}</span>
     </a>
   {:else}{token.text}{/if}
+  {/if}
 {/snippet}
 
 {#snippet inline(tokens)}
@@ -607,7 +676,7 @@
   {#if copyErrorKey === `message:${key}`}<p class="text-[13px] text-amber-200 mb-2" role="alert">Couldn’t copy. Select the message text to copy manually.</p>{/if}
 {/snippet}
 
-<section class="chat-pane relative flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="Pi chat for {sessionName}">
+<section class="chat-pane relative flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="{agentLabel} chat for {sessionName}">
   <span class="sr-only" role="status" aria-live="polite">{copyNotice}</span>
   <span class="sr-only" role="status" aria-live="polite">{historyNotice}</span>
   <!-- A single toolbar responds to the pane width, including split views. -->
@@ -624,13 +693,13 @@
     {:else}
       {#if snap?.model}
         {#if flags.models || flags.thinking}
-          <button type="button" aria-label="Session settings" aria-haspopup="dialog" aria-expanded={settingsOpen} title={headerModel+' · Pi provider: '+currentPiProvider+(snap.thinking_level ? ' · '+snap.thinking_level : '')} class="toolbar-model" on:click={openSettings}>
+          <button type="button" aria-label="Session settings" aria-haspopup="dialog" aria-expanded={settingsOpen} title={headerModel+(isPi ? ' · Pi provider: '+currentPiProvider : '')+(snap.thinking_level ? ' · '+snap.thinking_level : '')} class="toolbar-model" on:click={openSettings}>
             <span class="model-family">{modelVersion ? modelVersion[1] : compactModel}</span>{#if modelVersion}<span class="model-version">{' '+modelVersion[2]}</span>{/if}
             {#if snap.thinking_level && snap.thinking_level!=='off'}<span class="model-effort">{snap.thinking_level}</span>{/if}
             <svg class="model-chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4" /></svg>
           </button>
         {:else}<div class="toolbar-model" title={headerModel}><span class="model-family">{modelVersion ? modelVersion[1] : compactModel}</span>{#if modelVersion}<span class="model-version">{' '+modelVersion[2]}</span>{/if}</div>{/if}
-      {:else}<span class="toolbar-model text-gray-400">Pi</span>{/if}
+      {:else}<span class="toolbar-model text-gray-400">{agentLabel}</span>{/if}
       <span class="toolbar-spacer"></span>
       {#if subagentFeed}
         <button bind:this={subagentsButton} type="button" aria-label="Subagents" aria-description={subagentSummary} title={'Subagents · '+subagentSummary} aria-expanded={subagentsOpen} aria-haspopup="dialog" class="toolbar-agents" class:has-failures={subagentFailures>0} on:click={event=>openSubagents(event.currentTarget)}>
@@ -658,7 +727,7 @@
     {#if searchOpen}
       <section class="toolbar-search-results" aria-label="Search loaded history">
         <p class="text-[12px] text-gray-500 p-2">Searches loaded messages, showing up to 100 matches. Load earlier messages to search more.</p>
-        {#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 px-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':'Pi'} · {message.text.slice(0,160)}</button>{/each}
+        {#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 px-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':agentLabel} · {message.text.slice(0,160)}</button>{/each}
         {#if searchQuery.trim() && !searchResults.length}<p class="text-[14px] text-gray-400 p-2">No matches in loaded messages.</p>{/if}
       </section>
     {/if}
@@ -666,7 +735,7 @@
 
   {#if snap?.read_only}<div class="shrink-0 px-4 py-2 text-[13px] text-gray-400 border-b border-white/10" role="status">Agent conversation · Read only. Use Terminal or the agent controls to send messages.</div>{/if}
 
-  {#if s.connected && snap && (!snap.capabilities || !flags.runtime_updates) && !snap.read_only}
+  {#if s.connected && snap && isPi && (!snap.capabilities || !flags.runtime_updates) && !snap.read_only}
     <div role="status" aria-label="Pi connection update" class="shrink-0 px-4 py-3 text-[13px] text-amber-200 bg-amber-950/20 border-y border-amber-900/30">
       {#if snap.bridge_update?.state==='manual'}{snap.bridge_update.reason}
       {:else}This Pi connection needs an update for {!flags.commands ? 'slash commands, editable queues and automatic bridge updates' : !flags.queue_edit ? 'editable queues and automatic bridge updates' : 'automatic bridge updates'}. When its current turn finishes, exit Pi normally and resume with <code>devx pi --continue</code>, then refresh. This loads the updater for future bridge changes.{/if}
@@ -698,7 +767,7 @@
       on:scroll={handleScroll}
       class="h-full overflow-y-auto overscroll-contain px-4 py-6 text-[16px] leading-[1.6]"
       role="log"
-      aria-label="Pi conversation"
+      aria-label="{agentLabel} conversation"
       aria-live="off"
     >
       <div class="max-w-[44rem] mx-auto space-y-6 {items.length === 0 && !s.echo ? 'h-full' : ''}">
@@ -721,12 +790,12 @@
         {#if items.length === 0 && !s.echo}
           <div class="h-full flex flex-col items-center justify-center text-center gap-2 text-gray-500 px-6">
             {#if s.phase === 'unavailable'}
-              <p class="text-[16px] text-gray-300">No chat-enabled Pi in this window.</p>
+              <p class="text-[16px] text-gray-300">No chat-enabled agent in this window.</p>
               <p class="text-[14px]">Start one with <code class="text-cyan-300">devx pi</code>, or use the terminal.</p>
             {:else if s.phase === 'connecting' && !snap}
-              <p class="text-[16px]">Connecting to Pi…</p>
+              <p class="text-[16px]">Connecting to {agentLabel}…</p>
             {:else}
-              <p class="text-[16px] text-gray-300">Ask Pi anything.</p>
+              <p class="text-[16px] text-gray-300">Ask {agentLabel} anything.</p>
             {/if}
           </div>
         {/if}
@@ -819,7 +888,7 @@
               {@render messageFooter(item.message,item.id,false)}
             </article>
           {:else if item.message.text}
-            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="Pi response" data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
+            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="{agentLabel} response" data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
               <div data-message-text>{@render markdown(item.message.text, item.id)}</div>{@render messageArtifactCards(item.message.text,false,item.message.streaming)}
               {@render messageFooter(item.message, item.id, false)}
             </article>
@@ -827,10 +896,10 @@
         {/each}
 
         {#if inlineQuestion}
-          <section bind:this={questionElement} tabindex="-1" aria-label="Pi question" class="rounded-2xl border border-amber-800/50 bg-amber-950/15 p-4 space-y-3">
+          <section bind:this={questionElement} tabindex="-1" aria-label="{agentLabel} question" class="rounded-2xl border border-amber-800/50 bg-amber-950/15 p-4 space-y-3">
             <h3 class="text-[16px] font-medium" role="status">{inlineQuestion.title}</h3>
             {#if inlineQuestion.message}<p class="text-[14px] whitespace-pre-wrap break-words text-gray-300">{inlineQuestion.message}</p>{/if}
-            {#if s.answeredPromptId===inlineQuestion.id}<p role="status" class="text-[14px] text-gray-400">Answer sent. Waiting for Pi…</p>
+            {#if s.answeredPromptId===inlineQuestion.id}<p role="status" class="text-[14px] text-gray-400">Answer sent. Waiting for {agentLabel}…</p>
             {:else if inlineQuestion.kind==='confirm'}
               <div class="flex flex-wrap gap-2"><button type="button" class="min-h-[44px] px-5 rounded-xl bg-gray-100 text-gray-900 disabled:opacity-40" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.answer(inlineQuestion.id,true)}>Confirm</button><button type="button" class="min-h-[44px] px-4 rounded-xl border border-white/15 disabled:opacity-40" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.answer(inlineQuestion.id,false)}>Cancel</button></div>
             {:else if inlineQuestion.kind==='select'}
@@ -872,7 +941,7 @@
   </div>
 
   {#if activity}
-    <div class="shrink-0 px-4 pb-2 pt-2" aria-label="Pi activity">
+    <div class="shrink-0 px-4 pb-2 pt-2" aria-label="{agentLabel} activity">
       <div class="max-w-[44rem] mx-auto flex items-center gap-2 text-[14px] leading-6 text-gray-400 min-w-0">
         <span class="w-1.5 h-1.5 rounded-full bg-gray-400 motion-safe:animate-pulse shrink-0" aria-hidden="true"></span>
         <span role="status" aria-live="polite">{activityLabel}</span>
@@ -883,7 +952,7 @@
 
   {#if waiting && !inlineQuestion}
     <div class="flex items-center gap-2 px-4 py-2.5 text-[14px] leading-[1.45] bg-amber-950/25 border-t border-amber-900/40 text-amber-200 shrink-0" role="status">
-      <span class="flex-1 min-w-0 break-words">Pi is waiting: {snap.waiting?.title || 'input needed'}</span>
+      <span class="flex-1 min-w-0 break-words">{agentLabel} is waiting: {snap.waiting?.title || 'input needed'}</span>
       <button type="button" class="shrink-0 underline underline-offset-2" on:click={() => onTerminal?.()}>Answer in terminal</button>
     </div>
   {/if}
@@ -892,9 +961,9 @@
     <div class="px-4 py-2.5 text-[14px] leading-[1.45] bg-amber-950/25 border-t border-amber-900/40 text-amber-200 shrink-0" role="alert">
       <p class="break-words">
         {#if s.pending.instanceChanged}
-          Not sure Pi got your last message — that Pi has restarted, so it can't be checked. Check Terminal before sending it again.
+          Not sure {agentLabel} got your last message — that {agentLabel} has restarted, so it can't be checked. Check Terminal before sending it again.
         {:else}
-          Not sure Pi got your last message yet. Check Terminal before sending it again; it won't be retried automatically.
+          Not sure {agentLabel} got your last message yet. Check Terminal before sending it again; it won't be retried automatically.
         {/if}
       </p>
       <div class="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
@@ -908,7 +977,7 @@
 
   {#if s.commandResult}<div role="status" class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10 max-h-40 overflow-auto"><pre class="whitespace-pre-wrap break-words font-sans">{s.commandResult}</pre><button type="button" aria-label="Dismiss command result" class="min-h-[44px] underline" on:click={()=>chat.clearCommandResult()}>Dismiss result</button></div>{/if}
   {#if s.commandHandoff}<div class="shrink-0 px-4 py-3 text-[14px] border-t border-white/10"><p>This command needs Terminal: <code class="break-all">{s.commandHandoff}</code></p><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>onTerminal?.()}>Open in Terminal</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.clearCommandResult()}>Cancel</button></div>{/if}
-  {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure Pi finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
+  {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure {agentLabel} finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
   {#if flags.queue_edit && (followups.length || queueEdit)}
     <section aria-label="Queued messages" class="shrink-0 px-4 py-2 border-t border-white/10 text-[13px] max-h-[45vh] overflow-auto">
       <details bind:open={queueOpen}>
@@ -946,7 +1015,7 @@
   {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Redirect delivery ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'}</span><br />{queued.text}</p>{/each}</details>{/if}
   {#if s.attachments.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each s.attachments as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
   {#if paletteVisible}
-    <div aria-label="Pi commands" class="shrink-0 px-3 py-2 border-t border-white/10 max-h-64 overflow-auto">
+    <div aria-label="{agentLabel} commands" class="shrink-0 px-3 py-2 border-t border-white/10 max-h-64 overflow-auto">
       <div class="flex items-center justify-between"><span class="text-[13px] text-gray-400">Commands · ↑↓ to browse · Tab to complete</span><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close commands" on:click={()=>{commandsOpen=false;paletteHidden=true}}>×</button></div>
       {#if s.catalogLoading}<p class="text-[14px]">Loading commands…</p>
       {:else if s.catalogError}<p class="text-[14px] text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] underline" on:click={()=>chat.loadCatalog()}>Try again</button>
@@ -968,7 +1037,7 @@
   {#if selectedHelp && !paletteVisible}
     <div id={commandListId+'-docs'} aria-label="Command documentation" class="shrink-0 px-4 py-3 border-t border-white/10 text-[13px] max-h-40 overflow-auto">
       <code class="text-gray-200 break-words">{selectedHelp.usage || '/'+selectedHelp.name}</code>
-      <p class="text-gray-400 mt-1 whitespace-pre-wrap break-words">{selectedHelp.description || 'Run this command in Pi.'}</p>
+      <p class="text-gray-400 mt-1 whitespace-pre-wrap break-words">{selectedHelp.description || 'Run this command in '+agentLabel+'.'}</p>
       {#if !selectedHelp.native}<p class="text-amber-200 mt-1">This command opens in Terminal.</p>{/if}
     </div>
   {/if}
@@ -981,11 +1050,11 @@
   <!-- Composer -->
   <form
     class="shrink-0 bg-[#0a0e1a] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
-    on:submit|preventDefault={submit}
+    on:submit|preventDefault={() => submit()}
   >
     <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing}>
       <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
-      <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} tabindex="0" role="combobox" aria-label="Message Pi" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
+      <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}
         <section bind:this={composerLinkElement} role="dialog" aria-modal="false" aria-label="Link options" tabindex="-1" on:keydown={composerLinkKeydown} class="absolute left-0 right-0 bottom-full z-40 mb-2 p-2 rounded-xl border border-white/10 bg-[#1c2638] shadow-xl">
           <p class="px-2 py-1 text-[12px] text-gray-400 break-all max-h-20 overflow-auto">{composerLink.raw}</p>
@@ -1002,6 +1071,18 @@
         </button>
       {/if}
     </div>
+    {#if undeliveredWarning && s.draft}
+      <div class="max-w-[44rem] mx-auto flex items-center justify-between gap-2 pt-1.5 text-[12px] text-amber-300/90">
+        <span>This may already have been sent. Check the conversation before sending it again.</span>
+        <button type="button" on:click={() => undeliveredWarning = false} aria-label="dismiss may-already-have-been-sent warning" class="shrink-0 min-h-[44px] sm:min-h-0 px-2 text-amber-500 hover:text-amber-200">×</button>
+      </div>
+    {/if}
+    {#if nextSession && s.canSend && !preparing && !queueInsteadOfStop}
+      <div class="max-w-[44rem] mx-auto flex justify-end pt-1.5">
+        <button type="button" on:click={() => submit(true)} aria-label={nextLabel} title={`${nextLabel} (Alt+Enter)`}
+          class="min-h-[44px] sm:min-h-0 max-w-full truncate px-3 sm:py-1 rounded-full border border-amber-500/30 text-[12px] text-amber-200 hover:text-amber-50 hover:border-amber-400/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">Send + next: {nextSession.display_name || nextSession.name}</button>
+      </div>
+    {/if}
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
   </form>
   {#if promptHistoryOpen}
@@ -1072,38 +1153,22 @@
   {#if settingsOpen}
     <div class="absolute inset-0 z-50 flex items-start justify-start p-3 pt-16 sm:p-4 sm:pt-16 bg-black/30">
       <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeSettings}></button>
-      <section bind:this={settingsElement} on:keydown={settingsKeydown} tabindex="-1" class="relative flex w-full max-w-[420px] max-h-full min-h-0 overflow-hidden rounded-2xl border border-white/10 bg-[#1c1c1f] shadow-2xl" role="dialog" aria-modal="true" aria-label="Session settings">
-        {#if flags.models && modelProviders.length}
-          <nav aria-label="Model providers" class="shrink-0 w-[52px] flex flex-col items-center gap-1 overflow-y-auto bg-black/25 py-3 border-r border-white/5">
-            {#each modelProviders as provider}
-              <button type="button" aria-label={'Provider '+providerLabel(provider)} aria-pressed={activeProvider===provider && !modelQuery.trim()} aria-description={'Pi provider '+provider} title={providerLabel(provider)+' · '+provider} class={'relative shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(activeProvider===provider && !modelQuery.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{modelProvider=provider;modelQuery=''}}><img src={providerLogo(provider)} alt="" aria-hidden="true" class={'w-5 h-5 mx-auto brightness-0 invert '+(activeProvider===provider && !modelQuery.trim() ? 'opacity-100' : 'opacity-60')} />{#if provider==='anthropic-cli'}<span aria-hidden="true" class="absolute right-0 bottom-0 text-[8px] leading-3 px-0.5 rounded bg-[#303035] text-gray-300">CLI</span>{/if}</button>
-            {/each}
-          </nav>
-        {/if}
-        <div class="flex flex-col flex-1 min-w-0 min-h-0">
-          <header class="shrink-0 flex items-start gap-2 pl-4 pr-2 pt-3 pb-2">
-            <div class="flex-1 min-w-0"><h2 class="text-[15px] font-medium truncate">{modelQuery.trim() ? 'Search models' : flags.models ? providerLabel(activeProvider) || 'Models' : 'Model settings'}</h2><p aria-label="Pi provider" class="text-[11px] text-gray-400 break-all">{#if modelQuery.trim()}All Pi providers{:else}Pi provider: <code>{activeProvider || currentPiProvider}</code>{/if}</p><p aria-label="Pi version" class="text-[12px] text-gray-500 truncate">{s.catalog?.agent_version ? 'Pi '+s.catalog.agent_version : s.catalogLoading ? 'Reading Pi version…' : 'Pi · Version unavailable'}</p></div>
-            <button type="button" class="shrink-0 w-11 h-11 -mt-1 rounded-lg text-gray-400 hover:bg-white/5" aria-label="Close session settings" on:click={closeSettings}>×</button>
-          </header>
-          {#if flags.models}<div class="shrink-0 px-2 pb-2"><input type="search" aria-label="Search models" placeholder="Search models" bind:value={modelQuery} class="block w-full min-w-0 h-11 rounded-xl px-3 bg-white/[0.06] placeholder:text-gray-500 text-[16px] sm:text-[14px] outline-none focus:ring-1 focus:ring-white/25" /></div>{/if}
-          <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 pb-2">
+      <ModelPicker
+        bind:chosen={chosenModel}
+        models={s.catalog?.models || []}
+        current={snap?.model || ''}
+        showModels={flags.models}
+        {isPi}
+        detailLabel="{agentLabel} version"
+        detail={s.catalog?.agent_version ? (isPi ? 'Pi '+s.catalog.agent_version : s.catalog.agent_version) : s.catalogLoading ? 'Reading '+agentLabel+' version…' : agentLabel+' · Version unavailable'}
+        busy={!!(s.catalogLoading || s.catalogError)}
+        onClose={closeSettings}
+      >
+        <svelte:fragment slot="status">
             {#if s.catalogLoading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{/if}
             {#if s.catalogError}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{s.catalogError}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={()=>chat.loadCatalog()}>Try again</button>{/if}
-            {#if flags.models}
-              {#if modelQuery.trim()}<p class="px-2 pb-2 text-[12px] text-gray-400">Across all providers</p>{/if}
-              <fieldset class="min-w-0 border-0 p-0 m-0"><legend class="sr-only">Model</legend>
-                {#each visibleModels as model (model.provider+'/'+model.id)}
-                  <label class={'flex items-center gap-2.5 px-2 py-2 min-h-[44px] rounded-lg cursor-pointer hover:bg-white/5 '+(chosenModel===model.provider+'/'+model.id ? 'text-white' : 'text-gray-300')}>
-                    <input type="radio" aria-description={'Pi provider '+model.provider} name={commandListId+'-model'} aria-label={modelDisplayName(model)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosenModel} class="shrink-0 w-4 h-4 accent-white" />
-                    <span class="min-w-0 flex-1"><span class="block text-[14px] leading-5 break-words">{modelDisplayName(model)}</span>{#if modelQuery.trim()}<span class="block text-[11px] text-gray-500 break-words">{providerLabel(model.provider)} · <code>{model.provider}</code></span>{/if}</span>
-                    {#if model.provider+'/'+model.id===snap?.model}<span class="shrink-0 text-[10px] text-gray-500">Current</span>{/if}
-                  </label>
-                {/each}
-              </fieldset>
-              {#if !visibleModels.length && !s.catalogLoading && !s.catalogError}<p role="status" class="px-3 py-6 text-[13px] text-gray-400">{modelQuery.trim() ? 'No models found' : 'No models available'}</p>{/if}
-            {/if}
-          </div>
-          <footer class="shrink-0 border-t border-white/10 p-3 space-y-2">
+        </svelte:fragment>
+        <svelte:fragment slot="footer">
             <div aria-label="Model controls" class="flex items-center justify-between gap-2">
               {#if flags.thinking && s.catalog?.thinking_levels?.length}
                 <label class="flex items-center flex-1 min-w-0 gap-2 text-[12px] text-gray-400">Effort
@@ -1115,18 +1180,20 @@
               {:else}<span class="text-[12px] text-gray-500">Model</span>{/if}
               <button type="button" aria-label="Apply settings" class="shrink-0 min-h-[44px] px-3 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog || (flags.models && !s.catalog.models?.some(model=>model.provider+'/'+model.id===chosenModel))} on:click={applySettings}>Apply</button>
             </div>
-            {#if snap?.state!=='idle'}<p class="text-[11px] text-gray-500">Available when Pi is idle</p>{/if}
+            {#if snap?.state!=='idle'}<p class="text-[11px] text-gray-500">Available when {agentLabel} is idle</p>{/if}
             {#if s.controlPending}<p role="status" class="text-[12px] text-gray-400">Applying settings…</p>{/if}
             {#if s.error}<p role="alert" class="text-[13px] text-amber-200 break-words">{s.error}</p>{/if}
-          </footer>
-        </div>
-      </section>
+        </svelte:fragment>
+      </ModelPicker>
     </div>
   {/if}
 </section>
 
 {#if artifactViewerID}
   <ArtifactViewer {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
+{/if}
+{#if localViewer}
+  <ArtifactViewer {sessionName} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
 {/if}
 
 <style>

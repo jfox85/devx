@@ -16,5 +16,5 @@ const cerebras = new URL('../../assets/providers/cerebras.svg', import.meta.url)
 const kimi = new URL('../../assets/providers/kimi.svg', import.meta.url).href
 const minimax = new URL('../../assets/providers/minimax.svg', import.meta.url).href
 const generic = new URL('../../assets/providers/generic.svg', import.meta.url).href
-const logos={anthropic:claude,'anthropic-cli':claude,openai,'openai-codex':openai,'azure-openai-responses':openai,google:gemini,'google-gemini-cli':gemini,'google-antigravity':gemini,'github-copilot':copilot,xai:grok,openrouter,mistral,groq,'amazon-bedrock':bedrock,ollama,deepseek,qwen,'vercel-ai-gateway':vercel,cerebras,'kimi-coding':kimi,kimi,minimax}
+const logos={anthropic:claude,'anthropic-cli':claude,openai,'openai-codex':openai,'azure-openai-responses':openai,google:gemini,'google-gemini-cli':gemini,'google-antigravity':gemini,agy:gemini,'github-copilot':copilot,xai:grok,openrouter,mistral,groq,'amazon-bedrock':bedrock,ollama,deepseek,qwen,'vercel-ai-gateway':vercel,cerebras,'kimi-coding':kimi,kimi,minimax}
 export const providerLogo = provider => Object.hasOwn(logos, provider) ? logos[provider] : generic

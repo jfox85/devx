@@ -323,3 +323,20 @@ it('does not retain an evicted in-progress tool row after the turn settles',asyn
  expect(f.state.messages.some(message=>message.streaming)).toBe(false)
  f.controller.destroy()
 })
+
+describe('live catalog changes',()=>{
+ it('reloads commands when the bridge reports a new catalog revision',async()=>{
+  let commands=[{name:'help',description:'Help',native:true}]
+  const t=fixture(req=>json(req.path.endsWith('capabilities')?{...catalog,commands}:{request_id:req.body?.request_id,state:'accepted'}),{catalog_revision:1})
+  await flush()
+  expect(t.state.catalog.commands.map(c=>c.name)).toEqual(['help'])
+  const loads=()=>t.fetch.calls.filter(c=>c.path.endsWith('capabilities')).length
+  const before=loads()
+  t.ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities:flags,catalog_revision:1}));await flush()
+  expect(loads()).toBe(before)
+  commands=[...commands,{name:'compact',description:'Compact',native:true}]
+  t.ES.instances[0].emit('snapshot',snapshot({revision:4,capabilities:flags,catalog_revision:2}));await flush()
+  expect(loads()).toBe(before+1)
+  expect(t.state.catalog.commands.map(c=>c.name)).toEqual(['help','compact'])
+ })
+})

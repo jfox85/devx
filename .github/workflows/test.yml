@@ -53,7 +53,7 @@ jobs:
 
   test-macos:
     name: Test macOS
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     
     steps:
     - name: Checkout code

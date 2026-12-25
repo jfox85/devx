@@ -17,27 +17,79 @@ import (
 )
 
 type Session struct {
-	Name               string            `json:"name"`
-	ProjectAlias       string            `json:"project_alias,omitempty"` // Reference to project in registry
-	ProjectPath        string            `json:"project_path,omitempty"`  // Resolved project path
-	Branch             string            `json:"branch"`
-	Path               string            `json:"path"`
-	Ports              map[string]int    `json:"ports"`
-	Routes             map[string]string `json:"routes,omitempty"`     // service -> hostname mapping
-	EditorPID          int               `json:"editor_pid,omitempty"` // PID of the editor process
-	AttentionFlag      bool              `json:"attention_flag,omitempty"`
-	AttentionReason    string            `json:"attention_reason,omitempty"` // "claude_done", "claude_stuck", "manual", etc.
-	AttentionSource    string            `json:"attention_source,omitempty"`
-	AttentionTime      time.Time         `json:"attention_time,omitempty"`
-	DisplayName        string            `json:"display_name,omitempty"`
-	Pinned             bool              `json:"pinned,omitempty"`
-	LastAttached       time.Time         `json:"last_attached,omitempty"`
-	LastArtifactSeenAt time.Time         `json:"last_artifact_seen_at,omitempty"`
-	LastReviewedAt     time.Time         `json:"last_reviewed_at,omitempty"`
-	Review             *SessionReview    `json:"review,omitempty"`
-	CreatedAt          time.Time         `json:"created_at"`
-	UpdatedAt          time.Time         `json:"updated_at"`
-	Target             TargetMeta        `json:"target,omitempty"`
+	Name            string            `json:"name"`
+	ProjectAlias    string            `json:"project_alias,omitempty"` // Reference to project in registry
+	ProjectPath     string            `json:"project_path,omitempty"`  // Resolved project path
+	Branch          string            `json:"branch"`
+	Path            string            `json:"path"`
+	Ports           map[string]int    `json:"ports"`
+	Routes          map[string]string `json:"routes,omitempty"`     // service -> hostname mapping
+	EditorPID       int               `json:"editor_pid,omitempty"` // PID of the editor process
+	AttentionFlag   bool              `json:"attention_flag,omitempty"`
+	AttentionReason string            `json:"attention_reason,omitempty"` // "claude_done", "claude_stuck", "manual", etc.
+	AttentionSource string            `json:"attention_source,omitempty"`
+	AttentionTime   time.Time         `json:"attention_time,omitempty"`
+	// AttentionKind says why the session is flagged (see attention.go). Empty
+	// on flags written by older builds; EffectiveAttentionKind infers it.
+	AttentionKind string `json:"attention_kind,omitempty"`
+	// AttentionKindAt is the AttentionTime the kind was recorded for. A build
+	// that predates kinds keeps the kind as an unknown field when it sets a
+	// newer flag, so the kind only counts while the two times match.
+	AttentionKindAt time.Time `json:"attention_kind_at,omitempty"`
+	// AttentionSeenAt is when the owner last opened a flagged session whose
+	// flag waits for an answer. Opening marks it seen without clearing it.
+	AttentionSeenAt time.Time `json:"attention_seen_at,omitempty"`
+	// WorkingSince is set while the session's agent is running a turn.
+	WorkingSince time.Time `json:"working_since,omitempty"`
+	// DoneAt is set when the owner (or a coordinating agent) filed the session
+	// as Done. The work stays on disk; new agent activity reopens it.
+	DoneAt time.Time `json:"done_at,omitempty"`
+	// DoneReason says why automatic filing filed the session ("PR merged").
+	// Empty when the owner filed it.
+	DoneReason string `json:"done_reason,omitempty"`
+	// AutoDone is "never" to keep the session out of automatic filing.
+	AutoDone string `json:"auto_done,omitempty"`
+	// SnoozedUntil hides the session from the main list until this time. A
+	// question, permission request, error or new turn ends it early.
+	SnoozedUntil time.Time `json:"snoozed_until,omitempty"`
+	// SnoozedSince is when the snooze was set. A question, permission request
+	// or error newer than this ends the snooze; an older one was snoozed over.
+	SnoozedSince time.Time `json:"snoozed_since,omitempty"`
+	// LastTurnAt is when the agent last started a turn. Unlike WorkingSince it
+	// is never cleared, so an undo can tell that the agent has acted since.
+	LastTurnAt time.Time `json:"last_turn_at,omitempty"`
+	// CloseRequestedAt is set while the session waits to be removed at the end
+	// of its agent's turn (see close.go).
+	CloseRequestedAt time.Time `json:"close_requested_at,omitempty"`
+	// ReturnedAt is when the owner brought the session back by hand: reopened
+	// it from Done, woke it from a snooze or kept it. Automatic filing counts
+	// it as activity; the sidebar does not.
+	ReturnedAt time.Time `json:"returned_at,omitempty"`
+	// HeldReview is a review request that a more urgent flag (a question,
+	// permission request or error) took the place of. It comes back when that
+	// flag is answered or dismissed.
+	HeldReview         *HeldAttention `json:"held_review,omitempty"`
+	DisplayName        string         `json:"display_name,omitempty"`
+	Pinned             bool           `json:"pinned,omitempty"`
+	LastAttached       time.Time      `json:"last_attached,omitempty"`
+	LastArtifactSeenAt time.Time      `json:"last_artifact_seen_at,omitempty"`
+	LastReviewedAt     time.Time      `json:"last_reviewed_at,omitempty"`
+	Review             *SessionReview `json:"review,omitempty"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
+	Target             TargetMeta     `json:"target,omitempty"`
+	// Agent is the coding agent chosen for the session's agent pane (see
+	// config.Agents); empty means the default at creation time. AgentYolo
+	// records that it was launched with permission prompts disabled.
+	Agent     string `json:"agent,omitempty"`
+	AgentYolo bool   `json:"agent_yolo,omitempty"`
+	// StartModel is the model chosen for the session's first agent launch.
+	// It is dropped once used: later launches resume the conversation, which
+	// remembers its own model, including one the owner switched to.
+	StartModel string `json:"start_model,omitempty"`
+	// HandoffFrom names the session whose agent wrote the prompt this
+	// session was started with.
+	HandoffFrom string `json:"handoff_from,omitempty"`
 	// ManagedAgent records the MCP-managed Pi agent adopted into this normal
 	// (human-created) session via `devx agent adopt`. Unlike LocalOnly it
 	// changes nothing about routing, ports or services.
@@ -45,6 +97,12 @@ type Session struct {
 	// LocalOnly marks a managed-agent session that must never be routed or
 	// published (see localonly.go).
 	LocalOnly *LocalOnlyMeta `json:"local_only,omitempty"`
+	// WorkDir is set only for sessions of a no-worktree project (see
+	// noworktree.go). The session runs in WorkDir (the project directory,
+	// shared by every session of that project) while Path is the session's
+	// private DevX state directory holding .tmuxp.yaml, artifacts and Pi Chat
+	// runtime files. DevX never deletes WorkDir.
+	WorkDir string `json:"work_dir,omitempty"`
 	// InstanceID identifies this session record, independent of its name,
 	// path and timestamps: a session removed and recreated with the same
 	// name and path gets a new one. It is assigned when the record is
@@ -482,6 +540,11 @@ func (s *SessionStore) RemoveSession(name string) error {
 	})
 }
 
+// LoadRegistry is an alias for LoadSessions for compatibility
+func LoadRegistry() (*SessionStore, error) {
+	return LoadSessions()
+}
+
 // ClearRegistry removes all sessions and clears the sessions file
 func ClearRegistry() error {
 	store := &SessionStore{
@@ -490,6 +553,83 @@ func ClearRegistry() error {
 	}
 	// Freshly constructed empty store with no updates to lose -> Overwrite is safe.
 	return store.Overwrite()
+}
+
+// RemoveSession removes a single session completely (helper for commands)
+func RemoveSession(name string, sess *Session) error {
+	// Terminate editor if it's running
+	_ = TerminateEditor(name) // Don't fail on editor termination errors
+
+	// Kill tmux session if it exists
+	_ = killTmuxSession(name) // Don't fail on tmux errors
+
+	if sess.IsNoWorktree() {
+		// Only the private state directory goes; the shared work dir stays.
+		return RemoveNoWorktreeState(sess)
+	}
+
+	// Remove git worktree
+	_ = removeGitWorktree(sess.Path) // Don't fail on worktree errors
+
+	return nil
+}
+
+func killTmuxSession(sessionName string) error {
+	// Check if tmux is available
+	if _, err := exec.LookPath("tmux"); err != nil {
+		return nil // tmux not available, skip
+	}
+
+	// Try to kill the session
+	// "=name" forces exact matching so "/" in session names is not treated as a
+	// pane separator in tmux target syntax.
+	cmd := exec.Command("tmux", "kill-session", "-t", "="+sessionName)
+	err := cmd.Run()
+
+	// Don't treat "session not found" as an error
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+			return nil // session doesn't exist, which is fine
+		}
+		return err
+	}
+
+	fmt.Printf("Killed tmux session '%s'\n", sessionName)
+	return nil
+}
+
+func removeGitWorktree(worktreePath string) error {
+	// Check if worktree exists
+	if _, err := os.Stat(worktreePath); os.IsNotExist(err) {
+		return nil // already removed
+	}
+
+	// Use git worktree remove command with --force flag
+	cmd := exec.Command("git", "worktree", "remove", "--force", worktreePath)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		// If git command fails, try manual removal
+		if removeErr := os.RemoveAll(worktreePath); removeErr != nil {
+			return fmt.Errorf("failed to remove worktree: git error: %v; manual removal error: %v",
+				string(output), removeErr)
+		}
+		fmt.Printf("Manually removed worktree directory\n")
+	} else {
+		fmt.Printf("Removed git worktree\n")
+	}
+
+	return nil
+}
+
+// HeldAttention is a flag set aside while a more urgent one is shown.
+type HeldAttention struct {
+	Reason string    `json:"reason"`
+	Source string    `json:"source,omitempty"`
+	Time   time.Time `json:"time"`
+	SeenAt time.Time `json:"seen_at,omitempty"`
+	// Behind is a review request of the other sort (a handoff, or not) that
+	// waits behind this one.
+	Behind *HeldAttention `json:"behind,omitempty"`
 }
 
 func getSessionsPath() string {
@@ -503,22 +643,7 @@ func SetAttentionFlag(sessionName, reason string) error {
 
 // SetAttentionFlagWithSource sets the attention flag with a structured source.
 func SetAttentionFlagWithSource(sessionName, reason, source string) error {
-	store, err := LoadSessions()
-	if err != nil {
-		return fmt.Errorf("failed to load sessions: %w", err)
-	}
-
-	_, exists := store.GetSession(sessionName)
-	if !exists {
-		return fmt.Errorf("session '%s' not found", sessionName)
-	}
-
-	return store.UpdateSession(sessionName, func(s *Session) {
-		s.AttentionFlag = true
-		s.AttentionReason = reason
-		s.AttentionSource = source
-		s.AttentionTime = time.Now()
-	})
+	return SetAttention(sessionName, reason, source, "")
 }
 
 // ClearAttentionFlag clears the attention flag for a session
@@ -533,11 +658,14 @@ func ClearAttentionFlag(sessionName string) error {
 		return fmt.Errorf("session '%s' not found", sessionName)
 	}
 
-	return store.UpdateSession(sessionName, func(s *Session) {
-		s.AttentionFlag = false
-		s.AttentionReason = ""
-		s.AttentionSource = ""
-		s.AttentionTime = time.Time{}
+	// Clearing a flag is housekeeping, not activity in the session, so it
+	// leaves UpdatedAt alone and writes nothing when there is no flag.
+	return updateSessionQuietlyIf(sessionName, func(s *Session) bool {
+		if !s.AttentionFlag {
+			return false
+		}
+		s.ResetAttention()
+		return true
 	})
 }
 
@@ -554,6 +682,17 @@ func GetCurrentSessionName() string {
 		return ""
 	}
 
+	// The pane a command runs in says which session it belongs to, wherever
+	// its shell has gone since: an agent often works in a folder that is, or
+	// is inside, another session's worktree.
+	if os.Getenv("TMUX") != "" && os.Getenv("TMUX_PANE") != "" {
+		for _, name := range currentTmuxSessionNames() {
+			if _, exists := store.Sessions[name]; exists {
+				return name
+			}
+		}
+	}
+
 	for name, sess := range store.Sessions {
 		if sess.Path == cwd {
 			return name
@@ -568,20 +707,37 @@ func GetCurrentSessionName() string {
 	}
 
 	// Check tmux session name if we're in tmux
-	if tmuxSession := os.Getenv("TMUX"); tmuxSession != "" {
-		// Try to get tmux session name
-		cmd := exec.Command("tmux", "display-message", "-p", "#{session_name}")
-		output, err := cmd.Output()
-		if err == nil {
-			sessionName := strings.TrimSpace(string(output))
-			// Check if this tmux session name matches any of our devx sessions
-			if _, exists := store.Sessions[sessionName]; exists {
-				return sessionName
+	if os.Getenv("TMUX") != "" {
+		for _, name := range currentTmuxSessionNames() {
+			if _, exists := store.Sessions[name]; exists {
+				return name
 			}
 		}
 	}
 
 	return ""
+}
+
+// currentTmuxSessionNames lists the names this pane's tmux session may have
+// in DevX, best first. An open web terminal adds a "<name>-web" session
+// grouped with the original, and tmux may then report the twin for a pane
+// both share; the group keeps the original's name.
+func currentTmuxSessionNames() []string {
+	args := []string{"display-message", "-p"}
+	if pane := os.Getenv("TMUX_PANE"); pane != "" {
+		// Ask about this pane, not whichever client was used last.
+		args = append(args, "-t", pane)
+	}
+	output, err := exec.Command("tmux", append(args, "#{session_name}|#{session_group}")...).Output()
+	if err != nil {
+		return nil
+	}
+	name, group, _ := strings.Cut(strings.TrimSpace(string(output)), "|")
+	names := []string{name}
+	if group != "" && group != name {
+		names = append(names, group)
+	}
+	return names
 }
 
 // AssignSlot assigns a numbered slot (1-9) to a session.

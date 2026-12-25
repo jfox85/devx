@@ -9,6 +9,9 @@ run() {
     DEVX_AUTO_CHECK_UPDATES=false "$binary" "$@"
 }
 cd "$sandbox"
+help=$(run --help)
+grep -Fq 'devx [command]' <<<"$help"
+grep -Eq '^[[:space:]]+session[[:space:]]' <<<"$help"
 for command in artifact agent ask; do
   run "$command" --help >/dev/null
 done

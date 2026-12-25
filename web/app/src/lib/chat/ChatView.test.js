@@ -62,7 +62,6 @@ function render(props = {}, handler = () => json({ request_id: 'req-1', state: '
       windowIndex: 0,
       initial: { available: true, binding: BINDING, snapshot: snapshot() },
       onTerminal,
-      deps: { fetch: fetchFn, EventSource: ES, localStorage: fakeStorage(), sessionStorage: fakeStorage(), uuid: () => 'req-1', logger: { warn() {} } },
       ...props,
       deps: {fetch:fetchFn,EventSource:ES,localStorage:fakeStorage(),sessionStorage:fakeStorage(),uuid:()=> 'req-1',logger:{warn(){}},...props.deps},
     },
@@ -106,6 +105,52 @@ describe('expanded ChatView', () => {
     ES.instances[0].emit('snapshot',snapshot({revision:3,capabilities,state:'waiting',waiting:{kind:'custom',title:'Custom interaction'}}));await flush()
     expect(byLabel(target,'Pi question')).toBeNull()
     expect(buttonByText(target,'Answer in terminal')).toBeTruthy()
+  })
+})
+
+describe('Antigravity ChatView', () => {
+  const capabilities={commands:true,questions:true,queue:false,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
+  const catalog={...BINDING,agent_version:'Antigravity 1.6.0',commands:[{name:'mode',description:'Switch agent mode',native:true,source:'devx'}],models:[{provider:'agy',id:'gemini-4-neon-high',name:'Gemini 4 Neon (High)'}],thinking_levels:[]}
+  it('labels the agent, answers a permission prompt and hides Pi-only controls',async()=>{
+    const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:2,capabilities,model:'agy/gemini-4-neon-high',state:'waiting',waiting:{id:'prompt-one',kind:'select',title:'Allow: echo hi',options:['Allow','Deny']}}));await flush()
+    expect(byLabel(target,'Message Antigravity')).toBeTruthy()
+    expect(byLabel(target,'Message Pi')).toBeNull()
+    expect(byLabel(target,'Antigravity question').textContent).toContain('Allow: echo hi')
+    // agy has no hot-updatable bridge; the Pi "needs an update" banner must not show.
+    expect(byLabel(target,'Pi connection update')).toBeNull()
+    const allow=[...target.querySelectorAll('input[type=radio]')].find(input=>input.value==='Allow')
+    allow.click();flushSync()
+    buttonByText(target,'Choose').click();await flush()
+    expect(fetchFn.calls.find(call=>call.method==='POST').body).toMatchObject({action:'answer',prompt_id:'prompt-one',value:'Allow'})
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:3,capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}));await flush()
+    type(byLabel(target,'Message Antigravity'),'follow up')
+    // No follow-up queue for agy: a busy agent offers Stop, never Queue.
+    expect(buttonByText(target,'Queue')).toBeFalsy()
+  })
+  it('turns local file links into previews and never into raw file:// hrefs',async()=>{
+    const {target,ES}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    const text='Wrote [Implementation plan](file:///Users/me/.gemini/antigravity-cli/brain/c1/implementation_plan.md) and saved file:///tmp/x.md. See [shot](file:///Users/me/w/shot.png) and [tool](file:///Users/me/w/tool.bin).'
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:2,capabilities,messages:[{id:'a1',role:'assistant',text}]}));await flush()
+    expect([...target.querySelectorAll('a')].some(a=>/^(file|devx-file):/i.test(a.getAttribute('href')||''))).toBe(false)
+    expect(target.textContent).not.toContain('](file:')
+    const link=byLabel(target,'Open file: implementation_plan.md')
+    expect(link.textContent).toContain('Implementation plan')
+    // An unpreviewable type stays a plain name.
+    expect(byLabel(target,'Open file: tool.bin')).toBeNull()
+    expect(target.textContent).toContain('tool')
+    const strip=byLabel(target,'Linked files')
+    expect([...strip.querySelectorAll('button')].map(b=>b.getAttribute('aria-label'))).toEqual(['View file: Implementation plan','View file: shot'])
+    const img=strip.querySelector('img')
+    const url=new URL(img.getAttribute('src'),'http://x')
+    expect(url.pathname).toBe('/api/pi-chat/file')
+    expect(Object.fromEntries(url.searchParams)).toEqual({name:'alpha',window:'0',instance:BINDING.instance,path:'/Users/me/w/shot.png'})
+    link.click();await flush()
+    expect(document.body.textContent).toContain('implementation_plan.md')
+    expect(document.querySelector('[aria-label="close viewer"]')).toBeTruthy()
+    // The inline chip opens the reply's whole file set.
+    expect(document.body.textContent).toContain('1/2')
+    expect(document.querySelector('[aria-label="next artifact"]')).toBeTruthy()
   })
 })
 
@@ -386,6 +431,23 @@ describe('compact model picker',()=>{
  async function ready(handler){const m=render({},handler || (req=>json(req.path.endsWith('capabilities')?{...BINDING,agent_version:'1.6.1',models,commands:[],thinking_levels:['off','low','medium','high']}:{request_id:req.body?.request_id,state:'accepted'})));m.ES.instances[0].emit('snapshot',snapshot({revision:2,model:'anthropic/opus',thinking_level:'medium',capabilities:{models:true,thinking:true}}));await flush();byLabel(m.target,'Session settings').click();await flush();return m}
  it('shows provider navigation, selected model rows and effort without issuing commands',async()=>{
   const m=await ready();expect(byLabel(m.target,'Model providers')).toBeTruthy();expect(byLabel(m.target,'Pi version').textContent).toBe('Pi 1.6.1');expect(byLabel(m.target,'Provider Anthropic').querySelector('img')).toBeTruthy();expect(byLabel(m.target,'Model controls').contains(buttonByText(m.target,'Apply'))).toBe(true);expect(byLabel(m.target,'Claude Opus · Anthropic').checked).toBe(true);expect(byLabel(m.target,'Search models')).toBeTruthy();expect(byLabel(m.target,'Thinking level').value).toBe('medium');byLabel(m.target,'Provider OpenAI').click();await flush();expect(byLabel(m.target,'GPT Codex · OpenAI')).toBeTruthy();expect(byLabel(m.target,'Claude Opus · Anthropic')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
+ })
+ it('refreshes the Pi catalog on reopen and finds new Claude and Astra models across providers',async()=>{
+  let available=models
+  const m=await ready(()=>json({...BINDING,models:available,commands:[],thinking_levels:['medium']}))
+  byLabel(m.target,'Close session settings').click();await flush()
+  const added=[
+   {provider:'anthropic-cli',id:'claude-opus-5-6',name:'Claude Opus 5.6'},
+   {provider:'anthropic-cli',id:'claude-sonnet-5-6',name:'Claude Sonnet 5.6'},
+   {provider:'openai-codex',id:'gpt-6.3-astra',name:'GPT-6.3 Astra'}
+  ]
+  available=[...models,...added]
+  byLabel(m.target,'Session settings').click();await flush()
+  for(const model of added){
+   type(byLabel(m.target,'Search models'),model.name);await flush()
+   expect(m.target.textContent).toContain(model.name)
+  }
+  expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
  })
  it('searches across providers, gives an empty state, and dismisses without applying the draft',async()=>{
   const m=await ready();type(byLabel(m.target,'Search models'),'codex');await flush();expect(byLabel(m.target,'GPT Codex · OpenAI')).toBeTruthy();type(byLabel(m.target,'Search models'),'no such model');await flush();expect(m.target.textContent).toContain('No models found');byLabel(m.target,'Close session settings').click();await flush();expect(m.target.querySelector('[role="dialog"]')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)

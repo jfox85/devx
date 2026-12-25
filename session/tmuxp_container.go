@@ -442,7 +442,19 @@ func writeGuardScript(dir, containerName, id string, before []string, cmd string
 		}
 		return writeNativePiGuard(dir, containerName, id, before, cmd, sessions[0])
 	}
-	parts := append(before, cmd)
+	// Other agents run inside the container. DevX itself is not installed in
+	// session images, so the agy wrapper becomes plain agy there (no DevX
+	// session-status hooks or worktree trust inside containers).
+	// agy Chat (devx agy chat) is host-only, so containers get the agy TUI
+	// with the same options.
+	if cmd == "devx agy chat" || strings.HasPrefix(cmd, "devx agy chat ") {
+		cmd = "agy" + strings.TrimPrefix(cmd, "devx agy chat")
+	} else if cmd == "devx agy" || strings.HasPrefix(cmd, "devx agy ") {
+		cmd = strings.TrimPrefix(cmd, "devx ")
+	}
+	// Group the pane command so its own || or ; (e.g. "codex resume --last ||
+	// codex") cannot run when the shell_command_before chain fails.
+	parts := append(before, "( "+cmd+" )")
 	inner := strings.Join(parts, " && ")
 
 	script := fmt.Sprintf(`#!/bin/bash

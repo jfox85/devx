@@ -272,6 +272,86 @@ Any configuration value can be overridden with environment variables using the `
 DEVX_BASEDOMAIN=custom.local devx config view
 ```
 
+### Coding agent per session
+
+Session templates can leave the agent pane to DevX instead of hard-coding a command:
+
+```yaml
+  - window_name: {{.AgentName}}
+    shell_command_before:
+      - cd {{.Path}}
+      - export SESSION_NAME={{.Name}}
+    panes:
+      - {{yamlQuote .AgentCommand}}
+```
+
+Pick the agent when creating a session (`--agent`, the **agent** menu in the web
+New Session form, or Tab in the TUI create view). `--yolo` (or "skip permission
+prompts") starts it without permission prompts where the agent has such a mode.
+
+| Agent | Command | `--yolo` adds |
+| --- | --- | --- |
+| `pi` (default) | `devx pi -c` | (none) |
+| `agy` | `devx agy -c` | `--dangerously-skip-permissions` |
+| `agy-chat` | `devx agy chat -c` | `--dangerously-skip-permissions` |
+| `codex` | `codex resume --last \|\| codex` | `--dangerously-bypass-approvals-and-sandbox` |
+| `claude` | `claude -c \|\| claude` | `--dangerously-skip-permissions` |
+
+Every command continues the worktree's latest conversation, or starts a new one.
+Choose a default with `default_agent: codex` (project or global config). Agent
+commands can only be changed in the owner's `~/.config/devx/config.yaml`, never
+in a project config:
+
+```yaml
+default_agent: pi
+agents:
+  pi:
+    command: pi -c                # override a built-in
+  opencode:                       # add one
+    label: OpenCode
+    command: opencode
+    yolo_command: opencode --yolo
+```
+
+`scripts/migrate-agent-template.py [--apply]` rewrites `devx pi -c` / `pi -c` panes in
+existing templates to `{{yamlQuote .AgentCommand}}`. Without `--apply` it only prints the diff.
+
+#### Antigravity (agy)
+
+`devx agy [agy options]` runs agy in the current session and adds two things:
+
+- It trusts the session worktree for that run only (agy `--settings`, never saved),
+  so new worktrees skip agy's folder-trust prompt.
+- It installs DevX hooks into `~/.gemini/config/hooks.json` (`devx agy init-hooks`
+  does the same by hand). The session is flagged "agy is waiting for your input"
+  when agy finishes a turn, and "agy has a question for you" when it asks. The
+  flag clears when the next turn starts. agy permission prompts have no hook, so
+  in the terminal UI they are not flagged; under `devx agy chat` the chat bridge
+  flags them as "agy needs your permission".
+
+`devx agy chat [-c] [--dangerously-skip-permissions]` (agent `agy-chat`) runs agy
+behind the web and desktop Chat view instead of the terminal UI. The pane runs
+`agy acp` (Agent Client Protocol) through a small Node bridge that serves the same
+local API as Pi Chat. You get streamed replies, tool calls, permission prompts
+(Allow/Deny in the chat, shown as "Needs you"), Stop, the model picker, `/mode
+<default|accept-edits|auto|plan>`, `/new`, and agy's own slash commands. `-c`
+reopens the worktree's latest agy conversation, history included. Only one process
+owns the conversation at a time: press `t` in the pane to switch to the agy
+terminal UI on the same conversation, and quit it to return to Chat. Press `q` to
+quit. Chat needs Node.js on PATH. It works for host sessions only; container
+sessions run the agy terminal UI instead. Pi-only features (follow-up queue,
+thinking-level picker, subagents panel) are hidden for agy. Choose the model's
+effort level by picking a High, Medium or Low model. To switch models, click the
+model name at the top of the chat; it lists everything `agy models` does, Claude
+models included. The chat keeps that model when it is reopened.
+
+Local file links in chat replies (agy writes `[plan.md](file:///…)`) open in the
+chat's file viewer and show as preview cards under the reply, alongside DevX
+artifacts and Agent Library links. Only files inside the session worktree, or
+agy's folder for the current conversation (plans, walkthroughs, screenshots),
+can be previewed. Hidden paths such as `.git`, `.env` and `.devx` never are, except
+DevX artifacts (`.artifacts`) and agy's generated output (`.system_generated`).
+
 ## Gatepost target
 
 DevX can launch a session behind Gatepost with:
@@ -458,6 +538,27 @@ devx session rm my-feature
 # - Session metadata
 ```
 
+An agent you have asked to close its own session runs this as its last step:
+
+```bash
+devx session close                 # remove this session once the turn ends
+devx session close --unpushed-ok   # its commits were squash-merged
+devx session close --cancel
+```
+
+It refuses while there are uncommitted or untracked files, commits no remote
+has, checked-out submodules, or a handoff or review request you have not dealt
+with. Ignored files are not checked. The branch is kept. A new prompt after the turn ends, or an agent
+that stops on a question or an error, cancels it. If the checks fail later or
+the removal goes wrong, the session is flagged; details are in
+`~/.config/devx/session-close.log`. Container and MCP-managed sessions cannot
+close themselves. Codex does not report its turns, so its session is removed a
+few seconds after the command and a new prompt does not cancel it.
+
+When the session open in the web UI is removed this way or by `devx session
+rm`, the UI opens the top of **Needs you**, or goes back to the session list if
+nothing is waiting.
+
 #### Session Attention Flags
 
 Mark sessions for attention (perfect for Claude Code integration):
@@ -474,12 +575,117 @@ devx session flag my-feature --clear
 
 # Force flag even if it's the current session
 devx session flag my-feature "Force flag" --force
+
+# Say why (agent hooks): turn_finished, question, permission, error, artifact, review or manual
+devx session flag my-feature "Rebase onto main first?" --kind question --force
+
+# Record that the session's agent started a turn, or stopped without needing you
+devx session flag my-feature --working
+devx session flag my-feature --idle
+
+# File a session as Done (keeps the worktree, branch and tmux session), or reopen it
+devx session done my-feature
+devx session done my-feature --reopen
+
+# Hide a session until a time; a question, permission request, error or new prompt wakes it early
+devx session snooze my-feature --for 2h
+devx session snooze my-feature --until 2026-01-05T09:00:00-08:00
+devx session snooze my-feature --wake
+
+# Block until agents stop working; the exit code says how (0 finished, 2 blocked, 3 failed, 4 never started, 124 timed out)
+devx session wait worker-1 worker-2 --timeout 20m
+# Right after sending a prompt: wait for the new turn, ignoring what the last one left behind
+devx session wait worker-1 --start-within 30s --json
+
+# File finished sessions as Done: PR merged or closed, or quiet for 7 days
+devx session auto-done --dry-run
+devx session auto-done --idle-days 14
+devx session done my-feature --auto never   # never file this one automatically
+
+# Sessions whose worktree folder was deleted
+devx session prune --missing --dry-run
+devx session prune --missing
 ```
+
+### Handing off a side task
+
+```bash
+devx handoff --title "Put docs behind Cloudflare Access" --project scratch prompt.md
+```
+
+An agent runs this when something comes up that is worth doing but does not
+belong in its session. It saves the prompt, with a suggested project, agent,
+model and target, and flags the session **Handoff ready**. **The agent that
+wrote it keeps running**, and nothing starts by itself. In the web UI, **review**
+on the session's row (or **review and start** on the artifact) opens the start
+box filled in; change anything, then start. The new session records where the
+prompt came from, and the handoff can be started again with another model.
+
+The start box shows the prompt, project, agent and model (Pi's enabled models, or
+your agy account's models for Antigravity host sessions; `devx session create
+--model` does the same). Until you pick a project yourself, it
+follows a single project named in the prompt (by alias or display name; links and
+paths don't count) and otherwise stays on the last one used. Session type, branch name and
+permission prompts are under **advanced**. The model applies to the first
+launch; after that the conversation keeps whatever model it is on.
+
+A session whose worktree folder was deleted (after a merge, say) can't open a
+terminal. `devx session prune --missing` removes those that have nothing left
+to lose: the branch is gone, or every commit on it is on the main branch (a
+fully merged local branch is deleted too). Those whose branch still has
+unmerged commits, or exists only on GitHub, are listed and kept. Opening one
+in the web UI shows what is left, with **Restore worktree** (recreate it from
+the branch) and **Remove session** (asks again when the branch has work).
+
+`devx session auto-done` files a session on the Done shelf when its pull
+request was merged or closed after the session's last activity (looked up
+with `gh`; PRs from forks are ignored), or when nothing has happened in it for
+`--idle-days`. Activity is an agent turn, a flag, opening the session, a
+commit in its worktree, or reopening or waking it by hand. Nothing is deleted,
+and a new prompt or flag reopens it. Sessions that are pinned, snoozed,
+working, waiting on you, or set to `--auto never` are left alone; an open pull
+request keeps a session however quiet it is, and if `gh` cannot check a
+repository its sessions are left alone that run. The web sidebar shows why a session was filed, with a **keep**
+button that reopens it and keeps it out of automatic filing. With `auto_done:
+on` in the config, `devx web` runs this every six hours (`dry-run` only logs
+what it would file).
+
+`done_command` in your own config file (`~/.config/devx/config.yaml`, or
+`done_commands: {<project alias>: ...}` for one project) runs in the worktree
+whenever a session is filed Done, for example
+`docker compose stop` or `rm -rf node_modules/.cache` to free resources while
+keeping the worktree. It gets the same variables as `cleanup_command` plus
+`DEVX_DONE_REASON`, and is stopped after two minutes. From the web UI it runs
+once the five-second Undo has passed (about 16 seconds), and not at all if
+the filing was undone; stopping `devx web` cancels it. Filing a session that
+is already filed does not run it again. Container and local-only sessions are
+skipped, and a failing command leaves the session filed. Like agent commands,
+it is never read from a project's `.devx/config.yaml`, so a cloned repository
+cannot choose a command DevX runs on its own.
+
+With `--start-within`, only a turn or flag newer than the wait counts, so a
+wait that begins before the agent has reported its turn start does not return
+the previous turn's result. In `--json` output each result has `"ended"`:
+`false` means it is not how a turn ended (the wait was cut short by `--any` or
+the timeout, or no turn started in time) and the state is only the last one
+seen. When no turn starts within `--start-within`, the wait exits 4 rather
+than 0. Claude Code cannot say why it stopped, so a Claude agent waiting on a
+permission or a question reads as `finished`.
 
 **Attention Flag Features:**
 - Visual indicators in TUI and session list
-- Automatic clearing when attaching to session
-- Cannot flag the currently active session (use --force to override)
+- The web sidebar lists flagged sessions under **Needs you**, with running, agent-created and Done sessions on collapsed shelves
+- Attaching to or opening a session clears a finished turn or a new artifact; a question, permission request or review request stays, marked seen, until it is answered or cleared
+- A new artifact marks a session unread where it sits; it does not move it to **Needs you**
+- **Mark done**, **Dismiss** and **Snooze** in the web sidebar can be undone for five seconds (longer while the pointer or keyboard focus is on the Undo bar, up to 13 seconds; the server keeps an undo for 15). Taken from the keyboard, focus moves to Undo, which ignores the key that took the action until it is let go; undoing Done puts back the pin and any open question, and undoing Snooze puts back an earlier snooze or a Done filing. Only the latest action on a session can be undone
+- **Snooze** moves a session to a Snoozed shelf until the time you pick. A finished turn or new artifact waits there as unread; a question, permission request or error raised after you snoozed brings the session back at once. One that was already open when you snoozed stays hidden
+- Agents report turn start and end through their hooks: Antigravity (`devx agy init-hooks`), Claude Code (`devx claude init-hooks`, which now also installs a `UserPromptSubmit` hook; run it again in projects set up earlier) and Pi (a Pi extension that calls `devx session flag`)
+- A question or review request is not replaced by a finished turn, a new artifact or a manual flag; only a newer question, permission request or error replaces it. A permission request also gives way to a finished turn, since an agent cannot finish while it still waits to be allowed something. `devx session flag` says so when it did not record a flag for this reason
+- A review request that a question, permission request or error took the place of is kept behind it and comes back when that is answered, cleared or dismissed. Filing the session Done closes both
+- Without `--kind`, the reasons existing hooks send ("Claude Done", "… is waiting for your input") are recognised; any other text is a manual flag
+- A flag without `--kind` cannot be raised from inside the session itself (use `--force` to override); a flag with `--kind` always is, since that is an agent reporting how its turn ended
+- Clearing, dismissing, snoozing and filing a session are not activity: they do not reset the idle clock used for cleanup
+- `devx claude init-hooks` changes only DevX's own three hooks in `.claude/settings.local.json`. Everything else in the file is written back as it was: other hook events, matchers, timeouts, `env`, permissions and any setting DevX does not know. `--dry-run` shows the exact file it would write
 - Timestamps track when flags were set
 - Flags are sorted to the top in TUI
 
@@ -522,6 +728,61 @@ bootstrap_files:
 - Local Docker compose overrides
 - Test data or fixtures
 
+### Keeping the project folder clean
+
+New sessions start from the latest default branch on origin, whatever state
+the project folder is in. To start them from the folder's current commit
+instead, run `devx project set <alias> auto-pull false`.
+
+Logs, stray files and work done directly in the project folder can be cleared
+out in one go:
+
+```bash
+devx project tidy myapp            # show what would happen, then ask
+devx project tidy myapp --dry-run  # only show it
+devx project tidy myapp --ignore   # also hide local config files from git
+```
+
+Tidying saves leftovers and unpushed commits on a local
+`rescue/<folder>-<date>` branch (never pushed), checks the copy, and puts the
+folder on the latest default branch. Untracked environment files, keys, config
+files, nested repositories and very large files stay where they are, and DevX
+suggests `.gitignore` lines for them. Edits to files git tracks always move to
+the rescue branch; if one of those looks like it holds secrets, DevX refuses.
+The original files are also kept for 30 days in `.git/devx-tidied`.
+It stops if a program is running in the folder (`--force` overrides that). In
+the web UI, use "Tidy…" under the project in the new-session box; it can also
+start an agent to sort through what was saved.
+
+### No-worktree projects (scratch sessions)
+
+Some work has no project yet: starting a new repository, one-off scripts, or
+questions that span several projects. Register a directory as a
+**no-worktree** project and its sessions run Pi directly in that directory:
+
+```bash
+devx project add ~/projects --alias scratch --name Scratch --no-worktree
+devx session create new-idea --project scratch
+```
+
+Sessions of a no-worktree project:
+- create no git worktree, branch, ports, routes, `.envrc` or bootstrap files,
+  and never pull; the directory does not need to be a git repository
+- open a `pi` window running `devx pi` and a `shell` window, both in the
+  project directory; each session gets its own Pi conversation, which is
+  resumed when the tmux session is recreated
+- keep their DevX files (`.tmuxp.yaml`, artifacts, Pi Chat state) in a
+  private directory under `~/.local/share/devx/sessions/<name>`, so several
+  sessions can share the project directory
+- only support the host target
+
+`devx session rm` deletes only that private directory; files in the project
+directory are never removed. A no-worktree project only matches its own
+directory when devx infers the project from the current directory, so
+registering `~/projects` does not capture unregistered repositories inside it.
+Toggle the mode for future sessions with
+`devx project set <alias> no-worktree true|false`.
+
 ### Managed Pi agents (MCP)
 
 `devx mcp pi` is a local stdio MCP server that starts Pi agents in new
@@ -544,7 +805,8 @@ devx agent takeover <agent-id>  # pause remote prompts
 devx agent release <agent-id>   # resume them
 ```
 
-Starting agents requires `pi_mcp.allowed_projects` in the config. See
+Starting agents requires `pi_mcp.allowed_projects` in the config. Set it to
+`["*"]` to allow all current and future registered projects. See
 [docs/pi-mcp.md](docs/pi-mcp.md).
 
 ### Cleanup Command
@@ -679,8 +941,6 @@ Each session creates a tmux session with three windows:
 - **frontend**: For running frontend development server
 
 #### Custom tmux Templates
-DevX first checks the selected project's `.devx/session.yaml.tmpl`. It then tries `DEVX_TMUXP_TEMPLATE`, the project's `tmuxp_template` setting or the global setting, in that order of preference. Relative paths resolve from the selected project root. If the chosen file is missing, DevX falls back to the standard global file and then the built-in layout.
-
 Customize your tmux layout by editing `~/.config/devx/session.yaml.tmpl`:
 
 ```yaml
@@ -847,8 +1107,6 @@ devx config set ports "ui,api,database,cache"
 ```
 
 **Generated Environment Variables:**
-Service names are uppercased and hyphens become underscores. For example, `auth-service` produces `AUTH_SERVICE_PORT`. The resulting prefix must be a valid shell identifier and unique among services.
-
 - Service `ui` → `UI_PORT` and `UI_HOST`
 - Service `api` → `API_PORT` and `API_HOST` 
 - Service `database` → `DATABASE_PORT` and `DATABASE_HOST`
@@ -892,6 +1150,15 @@ curl http://localhost:2019/config/
 
 devx includes an optional web interface for managing sessions from any browser — phone, tablet, or desktop.
 
+Click **Pinned** in the sidebar to fold it away; its header then says how many
+pinned sessions are working or have something new. Each browser remembers this.
+
+The server also carries the classic UI, the web app from before the session
+inbox. Open `/ui/classic` to use it in this browser and `/ui/new` to come back
+(the help panel behind **?** links to it). `web_ui: classic` in the config
+makes it the default for browsers that have not chosen. Both UIs use the same
+server and sessions.
+
 <table>
 <tr>
 <td><img src="screenshots/web-sessions.png" alt="Session list — desktop" width="480"></td>
@@ -911,7 +1178,9 @@ devx includes an optional web interface for managing sessions from any browser �
 - **Pi Chat / Terminal (opt-in)** — run `devx pi` in a human-owned host session for shared history, streaming and Send/Stop, with the same Pi TUI always available; [setup and limits](docs/pi-chat.md)
 - **Artifacts** — attach plans, reports, screenshots, logs, recordings, and docs to a session; view them next to the terminal and organize them into folders
 - **Image upload** — paste, drag-and-drop, or use the `[img]` button to inject an image path into the terminal
-- **Create & delete sessions** — from the browser, same as the CLI
+- **Send and go to next** — when another session needs you, the composer offers "send + next" (`Alt+Enter`): it sends your prompt, then opens the next session under **Needs you**, newest first, sessions you have not looked at before ones you have. It works in the terminal composer and in Pi chat; in Pi chat it moves on only once Pi has accepted the message
+- **Start from a prompt** — New session asks what you want to work on. DevX names the branch from the prompt, creates the session, starts the agent and sends the prompt; "start in background" does the same without opening it. A branch name with no prompt still creates an empty session
+- **Delete sessions** — from the browser, same as the CLI
 - **Service links** — tap "svc" on any session to open its Caddy routes in the browser
 - **Keyboard shortcuts** — `↑↓` navigate, `Enter` open, `/` filter, `Shift+P` pin outside form fields, `Ctrl+Shift+C` new session
 
@@ -934,7 +1203,41 @@ web_trusted_proxies: ""                 # extra CIDRs whose X-Forwarded-* header
                                         # trusted (loopback always is). Only needed when
                                         # your reverse proxy reaches devx web over a
                                         # non-loopback path, e.g. Docker port publishing.
+session_name_prefix: ""                 # e.g. "jf-": prefix for branch names made from a prompt
+auto_done: ""                           # "on": devx web files finished sessions as Done every
+                                        # six hours; "dry-run" only logs what it would file
+auto_done_idle_days: 7                  # quiet days before a session is filed (0: PRs only)
+done_command: ""                        # e.g. "docker compose stop": runs in the worktree when
+                                        # a session is filed Done (owner config only)
+done_commands: {}                       # per project alias, e.g. {web: "docker compose stop"}
+session_title_model: ""                 # e.g. "anthropic/claude-haiku-4-5": a Pi model that
+                                        # writes a short title for a session started from a
+                                        # prompt. Empty keeps the title taken from the prompt.
 ```
+
+A session started from a prompt gets its first prompt delivered through the Pi
+or Antigravity chat bridge (`pi`, `agy-chat`). For other agents, and for prompts
+that start with `/` or `!`, DevX creates the session and leaves the prompt in
+that session's composer for you to send. DevX sends the prompt once at most. If
+it cannot confirm delivery it stops and tells you. If you sent the same prompt
+yourself while DevX was waiting, it does not send it again. If the agent
+reopened an earlier conversation (an existing branch, or an agent started with
+"continue"), DevX does not send into it and puts the prompt in the composer,
+even when that conversation already holds the same prompt from last time.
+When `devx session create` refuses a name DevX picked because the branch
+exists, DevX remembers that for a day and picks the next free name.
+On desktop the composer opens by itself with the prompt in it. When DevX could
+not find out what happened to the prompt, the composer warns that it may
+already have been sent. The prompt is kept in the browser tab from the moment
+you start, so reloading the page during a slow start does not lose it.
+
+A branch name DevX picks from the prompt is always a new branch. If a branch
+with that name already exists locally or on `origin` (DevX fetches, and asks
+`origin` directly for clones that track only some branches), or a worktree
+directory does, DevX picks the next free name (`fix-login-2`) and never reuses
+or adopts what is there. A name you type yourself
+keeps the usual behaviour and may reuse an existing branch. The same check is
+available on the command line as `devx session create <name> --new-branch-only`.
 
 **2. Start the web server:**
 
@@ -944,6 +1247,13 @@ devx web --daemon         # background daemon
 devx web status           # check status
 devx web stop             # stop daemon
 ```
+
+`status` and `stop` work however the server was started (foreground, `--daemon`,
+or a launchd/systemd wrapper): the serving process writes
+`~/.config/devx/web.pid` once it owns the port and removes it on exit, and both
+commands fall back to the devx web process listening on `web_port` if the file
+is stale. `--daemon` refuses to start a second server. `stop` waits a few
+seconds for open streams, then forces the server to exit.
 
 **3. Open** `http://localhost:7777` in your browser and enter your `web_secret_token`.
 

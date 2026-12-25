@@ -31,7 +31,7 @@ func GenerateEnvrc(worktreePath string, data EnvrcData) error {
 	for _, serviceName := range serviceNames {
 		port := data.Ports[serviceName]
 		// Convert service name to PORT environment variable (e.g., "ui" -> "UI_PORT")
-		portVar := ServiceEnvPrefix(serviceName) + "_PORT"
+		portVar := strings.ToUpper(serviceName) + "_PORT"
 		lines = append(lines, fmt.Sprintf("export %s=%d", portVar, port))
 	}
 
@@ -51,7 +51,7 @@ func GenerateEnvrc(worktreePath string, data EnvrcData) error {
 			hostname := data.Routes[serviceName]
 			// Convert service name to HOST environment variable
 			// e.g., "ui" -> "UI_HOST", "auth-service" -> "AUTH_SERVICE_HOST"
-			hostVar := ServiceEnvPrefix(serviceName) + "_HOST"
+			hostVar := strings.ToUpper(strings.ReplaceAll(serviceName, "-", "_")) + "_HOST"
 			lines = append(lines, fmt.Sprintf("export %s=http://%s", hostVar, hostname))
 		}
 	}
@@ -69,7 +69,7 @@ func GenerateEnvrc(worktreePath string, data EnvrcData) error {
 
 		for _, serviceName := range extRouteNames {
 			hostname := data.ExternalRoutes[serviceName]
-			hostVar := ServiceEnvPrefix(serviceName) + "_EXTERNAL_HOST"
+			hostVar := strings.ToUpper(strings.ReplaceAll(serviceName, "-", "_")) + "_EXTERNAL_HOST"
 			lines = append(lines, fmt.Sprintf("export %s=https://%s", hostVar, hostname))
 		}
 	}

@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/caddy"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/session"
@@ -22,9 +24,13 @@ var (
 	noTmuxFlag            bool
 	projectFlag           string
 	reuseFlag             bool
+	newBranchOnlyFlag     bool
 	createDisplayNameFlag string
 	targetFlag            string
 	imageFlag             string
+	agentFlag             string
+	agentYoloFlag         bool
+	modelFlag             string
 )
 
 func expandUserPath(path string) string {
@@ -77,6 +83,7 @@ func init() {
 	sessionCmd.AddCommand(sessionCreateCmd)
 	sessionCreateCmd.Flags().BoolVar(&detachFlag, "detach", false, "Detach existing worktree if it exists")
 	sessionCreateCmd.Flags().BoolVar(&reuseFlag, "reuse", false, "Reuse existing worktree if it exists at the expected path")
+	sessionCreateCmd.Flags().BoolVar(&newBranchOnlyFlag, "new-branch-only", false, "Fail if a branch (local or on origin) or worktree with this name already exists, instead of reusing it")
 	sessionCreateCmd.Flags().IntVar(&fePortFlag, "fe-port", 0, "Frontend port (auto-allocated if not specified)")
 	sessionCreateCmd.Flags().IntVar(&apiPortFlag, "api-port", 0, "API port (auto-allocated if not specified)")
 	sessionCreateCmd.Flags().BoolVar(&noTmuxFlag, "no-tmux", false, "Skip launching tmux session")
@@ -84,6 +91,9 @@ func init() {
 	sessionCreateCmd.Flags().StringVar(&createDisplayNameFlag, "display-name", "", "Display name for the session")
 	sessionCreateCmd.Flags().StringVar(&targetFlag, "target", "", "Execution target: host, docker, or gatepost (default from config)")
 	sessionCreateCmd.Flags().StringVar(&imageFlag, "image", "", "Docker image for container sessions")
+	sessionCreateCmd.Flags().StringVar(&agentFlag, "agent", "", "Coding agent for the session's agent pane: "+strings.Join(config.AgentNames(), ", ")+" or a configured agent (default from config, else pi)")
+	sessionCreateCmd.Flags().StringVar(&modelFlag, "model", "", "Model to start with: provider/model for Pi, or a model from 'agy models' for agy and agy-chat (default: the agent's own default)")
+	sessionCreateCmd.Flags().BoolVar(&agentYoloFlag, "yolo", false, "Run the agent without permission prompts (agy, codex, claude)")
 }
 
 func runSessionCreate(cmd *cobra.Command, args []string) error {
@@ -94,6 +104,10 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	// path components under .worktrees/.
 	if !session.IsValidSessionName(name) {
 		return fmt.Errorf("invalid session name %q: must start with a letter or digit, contain only letters/digits/dots/underscores/hyphens/slashes, and must not contain '..' or empty path segments", name)
+	}
+
+	if newBranchOnlyFlag && (detachFlag || reuseFlag) {
+		return fmt.Errorf("--new-branch-only cannot be combined with --reuse or --detach")
 	}
 
 	// Validate --display-name early (before side effects)
@@ -115,9 +129,10 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Check Docker availability before any side effects
-	if targetType == "docker" || targetType == "gatepost" {
-		if err := target.CheckAvailable(); err != nil {
+	// Validate an explicit agent early; config defaults are validated once the
+	// project config is loaded.
+	if agentFlag != "" {
+		if _, _, err := config.AgentCommand(strings.ToLower(agentFlag), agentYoloFlag); err != nil {
 			return err
 		}
 	}
@@ -149,13 +164,10 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		}
 
 		// Check if current directory is within a registered project
-		for alias, proj := range registry.Projects {
-			if strings.HasPrefix(cwd, proj.Path) {
-				project = proj
-				projectAlias = alias
-				projectPath = proj.Path
-				break
-			}
+		if alias, proj := registry.FindProjectForDir(cwd); proj != nil {
+			project = proj
+			projectAlias = alias
+			projectPath = proj.Path
 		}
 
 		// If no project found, use current directory as a standalone project
@@ -185,6 +197,32 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	}
 	if sessionExists && !detachFlag && !reuseFlag {
 		return fmt.Errorf("session '%s' already exists in metadata. Use --reuse to reuse it or --detach to recreate", name)
+	}
+
+	// An existing session keeps its conversation's model. Say so now, before a
+	// reuse can replace the session's record.
+	if modelFlag != "" && reuseFlag && sessionExists {
+		fmt.Printf("Note: --model applies to new sessions only; ignored for '%s'\n", name)
+		modelFlag = ""
+	}
+
+	if project != nil && project.NoWorktree {
+		return createNoWorktreeSession(name, projectAlias, project, store, targetFlag, modelFlag)
+	}
+	if sessionExists && existingSession.IsNoWorktree() {
+		return fmt.Errorf("session '%s' is a no-worktree session of project '%s'; remove it first with 'devx session rm %s'", name, existingSession.ProjectAlias, name)
+	}
+
+	// Check Docker availability before any side effects. No-worktree
+	// sessions, handled above, always run on the host.
+	if targetType == "docker" || targetType == "gatepost" {
+		if err := target.CheckAvailable(); err != nil {
+			return err
+		}
+	}
+
+	if project != nil && !insideGitRepo(projectPath) {
+		return fmt.Errorf("project '%s' (%s) is not a git repository. If its sessions should run in the folder itself, run: devx project set %s no-worktree true", projectAlias, projectPath, projectAlias)
 	}
 
 	// If reuse flag is set and session exists, verify the worktree is still valid
@@ -245,17 +283,42 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Check if auto-pull is enabled for this project
-	if project != nil && project.AutoPullOnCreate {
-		fmt.Printf("Pulling latest changes from origin/%s...\n", project.DefaultBranch)
-		if err := session.PullFromOrigin(projectPath, project.DefaultBranch); err != nil {
-			// Only show warning for actual errors, not network issues
-			if strings.Contains(err.Error(), "uncommitted changes") {
-				return fmt.Errorf("cannot create session: %w", err)
+	agentName := config.ResolveAgentName(agentFlag, cfg.DefaultAgent)
+	agent, agentCommand, err := config.AgentCommand(agentName, agentYoloFlag)
+	if err != nil {
+		return err
+	}
+
+	startModel, err := resolveAgentModel(agentName, modelFlag)
+	if err != nil {
+		return err
+	}
+	if startModel != "" {
+		// Only DevX's own wrappers pass the model on.
+		if agy.IsAgent(agentName) {
+			// Containers run agy itself, without the wrapper.
+			if targetType != "" && targetType != "host" {
+				return fmt.Errorf("--model works for Antigravity in host sessions only, not %s", targetType)
 			}
-			// For other errors, just warn and continue
-			fmt.Printf("Warning: Could not pull from origin: %v\n", err)
 		}
+		if err := passesModelOn(agentName, agentCommand); err != nil {
+			return err
+		}
+	}
+
+	// Unless the owner turned auto-pull off, a new branch starts from origin's default branch, so
+	// leftovers in the project folder can neither block nor affect it.
+	var baseRef string
+	if project != nil && project.StartsFromOrigin() {
+		fmt.Println("Getting the latest changes from origin...")
+		var warnings []string
+		baseRef, warnings = session.PrepareSessionBase(projectPath, project.DefaultBranch)
+		for _, warning := range warnings {
+			fmt.Printf("Warning: %s\n", warning)
+		}
+	}
+	if err := session.HideDevxFiles(projectPath); err != nil {
+		fmt.Printf("Warning: could not hide DevX's own files from git: %v\n", err)
 	}
 
 	// Allocate or validate ports
@@ -291,8 +354,15 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Create the worktree (or adopt an existing one if the branch is already checked out)
-	worktreePath, err := session.CreateWorktree(projectPath, name, detachFlag)
+	// Create the worktree (or adopt an existing one if the branch is already
+	// checked out). A name nobody typed (the web UI derives it from the
+	// prompt) must instead be new, and is refused if anything has it.
+	var worktreePath string
+	if newBranchOnlyFlag {
+		worktreePath, err = session.CreateNewWorktree(projectPath, name, baseRef)
+	} else {
+		worktreePath, err = session.CreateWorktree(projectPath, name, detachFlag, baseRef)
+	}
 	if err != nil {
 		return err
 	}
@@ -313,6 +383,14 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		// If we fail to save metadata, we should clean up the worktree
 		// For now, we'll just return the error
 		return fmt.Errorf("failed to save session metadata: %w", err)
+	}
+
+	if err := store.UpdateSession(name, func(s *session.Session) {
+		s.Agent = agentName
+		s.AgentYolo = agentYoloFlag
+		s.StartModel = startModel
+	}); err != nil {
+		fmt.Printf("Warning: failed to record session agent: %v\n", err)
 	}
 
 	// Set display name if provided
@@ -369,6 +447,9 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		Ports:          portAllocation.Ports,
 		Routes:         hostnames,
 		ExternalRoutes: externalHostnames,
+		AgentName:      agentName,
+		AgentLabel:     agent.Label,
+		AgentCommand:   agentCommand,
 	}
 	if err := session.GenerateTmuxpConfig(worktreePath, tmuxpData, projectPath); err != nil {
 		return fmt.Errorf("failed to generate tmuxp config: %w", err)
@@ -413,10 +494,10 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		// Build env map for the container
 		containerEnv := make(map[string]string)
 		for svc, port := range portAllocation.Ports {
-			containerEnv[session.ServiceEnvPrefix(svc)+"_PORT"] = fmt.Sprintf("%d", port)
+			containerEnv[strings.ToUpper(svc)+"_PORT"] = fmt.Sprintf("%d", port)
 		}
 		for svc, hostname := range hostnames {
-			containerEnv[session.ServiceEnvPrefix(svc)+"_HOST"] = "http://" + hostname
+			containerEnv[strings.ToUpper(strings.ReplaceAll(svc, "-", "_"))+"_HOST"] = "http://" + hostname
 		}
 		containerEnv["SESSION_NAME"] = name
 
@@ -469,7 +550,7 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	if len(portAllocation.Ports) > 0 {
 		fmt.Printf("Allocated ports:")
 		for serviceName, port := range portAllocation.Ports {
-			fmt.Printf(" %s_PORT=%d", session.ServiceEnvPrefix(serviceName), port)
+			fmt.Printf(" %s_PORT=%d", strings.ToUpper(serviceName), port)
 		}
 		fmt.Printf("\n")
 	}
@@ -517,6 +598,14 @@ func launchSessionTmuxHandoff(name string, sess *session.Session, state string) 
 		fmt.Printf("The worktree is ready at %s; you can use it without tmux.\n", sess.Path)
 		fmt.Printf("For future worktree-only sessions: devx session create <name> --no-tmux\n")
 	}
+}
+
+// insideGitRepo asks git, so a folder inside a repository and a bare
+// repository count too. If git cannot be run, the create reports that itself.
+func insideGitRepo(path string) bool {
+	err := exec.Command("git", "-C", path, "rev-parse", "--git-dir").Run()
+	var exit *exec.ExitError
+	return !errors.As(err, &exit)
 }
 
 func isGitRepo(path string) bool {

@@ -48,9 +48,8 @@
   ] : []
 </script>
 
-<!-- Desktop-only header: on phones this chrome would cost terminal rows, so the
-     compact window bar (back + tabs + actions menu) stays the only mobile chrome
-     and status details open from the actions menu instead. -->
+<!-- Desktop-only header: phones get the slimmer MobileSessionHeader (back, name,
+     pin), and open status details from the actions menu instead. -->
 <div class="hidden lg:flex items-center bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-12 min-w-0">
   <div class="min-w-0 shrink-0 px-3 py-1 max-w-[38%]">
     {#if session.project_alias || session.branch}

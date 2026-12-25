@@ -271,3 +271,29 @@ func TestRemoveAdoptedMainCheckout(t *testing.T) {
 		t.Fatalf("main still registered: %v", err)
 	}
 }
+
+func TestSessionClearPreservesSharedProject(t *testing.T) {
+	store := clearFixture(t)
+	work := t.TempDir()
+	path, err := session.NoWorktreeStateDir("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddNoWorktreeSession("shared", path, work, "demo", work); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.Flags().Bool("force", true, "")
+	if err := runSessionClear(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(work); err != nil {
+		t.Fatalf("lost shared project: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected private state to be removed: %v", err)
+	}
+}

@@ -40,6 +40,7 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sessions/stale", handleStaleSessions)
 	mux.HandleFunc("POST /api/sessions", handleCreateSession)
 	mux.HandleFunc("GET /api/sessions/create-status", handleSessionCreateStatus)
+	mux.HandleFunc("GET /api/sessions/start-status", handleStartStatus)
 	mux.HandleFunc("DELETE /api/sessions", handleDeleteSession)
 	mux.HandleFunc("DELETE /api/sessions/stale-clean", handleDeleteStaleCleanSessions)
 	// Session name passed as query param (?name=...) to avoid path-segment
@@ -50,6 +51,8 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/pane-content.txt", handlePaneContentText)
 	mux.HandleFunc("GET /api/pane-content/view", handlePaneContentView)
 	mux.HandleFunc("GET /api/projects", handleListProjects)
+	mux.HandleFunc("GET /api/projects/tidy", handleTidyPlan)
+	mux.HandleFunc("POST /api/projects/tidy", handleTidy)
 	mux.HandleFunc("GET /api/asks/pending", handleAskPending)
 	mux.HandleFunc("POST /api/asks/approve", handleAskApprove)
 	mux.HandleFunc("POST /api/asks/deny", handleAskDeny)
@@ -63,6 +66,19 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/reviewed", handleMarkSessionReviewed)
 	mux.HandleFunc("POST /api/sessions/pin", handlePinSession)
 	mux.HandleFunc("DELETE /api/sessions/pin", handlePinSession)
+	mux.HandleFunc("POST /api/sessions/done", handleDoneSession)
+	mux.HandleFunc("DELETE /api/sessions/done", handleDoneSession)
+	mux.HandleFunc("POST /api/sessions/seen", handleSeenSession)
+	mux.HandleFunc("POST /api/sessions/dismiss", handleDismissSession)
+	mux.HandleFunc("POST /api/sessions/keep", handleKeepSession)
+	mux.HandleFunc("GET /api/models", handleListModels)
+	mux.HandleFunc("GET /api/sessions/repair", handleRepairSession)
+	mux.HandleFunc("POST /api/sessions/repair", handleRepairSession)
+	mux.HandleFunc("POST /api/sessions/auto-done", handleAutoDone)
+	mux.HandleFunc("DELETE /api/sessions/auto-done", handleAutoDone)
+	mux.HandleFunc("POST /api/sessions/snooze", handleSnoozeSession)
+	mux.HandleFunc("DELETE /api/sessions/snooze", handleSnoozeSession)
+	mux.HandleFunc("POST /api/sessions/undo", handleUndoSession)
 	mux.HandleFunc("GET /api/gatepost/logs", handleGatepostLogsRedirect)
 	// Reverse-proxy the per-session Gatepost Logs UI so it is reachable wherever
 	// the devx web UI is (Caddy / Cloudflare tunnel), with the token injected
@@ -202,9 +218,19 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if defaultTarget == "" {
 		defaultTarget = "host"
 	}
+	agents := []map[string]any{}
+	for _, agent := range config.SortedAgents() {
+		agents = append(agents, map[string]any{"name": agent.Name, "label": agent.Label, "command": agent.Command, "yolo": agent.YoloCommand != ""})
+	}
+	defaultAgent := config.ResolveAgentName("", "")
+	if config.Agents()[defaultAgent].Command == "" {
+		defaultAgent = config.DefaultAgentName
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"artifact_trigger_key":   viper.GetString("artifact_trigger_key"),
 		"default_session_target": defaultTarget,
+		"agents":                 agents,
+		"default_agent":          defaultAgent,
 		"usage_enabled":          s.usageEnabled(),
 		"usage_dashboard_url":    s.usageDashboardURL(),
 	})
@@ -343,6 +369,17 @@ type sessionResponse struct {
 	LocalOnly           bool                         `json:"local_only,omitempty"`
 	TargetType          string                       `json:"target_type"`
 	AttentionFlag       bool                         `json:"attention_flag"`
+	AttentionKind       string                       `json:"attention_kind,omitempty"`
+	AttentionReason     string                       `json:"attention_reason,omitempty"`
+	AttentionAt         *time.Time                   `json:"attention_at,omitempty"`
+	AttentionSeen       bool                         `json:"attention_seen,omitempty"`
+	WorkingSince        *time.Time                   `json:"working_since,omitempty"`
+	DoneAt              *time.Time                   `json:"done_at,omitempty"`
+	DoneReason          string                       `json:"done_reason,omitempty"`
+	AutoDone            bool                         `json:"auto_done"`
+	SnoozedUntil        *time.Time                   `json:"snoozed_until,omitempty"`
+	AgentCreated        bool                         `json:"agent_created,omitempty"`
+	HandoffFrom         string                       `json:"handoff_from,omitempty"`
 	Pinned              bool                         `json:"pinned"`
 	ActivityAt          *time.Time                   `json:"activity_at,omitempty"`
 	LastOpenedAt        *time.Time                   `json:"last_opened_at,omitempty"`
@@ -409,6 +446,17 @@ func buildSessionResponseWithArtifacts(sess *session.Session, artifactCount int,
 		LocalOnly:           sess.IsLocalOnly(),
 		TargetType:          sess.TargetType(),
 		AttentionFlag:       sess.AttentionFlag,
+		AttentionKind:       sess.EffectiveAttentionKind(),
+		AttentionReason:     attentionReasonForResponse(sess),
+		AttentionAt:         timePtr(attentionTimeForResponse(sess)),
+		AttentionSeen:       sess.AttentionSeen(),
+		WorkingSince:        timePtr(sess.EffectiveWorkingSince()),
+		DoneAt:              timePtr(sess.EffectiveDoneAt()),
+		DoneReason:          doneReason(sess),
+		AutoDone:            sess.AutoDone != session.AutoDoneNever,
+		SnoozedUntil:        snoozePtr(sess, time.Now()),
+		AgentCreated:        sess.IsLocalOnly(),
+		HandoffFrom:         sess.HandoffFrom,
 		Pinned:              sess.Pinned,
 		ActivityAt:          activityAt,
 		LastOpenedAt:        lastOpenedAt,
@@ -417,6 +465,36 @@ func buildSessionResponseWithArtifacts(sess *session.Session, artifactCount int,
 		UnseenArtifactCount: unseenArtifactCount,
 		Gatepost:            gatepost,
 	}
+}
+
+// snoozePtr reports a snooze only while it is in force, so the client never
+// has to compare it with its own clock to decide whether a session is hidden.
+func snoozePtr(sess *session.Session, now time.Time) *time.Time {
+	if !sess.SnoozedAt(now) {
+		return nil
+	}
+	return timePtr(sess.SnoozedUntil)
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func attentionReasonForResponse(sess *session.Session) string {
+	if !sess.AttentionFlag {
+		return ""
+	}
+	return sess.AttentionReason
+}
+
+func attentionTimeForResponse(sess *session.Session) time.Time {
+	if !sess.AttentionFlag {
+		return time.Time{}
+	}
+	return sess.AttentionTime
 }
 
 func handleGatepostLogsRedirect(w http.ResponseWriter, r *http.Request) {
@@ -528,6 +606,12 @@ type createSessionRequest struct {
 	Name    string `json:"name"`
 	Project string `json:"project"`
 	Target  string `json:"target"`
+	Agent   string `json:"agent"`
+	Yolo    bool   `json:"yolo"`
+	Model   string `json:"model"`
+	// NewBranchOnly makes the create fail rather than reuse an existing
+	// branch or worktree. Set by the server for names it picked itself.
+	NewBranchOnly bool `json:"-"`
 }
 
 func isValidSessionTarget(target string) bool {
@@ -551,6 +635,26 @@ type sessionCreateJob struct {
 	StartedAt time.Time
 }
 
+// failed reports whether the job has finished with an error. Err is written
+// before Done is closed, so it is only read once Done is closed.
+func (j *sessionCreateJob) failed() bool {
+	select {
+	case <-j.Done:
+		return j.Err != nil
+	default:
+		return false
+	}
+}
+
+// createErrorMessage strips the "exit status N: " prefix for a cleaner message.
+func createErrorMessage(err error) string {
+	msg := err.Error()
+	if i := strings.Index(msg, ": "); i >= 0 && strings.HasPrefix(msg, "exit status") {
+		msg = msg[i+2:]
+	}
+	return msg
+}
+
 func handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var req createSessionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -569,43 +673,82 @@ func handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid session target"})
 		return
 	}
-
-	// Start creation asynchronously so long-running targets (e.g. Gatepost
-	// Docker) don't time out the HTTP connection.
-	job := &sessionCreateJob{Name: req.Name, Done: make(chan struct{}), StartedAt: time.Now()}
-	if existing, loaded := sessionCreateJobs.LoadOrStore(req.Name, job); loaded {
-		// Allow retry if the previous job is stale (>6 min, covers 5 min timeout + 60s buffer).
-		old := existing.(*sessionCreateJob)
-		if time.Since(old.StartedAt) < 6*time.Minute {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "session creation already in progress"})
+	if req.Agent != "" {
+		if _, _, err := config.AgentCommand(req.Agent, req.Yolo); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		// Stale job — replace it.
-		sessionCreateJobs.Store(req.Name, job)
+	}
+
+	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) {
+		return
+	}
+	if !startSessionCreateJob(req, "", nil) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "session creation already in progress"})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"name": req.Name, "status": "creating"})
+}
+
+// startSessionCreateJob creates a session in the background so long-running
+// targets (e.g. Gatepost Docker) don't time out the HTTP connection. It
+// reports false when a creation with this name is already running. after, if
+// set, runs once creation has finished, with its error.
+func startSessionCreateJob(req createSessionRequest, displayName string, after func(error)) bool {
+	job := &sessionCreateJob{Name: req.Name, Done: make(chan struct{}), StartedAt: time.Now()}
+	if existing, loaded := sessionCreateJobs.LoadOrStore(req.Name, job); loaded {
+		// Allow a retry when the previous job failed, or is stale (>6 min,
+		// covers the 5 min timeout + 60s buffer). The swap fails if another
+		// request replaced it first, and that request then owns the name.
+		old := existing.(*sessionCreateJob)
+		if !old.failed() && time.Since(old.StartedAt) < 6*time.Minute {
+			return false
+		}
+		if !sessionCreateJobs.CompareAndSwap(req.Name, old, job) {
+			return false
+		}
 	}
 	args := []string{"session", "create", "--no-tmux"}
+	if displayName != "" {
+		// One argument, so a title that starts with a dash is never read as a flag.
+		args = append(args, "--display-name="+displayName)
+	}
 	if req.Project != "" {
 		args = append(args, "--project", req.Project)
 	}
 	if req.Target != "" {
 		args = append(args, "--target", req.Target)
 	}
+	if req.Agent != "" {
+		args = append(args, "--agent", req.Agent)
+	}
+	if req.Yolo {
+		args = append(args, "--yolo")
+	}
+	if req.Model != "" {
+		args = append(args, "--model="+req.Model)
+	}
+	if req.NewBranchOnly {
+		args = append(args, "--new-branch-only")
+	}
 	args = append(args, "--", req.Name)
 	go func() {
-		defer close(job.Done)
-		job.Err = runSelfWithProgress(args, func(line string) {
+		job.Err = runSessionCreate(args, func(line string) {
 			job.mu.Lock()
 			if len(job.Messages) < 50 { // cap to avoid unbounded growth
 				job.Messages = append(job.Messages, line)
 			}
 			job.mu.Unlock()
 		})
+		close(job.Done)
 		// Keep job in map for 60s after completion so the status endpoint can
 		// return the error to the browser even if it polls slightly late.
-		time.AfterFunc(60*time.Second, func() { sessionCreateJobs.Delete(req.Name) })
+		time.AfterFunc(60*time.Second, func() { sessionCreateJobs.CompareAndDelete(req.Name, job) })
+		if after != nil {
+			after(job.Err)
+		}
 	}()
-
-	writeJSON(w, http.StatusAccepted, map[string]string{"name": req.Name, "status": "creating"})
+	return true
 }
 
 func handleSessionCreateStatus(w http.ResponseWriter, r *http.Request) {
@@ -628,6 +771,15 @@ func handleSessionCreateStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A create can fail after the session record is written (a later setup
+	// step broke). Report the failure rather than a session that looks fine.
+	if inProgress {
+		if job := v.(*sessionCreateJob); job.Err != nil {
+			invalidateSessionListCache()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": createErrorMessage(job.Err)})
+			return
+		}
+	}
 	store, err := session.LoadSessions()
 	if err != nil || store == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
@@ -636,22 +788,9 @@ func handleSessionCreateStatus(w http.ResponseWriter, r *http.Request) {
 	if sess, ok := store.Sessions[name]; ok {
 		invalidateSessionListCache()
 		writeJSON(w, http.StatusOK, buildSessionResponse(sess))
-	} else {
-		// Check if job errored
-		if inProgress {
-			job := v.(*sessionCreateJob)
-			if job.Err != nil {
-				// Strip leading "exit status N: " prefix for cleaner UI messages.
-				msg := job.Err.Error()
-				if i := strings.Index(msg, ": "); i >= 0 && strings.HasPrefix(msg, "exit status") {
-					msg = msg[i+2:]
-				}
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": msg})
-				return
-			}
-		}
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
 	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 }
 
 func handleDeleteSession(w http.ResponseWriter, r *http.Request) {
@@ -841,6 +980,66 @@ func handlePinSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleDoneSession files a session as Done (POST) or reopens it (DELETE).
+func handleDoneSession(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name query param required"})
+		return
+	}
+	if !requireValidSession(w, name) {
+		return
+	}
+	if r.Method == http.MethodPost {
+		// Filing returns a token that takes it back; see session_undo.go.
+		state, err := session.FileDone(name)
+		if err != nil {
+			writeSessionStateError(w, fmt.Errorf("set done state: %w", err))
+			return
+		}
+		invalidateSessionListCache()
+		if state.Changed {
+			scheduleDoneCommand(name, state.DoneAt)
+		}
+		writeUndoOffer(w, offerUndo(name, undoDone, state))
+		return
+	}
+	if err := session.SetDone(name, false); err != nil {
+		writeSessionStateError(w, fmt.Errorf("set done state: %w", err))
+		return
+	}
+	invalidateSessionListCache()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSeenSession records that the owner opened a flagged session. A
+// question or permission request stays flagged; anything else is cleared.
+func handleSeenSession(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name query param required"})
+		return
+	}
+	if !requireValidSession(w, name) {
+		return
+	}
+	stillFlagged, err := session.AcknowledgeAttention(name)
+	if err != nil {
+		writeSessionStateError(w, fmt.Errorf("mark session seen: %w", err))
+		return
+	}
+	invalidateSessionListCache()
+	writeJSON(w, http.StatusOK, map[string]bool{"still_flagged": stillFlagged})
+}
+
+func writeSessionStateError(w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrSessionNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+}
+
 func (s *Server) handleFlagSession(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("name")
 	if name == "" {
@@ -854,14 +1053,17 @@ func (s *Server) handleFlagSession(w http.ResponseWriter, r *http.Request) {
 	if reason == "" {
 		reason = "manual"
 	}
-	if err := session.SetAttentionFlag(name, reason); err != nil {
+	applied, err := session.FlagAttention(name, reason, "manual", "")
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	invalidateSessionListCache()
+	// An open question is kept in place of a manual note; do not announce a
+	// flag that was not recorded.
 	payload, _ := json.Marshal(map[string]any{
 		"session": name,
-		"flagged": true,
+		"flagged": applied,
 		"reason":  reason,
 	})
 	s.hub.broadcastEvent("flag", string(payload))
@@ -1171,26 +1373,48 @@ func handleListProjects(w http.ResponseWriter, r *http.Request) {
 	globalTarget := viper.GetString("target")
 	aliases := make([]string, 0, len(registry.Projects))
 	targets := make(map[string]string, len(registry.Projects))
+	agents := make(map[string]string, len(registry.Projects))
+	available := config.Agents()
+	noWorktree := []string{}
+	names := make(map[string]string, len(registry.Projects))
 	for alias, project := range registry.Projects {
 		aliases = append(aliases, alias)
 		projectPath := ""
 		if project != nil {
 			projectPath = project.Path
+			names[alias] = project.Name
 		}
 		// ResolveProjectTarget intentionally skips validation, so a malformed
 		// project-level target could otherwise be preselected in the new-session
 		// form. Fall back to the global default (then host) for invalid values.
 		resolved := config.ResolveProjectTarget(projectPath, globalTarget)
-		if !isValidSessionTarget(resolved) {
+		if project != nil && project.NoWorktree {
+			// No-worktree sessions run only on the host.
+			resolved = "host"
+			noWorktree = append(noWorktree, alias)
+		} else if !isValidSessionTarget(resolved) {
 			resolved = config.ResolveProjectTarget("", globalTarget)
 			if !isValidSessionTarget(resolved) {
 				resolved = "host"
 			}
 		}
 		targets[alias] = resolved
+		projectAgent := ""
+		if projectPath != "" {
+			if cfg, err := config.GetProjectConfig(projectPath); err == nil && cfg != nil {
+				projectAgent = cfg.DefaultAgent
+			}
+		}
+		if name := config.ResolveAgentName("", projectAgent); available[name].Command != "" {
+			agents[alias] = name
+		}
+		if project != nil && project.NoWorktree {
+			agents[alias] = config.DefaultAgentName // the only agent it can run
+		}
 	}
 	sort.Strings(aliases)
-	writeJSON(w, http.StatusOK, map[string]any{"projects": aliases, "targets": targets})
+	sort.Strings(noWorktree)
+	writeJSON(w, http.StatusOK, map[string]any{"projects": aliases, "targets": targets, "agents": agents, "no_worktree": noWorktree, "names": names})
 }
 
 // handleSwitchWindow runs `tmux select-window -t session:index`, which switches
@@ -1706,4 +1930,13 @@ func sessionRoutesForResponse(sess *session.Session) map[string]string {
 		return map[string]string{}
 	}
 	return sess.Routes
+}
+
+// doneReason is why automatic filing filed the session, while that filing
+// still stands.
+func doneReason(sess *session.Session) string {
+	if sess.EffectiveDoneAt().IsZero() {
+		return ""
+	}
+	return sess.DoneReason
 }
