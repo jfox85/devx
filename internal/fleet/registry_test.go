@@ -12,13 +12,13 @@ import (
 )
 
 const (
-	owner     = "owner_test_0123456789_0123456789_0123456789"
-	mac       = "mac_test_0123456789_0123456789_0123456789"
-	vm        = "vm_test_0123456789_0123456789_0123456789"
-	directory = "/v1/sessions"
-	reports   = "/v1/worker/sessions"
-	heartbeat = "/v1/worker/heartbeat"
-	snapshot  = `{"generation":1,"sequence":1,"kind":"snapshot","sessions":[{"session_id":"a","name":"same","state":"working"}]}`
+	owner       = "owner_test_0123456789_0123456789_0123456789"
+	mac         = "mac_test_0123456789_0123456789_0123456789"
+	vm          = "vm_test_0123456789_0123456789_0123456789"
+	sessionsURL = "/v1/sessions"
+	reports     = "/v1/worker/sessions"
+	heartbeat   = "/v1/worker/heartbeat"
+	snapshot    = `{"generation":1,"sequence":1,"kind":"snapshot","sessions":[{"session_id":"a","name":"same","state":"working"}]}`
 )
 
 func fixture(t testing.TB, path string) (*Registry, http.Handler) {
@@ -72,28 +72,28 @@ func TestWorkerIsolationAndPagination(t *testing.T) {
 		check(t, h, key, reports, snapshot, 200, nil)
 	}
 	var first, second Page
-	check(t, h, owner, directory+"?limit=1", "", 200, &first)
-	check(t, h, owner, directory+"?limit=1&cursor="+first.Next, "", 200, &second)
+	check(t, h, owner, sessionsURL+"?limit=1", "", 200, &first)
+	check(t, h, owner, sessionsURL+"?limit=1&cursor="+first.Next, "", 200, &second)
 	if len(first.Sessions) != 1 || first.Next != "mac~a" || len(second.Sessions) != 1 || second.Sessions[0].ID != "vm~a" || second.Next != "" {
 		t.Fatalf("pages %+v %+v", first, second)
 	}
 	check(t, h, mac, reports, `{"generation":1,"sequence":2,"kind":"delta","sessions":[{"session_id":"a","name":"new/name","state":"done","agent":"agy-chat","branch":"topic/test","project":"app"}]}`, 200, nil)
 	var detail Session
-	check(t, h, owner, directory+"/mac~a", "", 200, &detail)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 200, &detail)
 	if detail.ID != "mac~a" || detail.Name != "new/name" || detail.Agent != "agy-chat" || detail.Branch != "topic/test" || !detail.Online {
 		t.Fatal(detail)
 	}
 	var filtered Page
-	check(t, h, owner, directory+"?worker=mac&state=working", "", 200, &filtered)
+	check(t, h, owner, sessionsURL+"?worker=mac&state=working", "", 200, &filtered)
 	if len(filtered.Sessions) != 0 {
 		t.Fatal(filtered)
 	}
 	check(t, h, mac, reports, `{"generation":1,"sequence":3,"kind":"delta","removed":["a"],"sessions":[{"session_id":"b","name":"new/name","state":"idle"}]}`, 200, nil)
-	check(t, h, owner, directory+"/mac~a", "", 404, nil)
-	check(t, h, owner, directory+"/mac~b", "", 200, nil)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 404, nil)
+	check(t, h, owner, sessionsURL+"/mac~b", "", 200, nil)
 	check(t, h, mac, reports, `{"generation":1,"sequence":4,"kind":"snapshot","sessions":[]}`, 200, nil)
-	check(t, h, owner, directory+"/mac~b", "", 404, nil)
-	check(t, h, owner, directory+"?state=working&worker=vm", "", 200, &filtered)
+	check(t, h, owner, sessionsURL+"/mac~b", "", 404, nil)
+	check(t, h, owner, sessionsURL+"?state=working&worker=vm", "", 200, &filtered)
 	if len(filtered.Sessions) != 1 || filtered.Sessions[0].Name != "same" {
 		t.Fatal(filtered)
 	}
@@ -116,7 +116,7 @@ func TestReconciliationAndRestart(t *testing.T) {
 	now = now.Add(time.Second)
 	check(t, h, mac, heartbeat, hb, 200, nil)
 	var row Session
-	check(t, h, owner, directory+"/mac~a", "", 200, &row)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 200, &row)
 	if !row.LastSeen.Equal(now.Add(-time.Second)) {
 		t.Error("heartbeat write was not coalesced")
 	}
@@ -130,12 +130,12 @@ func TestReconciliationAndRestart(t *testing.T) {
 	if receipt.NextSequence != 2 || receipt.SnapshotRequired {
 		t.Fatal(receipt)
 	}
-	check(t, h, owner, directory+"/mac~a", "", 200, &row)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 200, &row)
 	if row.Name != "same" || row.Online {
 		t.Fatal(row)
 	}
 	check(t, h, mac, heartbeat, hb, 200, nil)
-	check(t, h, owner, directory+"/mac~a", "", 200, &row)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 200, &row)
 	if !row.Online || !row.LastSeen.Equal(now) {
 		t.Fatal(row)
 	}
@@ -144,10 +144,10 @@ func TestReconciliationAndRestart(t *testing.T) {
 	if !receipt.SnapshotRequired || receipt.NextSequence != 2 {
 		t.Fatal(receipt)
 	}
-	check(t, h, owner, directory+"/mac~a", "", 200, nil)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 200, nil)
 	check(t, h, mac, reports, `{"kind":"snapshot","generation":1,"sequence":3,"sessions":[]}`, 200, nil)
 	check(t, h, mac, reports, snapshot, 200, nil)
-	check(t, h, owner, directory+"/mac~a", "", 404, nil)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 404, nil)
 	check(t, h, mac, reports, strings.Replace(gap, "generation\":1", "generation\":2", 1), 409, nil)
 	check(t, h, mac, reports, strings.Replace(snapshot, "generation\":1", "generation\":2", 1), 200, nil)
 	check(t, h, mac, reports, snapshot, 409, &receipt)
@@ -165,7 +165,7 @@ func TestSnapshotRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, h, mac, reports, strings.Replace(snapshot, `"sequence":1`, `"sequence":2`, 1), 500, nil)
-	check(t, h, owner, directory+"/mac~a", "", 200, nil)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 200, nil)
 	var result Receipt
 	check(t, h, mac, heartbeat, `{"generation":1}`, 200, &result)
 	if result.NextSequence != 2 {
@@ -188,7 +188,7 @@ func TestConcurrentReports(t *testing.T) {
 		}
 	}
 	var s Session
-	check(t, h, owner, directory+"/mac~a", "", 200, &s)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 200, &s)
 	if s.Name != "s20" {
 		t.Fatal(s)
 	}
@@ -197,23 +197,23 @@ func TestConcurrentReports(t *testing.T) {
 func TestAccessAndInput(t *testing.T) {
 	reg, h := fixture(t, filepath.Join(t.TempDir(), "registry.db"))
 	for _, bad := range []Access{
-		{}, {OwnerToken: "weak"}, {owner, []WorkerKey{{"mac", owner}}}, {owner, []WorkerKey{{"bad~id", mac}}},
-		{owner, []WorkerKey{{"mac", mac}, {"mac", vm}}}, {owner, []WorkerKey{{"mac", mac}, {"vm", mac}}},
+		{}, {OwnerToken: "weak"}, {OwnerToken: owner, Workers: []WorkerKey{{"mac", owner}}}, {OwnerToken: owner, Workers: []WorkerKey{{"bad~id", mac}}},
+		{OwnerToken: owner, Workers: []WorkerKey{{"mac", mac}, {"mac", vm}}}, {OwnerToken: owner, Workers: []WorkerKey{{"mac", mac}, {"vm", mac}}},
 	} {
 		if _, err := reg.Handler(bad); err == nil {
 			t.Error("invalid credentials accepted")
 		}
 	}
-	check(t, h, "", directory, "", 401, nil)
+	check(t, h, "", sessionsURL, "", 401, nil)
 	check(t, h, "invalid", reports, snapshot, 401, nil)
 	check(t, h, owner, reports, snapshot, 403, nil)
 	check(t, h, owner, heartbeat, `{}`, 403, nil)
-	check(t, h, vm, directory, "", 403, nil)
-	check(t, h, mac, directory+"/vm~a", "", 403, nil)
+	check(t, h, vm, sessionsURL, "", 403, nil)
+	check(t, h, mac, sessionsURL+"/vm~a", "", 403, nil)
 	check(t, h, mac, "/v1/worker/register", `{}`, 404, nil)
 	check(t, h, mac, heartbeat, `{"generation":1,"worker":"vm"}`, 400, nil)
 	for _, suffix := range []string{"?limit=0", "?limit=101", "?worker=mac&worker=vm", "?state=fake", "?cursor=bad", "?path=x", "/bad"} {
-		check(t, h, owner, directory+suffix, "", 400, nil)
+		check(t, h, owner, sessionsURL+suffix, "", 400, nil)
 	}
 	check(t, h, mac, reports, snapshot, 200, nil)
 	for _, body := range []string{
@@ -231,7 +231,7 @@ func TestAccessAndInput(t *testing.T) {
 		check(t, h, mac, reports, body, 400, nil)
 	}
 	check(t, h, mac, reports, strings.Repeat(" ", 4<<20)+snapshot, 413, nil)
-	check(t, h, owner, directory+"/mac~a", "", 200, nil)
+	check(t, h, owner, sessionsURL+"/mac~a", "", 200, nil)
 }
 
 func BenchmarkDirectory(b *testing.B) {
@@ -249,7 +249,7 @@ func BenchmarkDirectory(b *testing.B) {
 			check(b, h, mac, reports, string(data), 200, nil)
 			b.ResetTimer()
 			for range b.N {
-				check(b, h, owner, directory+"?limit=50&cursor=mac~s0200", "", 200, nil)
+				check(b, h, owner, sessionsURL+"?limit=50&cursor=mac~s0200", "", 200, nil)
 			}
 		})
 	}

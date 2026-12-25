@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jfox85/devx/internal/directory"
 	_ "modernc.org/sqlite"
 )
 
@@ -38,6 +39,7 @@ CREATE TABLE IF NOT EXISTS sessions (
  project TEXT NOT NULL,
  branch TEXT NOT NULL,
  agent TEXT NOT NULL,
+ activity INTEGER NOT NULL DEFAULT 0,
  state TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS worker_sessions ON sessions(worker,id);
@@ -63,33 +65,24 @@ func Open(path string) (*Registry, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	// Databases created by the initial directory release have no activity column.
+	var n int
+	err = db.QueryRow("SELECT count(*) FROM pragma_table_info('sessions') WHERE name='activity'").Scan(&n)
+	if err == nil && n == 0 {
+		_, err = db.Exec("ALTER TABLE sessions ADD COLUMN activity INTEGER NOT NULL DEFAULT 0")
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &Registry{db: db, now: time.Now}, nil
 }
 
 func (r *Registry) Close() error { return r.db.Close() }
 
-type Summary struct {
-	SessionID string `json:"session_id"`
-	Name      string `json:"name"`
-	Project   string `json:"project,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	State     string `json:"state"`
-}
-
-type Report struct {
-	Generation int64     `json:"generation"`
-	Sequence   int64     `json:"sequence"`
-	Kind       string    `json:"kind"`
-	Sessions   []Summary `json:"sessions"`
-	Removed    []string  `json:"removed,omitempty"`
-}
-
-type Receipt struct {
-	Generation       int64 `json:"generation"`
-	NextSequence     int64 `json:"next_sequence"`
-	SnapshotRequired bool  `json:"snapshot_required"`
-}
+type Summary = directory.Summary
+type Report = directory.Report
+type Receipt = directory.Receipt
 
 var errConflict = errors.New("worker generation or sequence conflict")
 
@@ -145,15 +138,15 @@ func (r *Registry) sync(ctx context.Context, worker string, generation int64, re
 		}
 	}
 	if len(report.Sessions) > 0 {
-		stmt, err := tx.PrepareContext(ctx, `INSERT INTO sessions(id,worker,session_id,name,project,branch,agent,state)
- VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,project=excluded.project,
- branch=excluded.branch,agent=excluded.agent,state=excluded.state`)
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO sessions(id,worker,session_id,name,project,branch,agent,state,activity)
+ VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,project=excluded.project,
+ branch=excluded.branch,agent=excluded.agent,state=excluded.state,activity=excluded.activity`)
 		if err != nil {
 			return Receipt{}, err
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, s := range report.Sessions {
-			if _, err = stmt.ExecContext(ctx, worker+"~"+s.SessionID, worker, s.SessionID, s.Name, s.Project, s.Branch, s.Agent, s.State); err != nil {
+			if _, err = stmt.ExecContext(ctx, worker+"~"+s.SessionID, worker, s.SessionID, s.Name, s.Project, s.Branch, s.Agent, s.State, s.Activity); err != nil {
 				return Receipt{}, err
 			}
 		}
@@ -161,18 +154,8 @@ func (r *Registry) sync(ctx context.Context, worker string, generation int64, re
 	return Receipt{Generation: generation, NextSequence: report.Sequence + 1}, tx.Commit()
 }
 
-type Session struct {
-	ID     string `json:"id"`
-	Worker string `json:"worker"`
-	Summary
-	LastSeen time.Time `json:"last_seen"`
-	Online   bool      `json:"online"`
-}
-
-type Page struct {
-	Sessions []Session `json:"sessions"`
-	Next     string    `json:"next_cursor,omitempty"`
-}
+type Session = directory.Session
+type Page = directory.Page
 
 type query struct {
 	id, worker, state, after string
@@ -180,7 +163,7 @@ type query struct {
 }
 
 func (r *Registry) read(ctx context.Context, q query) (Page, error) {
-	statement := `SELECT s.id,s.worker,s.session_id,s.name,s.project,s.branch,s.agent,s.state,w.last_seen
+	statement := `SELECT s.id,s.worker,s.session_id,s.name,s.project,s.branch,s.agent,s.state,s.activity,w.last_seen
  FROM sessions s JOIN workers w ON w.id=s.worker WHERE s.id>?`
 	args := []any{q.after}
 	if q.id != "" {
@@ -209,7 +192,7 @@ func (r *Registry) read(ctx context.Context, q query) (Page, error) {
 		}
 		var s Session
 		var ms int64
-		if err := rows.Scan(&s.ID, &s.Worker, &s.SessionID, &s.Name, &s.Project, &s.Branch, &s.Agent, &s.State, &ms); err != nil {
+		if err := rows.Scan(&s.ID, &s.Worker, &s.SessionID, &s.Name, &s.Project, &s.Branch, &s.Agent, &s.State, &s.Activity, &ms); err != nil {
 			return Page{}, err
 		}
 		s.LastSeen = time.UnixMilli(ms).UTC()

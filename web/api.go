@@ -26,6 +26,7 @@ import (
 	"github.com/jfox85/devx/ask"
 	"github.com/jfox85/devx/caddy"
 	"github.com/jfox85/devx/config"
+	"github.com/jfox85/devx/internal/reporter"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/web/imagepolicy"
 	"github.com/spf13/viper"
@@ -226,14 +227,29 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if config.Agents()[defaultAgent].Command == "" {
 		defaultAgent = config.DefaultAgentName
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	settings := map[string]any{
 		"artifact_trigger_key":   viper.GetString("artifact_trigger_key"),
 		"default_session_target": defaultTarget,
 		"agents":                 agents,
 		"default_agent":          defaultAgent,
 		"usage_enabled":          s.usageEnabled(),
 		"usage_dashboard_url":    s.usageDashboardURL(),
-	})
+	}
+	if s.Worker != nil {
+		settings["worker_id"] = s.Worker.ID()
+		settings["directory_enabled"] = s.Worker.CanView()
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	page, err := s.Worker.Page(r.Context(), r.URL.Query().Get("cursor"))
+	if err != nil {
+		http.Error(w, "directory unavailable", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, 200, page)
 }
 
 func handleAskPending(w http.ResponseWriter, r *http.Request) {
@@ -359,6 +375,7 @@ type gatepostResponse struct {
 }
 
 type sessionResponse struct {
+	InstanceID          string                       `json:"instance_id,omitempty"`
 	Name                string                       `json:"name"`
 	DisplayName         string                       `json:"display_name,omitempty"`
 	Branch              string                       `json:"branch"`
@@ -552,6 +569,7 @@ func handleListSessions(w http.ResponseWriter, r *http.Request) {
 	for name, sess := range store.Sessions {
 		count, focused, unseen := artifactCountAndFocusFrom(sess, reads[name], deadline)
 		resp := buildSessionResponseWithArtifacts(sess, count, focused, unseen)
+		resp.InstanceID = reporter.SessionID(sess)
 		resp.Stale = staleByName[sess.Name]
 		resp.Status = session.DeriveSessionStatus(sess, resp.Stale, resp.ArtifactCount, resp.UnseenArtifactCount)
 		sessions = append(sessions, resp)

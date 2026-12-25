@@ -1,0 +1,110 @@
+import { test, expect } from '@playwright/test'
+
+const id = 'si_' + 'a'.repeat(24)
+const local = { name: 'shared', project_alias: 'demo', instance_id: id, branch: 'main', target_type: 'host',
+  ports: {}, routes: {}, stale: {}, status: { priority: 5, color: 'green', badges: [] } }
+const row = worker => ({ worker, name: 'shared', session_id: id, id: worker + '~' + id, state: 'idle', project: 'demo',
+  branch: 'feature/remote', online: true, origin: 'https://' + worker + '.example', last_seen: new Date().toISOString() })
+
+async function mockWorker(page, settings) {
+  await page.addInitScript(() => localStorage.setItem('devx_authed', '1'))
+  await page.route('**/api/**', r => r.fulfill({ json: {} }))
+  await page.route('**/api/windows?*', r => r.fulfill({ json: { windows: [] } }))
+  await page.route('**/api/sessions', r => r.fulfill({ json: { sessions: [local] } }))
+  await page.route('**/api/settings', r => r.fulfill({ json: settings }))
+  await page.route('**/api/asks/pending', r => r.fulfill({ json: { requests: [] } }))
+  await page.route('**/api/events', r => r.abort())
+}
+
+test('mobile location selection combines with search and never sends remote actions locally', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockWorker(page, { worker_id: 'mac', directory_enabled: true })
+  const writes = []
+  page.on('request', req => {
+    if (req.method() !== 'GET' && req.url().includes('/api/')) writes.push(req.url())
+  })
+  await page.route('**/api/directory?*', r => r.fulfill({ json: r.request().url().includes('cursor=')
+    ? { sessions: [row('vm')] } : { sessions: [row('mac')], next_cursor: row('mac').id } }))
+  await page.goto('/')
+  const filter = page.getByLabel('Filter by location')
+  await expect(filter).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: 'shared' })).toHaveCount(2)
+  await filter.selectOption('vm')
+  await expect(page.getByRole('listitem').filter({ hasText: 'shared' })).toHaveCount(1)
+  const remote = page.getByRole('button', { name: 'Open shared on vm, idle' })
+  await expect(remote).toBeEnabled()
+  await page.getByRole('button', { name: 'Projects', exact: true }).click()
+  const search = page.getByLabel('filter sessions')
+  await search.fill('main')
+  await expect(remote).toHaveCount(0)
+  await search.fill('feature/remote')
+  await expect(remote).toBeVisible()
+  await search.press('ArrowDown')
+  await search.blur()
+  await page.keyboard.press('Shift+p')
+  await expect(page.getByLabel('delete shared')).toHaveCount(0)
+  await filter.selectOption('mac')
+  await expect(remote).toHaveCount(0)
+  await search.fill('')
+  await expect(page.getByLabel('delete shared', { exact: false })).toBeVisible()
+  expect(writes).toEqual([])
+  await filter.selectOption('vm')
+  await page.route('https://vm.example/**', r => r.fulfill({ body: 'worker' }))
+  await remote.click()
+  await expect(page).toHaveURL('https://vm.example/#session=vm~' + id)
+})
+
+test('manager reuses the list without local APIs or controls and follows sleep and wake', async ({ page }) => {
+  await page.route('http://127.0.0.1:4173/', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, body: (await response.text()).replace('<html ', '<html data-directory ') })
+  })
+  const localCalls = []
+  let online = false
+  await page.route('**/api/**', r => {
+    if (!r.request().url().includes('/api/directory?')) localCalls.push(r.request().url())
+    return r.fulfill({ json: { sessions: [{ ...row('mac'), online }] } })
+  })
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: 'shared on mac, offline' })).toBeDisabled()
+  await expect(page.getByLabel('New session')).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+c')
+  online = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByRole('button', { name: 'Open shared on mac, idle' })).toBeEnabled()
+  await expect(page.getByRole('listitem').filter({ hasText: 'shared' })).toHaveCount(1)
+  expect(localCalls).toEqual([])
+})
+
+test('a manager outage leaves the local list usable and rejects recycled links', async ({ page }) => {
+  await mockWorker(page, { worker_id: 'mac', directory_enabled: true })
+  await page.route('**/api/directory?*', r => r.fulfill({ status: 502 }))
+  await page.goto('/#session=mac~si_' + 'b'.repeat(24))
+  await expect(page.getByText(/Directory unavailable/)).toBeVisible()
+  await expect(page.getByText(/no longer available on this worker/)).toBeVisible()
+  await expect(page.getByLabel('delete shared', { exact: false })).toBeVisible()
+})
+
+test('a valid link opens the current instance on its worker and shows the phone header', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockWorker(page, { worker_id: 'mac' })
+  await page.route(/^https?:\/\/[^/]+\/terminal\//, r => r.fulfill({ contentType: 'text/html', body: '<html>terminal</html>' }))
+  await page.goto('/#session=mac~' + id)
+  const header = page.getByRole('group', { name: 'Session header' })
+  await expect(header.getByText('mac', { exact: true })).toBeVisible()
+  await expect(header.getByLabel('Rename shared')).toBeVisible()
+  await expect(page).toHaveURL('http://127.0.0.1:4173/')
+})
+
+test('standalone Web never polls the directory or shows a location filter', async ({ page }) => {
+  const calls = []
+  await mockWorker(page, {})
+  await page.route('**/api/directory**', r => {
+    calls.push(r.request().url())
+    return r.abort()
+  })
+  await page.goto('/')
+  await expect(page.getByLabel('delete shared')).toBeVisible()
+  await expect(page.getByLabel('Filter by location')).toHaveCount(0)
+  expect(calls).toEqual([])
+})

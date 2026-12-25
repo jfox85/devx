@@ -6,8 +6,9 @@ The standalone binary does not link the registry or its SQLite driver.
 
 `devx-manager` is a separate program for trying the directory protocol. It
 accepts summaries from configured reporters. It cannot execute commands,
-start an agent, change a worktree or discover sessions on its own. This
-first version has no built-in reporter, web dashboard or job queue.
+start an agent, change a worktree or discover sessions on its own. On macOS
+and Linux, `devx web` can report sessions and display other workers alongside
+local sessions. The manager can serve the same list read-only.
 
 You can run the directory on the development machine, move it to another
 host, or omit it. A reporter on the same host still needs its own worker
@@ -59,6 +60,106 @@ directory and its test keys when finished. Keep real credentials outside
 any checkout. On Unix use mode 0700 for the directory and 0600 for
 `access.json`. On Windows restrict access to your account with file ACLs.
 
+## Connect DevX Web on a Mac
+
+Use an existing DevX Web installation with its own login. No cloud or
+additional host is required. For a first test, use a private directory
+outside your checkouts. Keep the manager and worker files separate so a
+worker only receives its own credentials.
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/devx-manager"
+chmod 700 "$HOME/.config/devx-manager"
+openssl rand -hex 32  # repeat for each of the three independent tokens
+```
+
+Create `~/.config/devx-manager/access.json` with mode 0600. Replace the
+placeholders with those generated values and use the private HTTPS origin
+where **your browser** can already reach DevX Web on the Mac. Omit
+`origins` if you only want to list summaries. For a same-machine browser
+test, use the actual local Web port on `http://127.0.0.1`.
+
+```json
+{
+  "owner_token": "<owner>",
+  "viewer_token": "<viewer>",
+  "workers": [{"id": "mac", "token": "<reporter>"}],
+  "origins": {"mac": "https://mac.example.test"}
+}
+```
+
+Create `~/.config/devx-worker.json` with mode 0600 on the Mac. This file
+is explicitly selected on the command line. Project configuration cannot
+enable reporting or change the destination.
+
+```json
+{
+  "id": "mac",
+  "manager": "http://127.0.0.1:7788",
+  "token": "<reporter>",
+  "viewer_token": "<viewer>"
+}
+```
+
+From a checkout, run each command in its own terminal. Use the same build
+for the manager, UI and worker. If Web already runs, add the flag to its
+normal startup command and restart it instead of running a second copy.
+
+```sh
+go run ./cmd/devx-manager -dir "$HOME/.config/devx-manager" -ui-dir "$PWD/web/dist"
+go run . web --worker-config "$HOME/.config/devx-worker.json"
+```
+
+- Open DevX Web as usual. The current UI labels each session with its
+  worker ID. With two or more locations, choose **All locations** or a
+  specific worker alongside Recent and Projects. Search includes the
+  worker ID. Local sessions keep their normal actions. Remote sessions
+  open directly at the approved worker and require that worker's login.
+  A link includes the worker and session instance in a URL fragment.
+  An old link cannot select a new session by name. Use the current UI
+  on each worker. The classic UI does not support directory links.
+- On a trusted Mac, the optional viewer credential lets **any authenticated
+  user of that Web instance** read summaries for all workers. Leave it
+  out on report-only machines. No viewer or reporter token is sent to
+  the Web client. The owner token belongs only to the operator.
+- For access while a laptop sleeps, run only the manager on a stable
+  machine with a copy of `web/dist`. Its optional `-ui-dir` enables the
+  same list at `/` with HTTP Basic login, user `devx` and the viewer
+  token as password. It exposes no local session controls. Use a dedicated
+  private HTTPS origin or an encrypted loopback tunnel. Keep the UI files
+  separate from the private database directory. Omit the flag for API-only
+  service. The manager never needs a DevX installation or worker config.
+- Give each additional worker its own ID and reporter token. Set
+  `manager` to the manager's private HTTPS origin or local tunnel endpoint.
+  Origins must be bare HTTPS origins or HTTP on a literal loopback IP,
+  with no path, trailing slash, credentials, query or fragment. Redirects
+  are rejected. The configured origins come from the manager operator.
+- Restart Web without `--worker-config` to stop reporting and remove location
+  features. If a manager goes away, local Web and CLI sessions continue.
+  Existing directory entries become offline after 90 seconds and lose
+  their links. Stopping a reporter does not erase saved summaries.
+
+### What the worker sends
+
+A worker reports only session instance ID, name, project alias, branch,
+agent, activity time and a coarse state. Names and branches are visible to
+viewers. Use non-sensitive labels. Display names, attention text, prompts,
+routes, local paths and artifacts stay local. Local-only records are excluded.
+Legacy records use the same deterministic ID as the instance migration. Run
+the migration before renaming legacy records if links must survive renames.
+
+The reporter starts after Web binds its port. It checks the metadata file
+timestamp and size every five seconds, sends deltas on changes, heartbeats
+when idle and a fresh snapshot every five minutes. It uses the stream start
+time in Unix microseconds for its generation. Keep the host clock accurate.
+A superseded process stops reporting. A missing or unreadable session store
+leaves the last snapshot intact. After a failed update, the worker retries
+with a fresh sequence and full snapshot. No terminal or artifact scans run
+in the reporter. Web refreshes the directory every 15 seconds while visible.
+Online indicates recent reporting. The browser still needs network access
+to the individual worker.
+
 ## Trust boundary
 
 The operator provisions the owner token and one unique token per worker
@@ -68,8 +169,8 @@ The service accepts 32–256 characters from ASCII letters, digits and
 worker for the lifetime of the database. Never reassign it. Removing a
 credential stops future reports and retains the last-known rows.
 
-All endpoints require `Authorization: Bearer <token>`. The server derives the
-worker ID from the credential. The owner can read all summaries but cannot
+All `/v1/` endpoints require `Authorization: Bearer <token>`. The server derives the
+worker ID from the credential. The owner and optional viewer can read all summaries but cannot
 report. Workers can update only their own summaries and cannot browse.
 Unknown credentials return 401 and the wrong role returns 403. There is no
 registration endpoint. Keep the listener private. For a remote reporter,
@@ -93,7 +194,7 @@ return 413. Each update permits up to 5,000 combined entries and removals.
   `removed:["s1"]`. A removal-only delta still needs `sessions:[]`. IDs may
   appear only once across both arrays.
 
-A reporter persists a positive, monotonically increasing generation.
+A reporter uses a positive, monotonically increasing generation.
 Advance it when restarting the report stream. Begin each generation with
 a snapshot, then increment the sequence by one per delta. Use positive
 JSON-safe integers, starting at one. On 200 or 409 inspect the receipt.
@@ -119,6 +220,10 @@ and underscores. Required `name` and optional `project` and `branch` are
 short labels (up to 255 characters, also allowing dots and internal slashes,
 excluding double dots and double slashes). Use a safe alias if needed.
 The required `state` is idle, working, attention, done or unknown.
+Optional `activity_ms` records the last attachment or creation in Unix
+milliseconds. Online responses may include an operator-configured `origin`.
+Reporters send `X-DevX-Worker` so a token paired with the wrong worker ID
+is rejected.
 
 - `GET /v1/sessions` returns `sessions` ordered by composite ID and an
   optional `next_cursor`. Use it as `cursor` on the next page with the same

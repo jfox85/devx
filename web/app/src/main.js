@@ -1,9 +1,11 @@
 import { mount } from 'svelte'
 import './app.css'
+import SessionList from './lib/SessionList.svelte'
 import App from './App.svelte'
 import { isDesktop } from './lib/desktopBridge.js'
 
-if ('serviceWorker' in navigator) {
+const directoryOnly = document.documentElement.hasAttribute('data-directory')
+if (!directoryOnly && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     if (isDesktop()) {
       // The desktop shell serves the SPA through Wails' asset server + private
@@ -21,7 +23,8 @@ if ('serviceWorker' in navigator) {
   })
 }
 
-const app = mount(App, {
+const app = mount(directoryOnly ? SessionList : App, {
+  props: directoryOnly ? { directoryOnly, directoryEnabled: true } : {},
   target: document.getElementById('app'),
 })
 

@@ -7,16 +7,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/jfox85/devx/internal/directory"
 )
 
 // Access is operator-controlled. A worker cannot enroll itself, choose its
 // identity in a request, or use its credential to read the directory.
 type Access struct {
-	OwnerToken string      `json:"owner_token"`
-	Workers    []WorkerKey `json:"workers"`
+	OwnerToken  string            `json:"owner_token"`
+	Workers     []WorkerKey       `json:"workers"`
+	ViewerToken string            `json:"viewer_token,omitempty"`
+	Origins     map[string]string `json:"origins,omitempty"`
 }
 
 type WorkerKey struct {
@@ -24,27 +27,32 @@ type WorkerKey struct {
 	Token string `json:"token"`
 }
 
-var (
-	validID    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$`)
-	validToken = regexp.MustCompile(`^[a-zA-Z0-9._~-]{32,256}$`)
-	validLabel = regexp.MustCompile(`^[a-zA-Z0-9_.-][a-zA-Z0-9_./-]{0,254}$`)
-)
-
 func (r *Registry) Handler(access Access) (http.Handler, error) {
-	if !validToken.MatchString(access.OwnerToken) {
+	if !directory.ValidToken.MatchString(access.OwnerToken) {
 		return nil, errors.New("invalid owner token")
 	}
 	// Index fixed-size digests rather than holding plaintext bearer credentials.
 	keys := map[[32]byte]string{sha256.Sum256([]byte(access.OwnerToken)): ""}
+	if access.ViewerToken != "" {
+		if !directory.ValidToken.MatchString(access.ViewerToken) || access.ViewerToken == access.OwnerToken {
+			return nil, errors.New("invalid viewer token")
+		}
+		keys[sha256.Sum256([]byte(access.ViewerToken))] = ""
+	}
 	ids := map[string]bool{}
 	for _, wk := range access.Workers {
 		digest := sha256.Sum256([]byte(wk.Token))
 		_, dup := keys[digest]
-		if dup || ids[wk.ID] || !validID.MatchString(wk.ID) || !validToken.MatchString(wk.Token) {
+		if dup || ids[wk.ID] || !directory.ValidID.MatchString(wk.ID) || !directory.ValidToken.MatchString(wk.Token) {
 			return nil, errors.New("invalid or duplicate worker credentials")
 		}
 		keys[digest] = wk.ID
 		ids[wk.ID] = true
+	}
+	for id, origin := range access.Origins {
+		if !ids[id] || !directory.ValidOrigin(origin) {
+			return nil, errors.New("invalid worker origin")
+		}
 	}
 	mux := http.NewServeMux()
 	worker := func(pattern string, heartbeat bool) {
@@ -53,7 +61,7 @@ func (r *Registry) Handler(access Access) (http.Handler, error) {
 			if !ok {
 				return
 			}
-			if id == "" {
+			if id == "" || (req.Header.Get("X-DevX-Worker") != "" && req.Header.Get("X-DevX-Worker") != id) {
 				http.Error(w, "worker credential required", 403)
 				return
 			}
@@ -71,7 +79,7 @@ func (r *Registry) Handler(access Access) (http.Handler, error) {
 			http.Error(w, "owner credential required", 403)
 			return
 		}
-		r.directory(w, req)
+		r.directory(w, req, access.Origins)
 	}
 	mux.HandleFunc("GET /v1/sessions", owner)
 	mux.HandleFunc("GET /v1/sessions/{id}", owner)
@@ -94,44 +102,6 @@ func respond(w http.ResponseWriter, code int, result any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(result)
-}
-
-func validState(state string) bool {
-	switch state {
-	case "idle", "working", "attention", "done", "unknown":
-		return true
-	}
-	return false
-}
-
-func label(s string) bool {
-	return validLabel.MatchString(s) && !strings.Contains(s, "..") && !strings.Contains(s, "//")
-}
-
-func (p *Report) valid() bool {
-	// Keep wire counters safe for JSON clients. Require a non-null sessions
-	// array so an accidentally omitted field can never wipe an entire worker.
-	if p.Sequence < 1 || p.Sequence >= 1<<53-1 || p.Sessions == nil || len(p.Sessions)+len(p.Removed) > 5000 {
-		return false
-	}
-	if p.Kind != "delta" && (p.Kind != "snapshot" || len(p.Removed) != 0) {
-		return false
-	}
-	used := map[string]bool{}
-	for _, s := range p.Sessions {
-		if !validID.MatchString(s.SessionID) || used[s.SessionID] || !label(s.Name) || !validState(s.State) ||
-			(s.Project != "" && !label(s.Project)) || (s.Branch != "" && !label(s.Branch)) || (s.Agent != "" && !validID.MatchString(s.Agent)) {
-			return false
-		}
-		used[s.SessionID] = true
-	}
-	for _, id := range p.Removed {
-		if !validID.MatchString(id) || used[id] {
-			return false
-		}
-		used[id] = true
-	}
-	return true
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -169,7 +139,7 @@ func (r *Registry) ingest(w http.ResponseWriter, req *http.Request, worker strin
 		if !decode(w, req, report) {
 			return
 		}
-		if !report.valid() {
+		if !report.Valid() {
 			http.Error(w, "invalid session report", 400)
 			return
 		}
@@ -192,7 +162,7 @@ func (r *Registry) ingest(w http.ResponseWriter, req *http.Request, worker strin
 
 func compositeID(s string) bool {
 	worker, id, ok := strings.Cut(s, "~")
-	return ok && validID.MatchString(worker) && validID.MatchString(id)
+	return ok && directory.ValidID.MatchString(worker) && directory.ValidID.MatchString(id)
 }
 
 func parseQuery(req *http.Request) (query, bool) {
@@ -212,12 +182,12 @@ func parseQuery(req *http.Request) (query, bool) {
 		switch name {
 		case "worker":
 			q.worker = v[0]
-			if !validID.MatchString(q.worker) {
+			if !directory.ValidID.MatchString(q.worker) {
 				return q, false
 			}
 		case "state":
 			q.state = v[0]
-			if !validState(q.state) {
+			if !directory.ValidState(q.state) {
 				return q, false
 			}
 		case "cursor":
@@ -237,7 +207,7 @@ func parseQuery(req *http.Request) (query, bool) {
 	return q, true
 }
 
-func (r *Registry) directory(w http.ResponseWriter, req *http.Request) {
+func (r *Registry) directory(w http.ResponseWriter, req *http.Request, origins map[string]string) {
 	q, ok := parseQuery(req)
 	if !ok {
 		http.Error(w, "invalid query", 400)
@@ -247,6 +217,11 @@ func (r *Registry) directory(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		http.Error(w, "registry unavailable", 500)
 		return
+	}
+	for i, s := range page.Sessions {
+		if s.Online {
+			page.Sessions[i].Origin = origins[s.Worker]
+		}
 	}
 	if q.id == "" {
 		respond(w, 200, page)
