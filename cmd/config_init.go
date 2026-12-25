@@ -25,7 +25,7 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{$name}}={{$port}}{{end}}
+      - export {{toPortVar $name}}={{$port}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Backend window - Session: {{.Name}}"
@@ -35,7 +35,7 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{$name}}={{$port}}{{end}}
+      - export {{toPortVar $name}}={{$port}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Frontend window - Session: {{.Name}}"

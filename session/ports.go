@@ -2,6 +2,8 @@ package session
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
 
 	getport "github.com/jsumners/go-getport"
 )
@@ -9,6 +11,13 @@ import (
 // PortAllocation represents allocated ports with their service names
 type PortAllocation struct {
 	Ports map[string]int // service name -> port number
+}
+
+var validServicePrefix = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+// ServiceEnvPrefix maps a service name to its shell variable prefix.
+func ServiceEnvPrefix(name string) string {
+	return strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 }
 
 // AllocatePorts allocates unique ports for the given service names
@@ -21,6 +30,17 @@ func AllocatePorts(serviceNames []string) (*PortAllocation, error) {
 		Ports: make(map[string]int),
 	}
 
+	names := make(map[string]string, len(serviceNames))
+	for _, name := range serviceNames {
+		prefix := ServiceEnvPrefix(name)
+		if !validServicePrefix.MatchString(prefix) {
+			return nil, fmt.Errorf("service %q cannot be used as a shell variable", name)
+		}
+		if previous, ok := names[prefix]; ok && previous != name {
+			return nil, fmt.Errorf("services %q and %q both map to %s_PORT", previous, name, prefix)
+		}
+		names[prefix] = name
+	}
 	usedPorts := make(map[int]bool)
 
 	for _, serviceName := range serviceNames {
