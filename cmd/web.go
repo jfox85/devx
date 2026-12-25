@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -11,7 +12,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -84,6 +84,17 @@ func runWeb(cmd *cobra.Command, args []string) error {
 		log.Printf("usage: %v; provider usage disabled", err)
 	}
 
+	// The serving process owns the PID file: it is written once the port is
+	// bound (so a second devx web that fails to bind never overwrites it) and
+	// removed on exit if it still names this process.
+	pidPath, pid := webPIDPath(), os.Getpid()
+	srv.OnListening = func() {
+		if err := writeWebPIDFile(pidPath, pid); err != nil {
+			log.Printf("could not write PID file: %v", err)
+		}
+	}
+	defer removeWebPIDFile(pidPath, pid)
+
 	// Foreground mode: handle SIGTERM/SIGINT for graceful shutdown
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -94,11 +105,22 @@ func runWeb(cmd *cobra.Command, args []string) error {
 	select {
 	case <-ctx.Done():
 		fmt.Println("\nShutting down...")
-		return srv.Shutdown(context.Background())
+		// Long-lived SSE and terminal streams never go idle, so an unbounded
+		// graceful shutdown would never return and the old server would keep
+		// the port. Give in-flight requests a few seconds, then exit.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), webShutdownTimeout)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		return nil
 	case err := <-errCh:
 		return err
 	}
 }
+
+// webShutdownTimeout bounds graceful shutdown before devx web exits anyway.
+const webShutdownTimeout = 3 * time.Second
 
 func startWebDaemon(port int) error {
 	self, err := os.Executable()
@@ -109,6 +131,9 @@ func startWebDaemon(port int) error {
 	pidPath := webPIDPath()
 	if err := os.MkdirAll(filepath.Dir(pidPath), 0o700); err != nil {
 		return fmt.Errorf("failed to create web state dir: %w", err)
+	}
+	if running, _ := findWebServer(pidPath, port); running != 0 {
+		return fmt.Errorf("devx web is already running (pid %d, port %d); use devx web stop first", running, port)
 	}
 
 	cmd := exec.Command(self, "web")
@@ -125,6 +150,8 @@ func startWebDaemon(port int) error {
 	}
 
 	pid := cmd.Process.Pid
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
 
 	// Poll the health endpoint to confirm the child is actually listening before
 	// writing the PID file and reporting success. This catches immediate failures
@@ -141,86 +168,78 @@ func startWebDaemon(port int) error {
 				break
 			}
 		}
-		// Check if the child already exited (failed fast).
-		if cmd.ProcessState != nil {
-			break
+		// Stop waiting if the child already exited (failed fast).
+		select {
+		case <-exited:
+			return fmt.Errorf("web daemon failed to start (port %d may be in use; see %s)", port, logPath)
+		case <-time.After(100 * time.Millisecond):
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
 	if !ready {
 		_ = cmd.Process.Kill()
 		return fmt.Errorf("web daemon failed to start (port %d may be in use)", port)
 	}
 
-	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(pid)), 0o600); err != nil {
-		fmt.Printf("Warning: could not write PID file: %v\n", err)
+	// The child writes the PID file itself once it is listening. Report
+	// failure if it exited (another server answered the health check).
+	select {
+	case <-exited:
+		return fmt.Errorf("web daemon exited; is another devx web already running on port %d? (see %s)", port, logPath)
+	case <-time.After(300 * time.Millisecond):
 	}
-
+	if !processAlive(pid) {
+		return fmt.Errorf("web daemon exited; is another devx web already running on port %d? (see %s)", port, logPath)
+	}
 	fmt.Printf("devx web daemon started (pid %d, port %d)\n", pid, port)
 	return nil
 }
 
 func runWebStop(cmd *cobra.Command, args []string) error {
-	data, err := os.ReadFile(webPIDPath())
-	if err != nil {
+	pidPath, port := webPIDPath(), viper.GetInt("web_port")
+	pid, stale := findWebServer(pidPath, port)
+	if pid == 0 {
+		if stale {
+			_ = os.Remove(pidPath)
+		}
 		fmt.Println("devx web is not running")
 		return nil
 	}
-
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		return fmt.Errorf("invalid PID file: %w", err)
+	if stale {
+		fmt.Printf("PID file was stale; found devx web on port %d (pid %d)\n", port, pid)
 	}
-
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		return fmt.Errorf("failed to find process %d: %w", pid, err)
+	if err := stopWebServer(pid, webShutdownTimeout+2*time.Second); err != nil {
+		return err
 	}
-
-	if err := proc.Signal(syscall.SIGTERM); err != nil {
-		return fmt.Errorf("failed to stop process %d: %w", pid, err)
-	}
-
-	// Wait briefly for the process to exit before removing the PID file.
-	for i := 0; i < 10; i++ {
-		if proc.Signal(syscall.Signal(0)) != nil {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-
-	// Only remove the PID file if the process has actually exited.
-	if proc.Signal(syscall.Signal(0)) == nil {
-		return fmt.Errorf("process %d did not stop within 1 second; PID file left in place", pid)
-	}
-
-	if err := os.Remove(webPIDPath()); err != nil {
-		fmt.Printf("Warning: could not remove PID file: %v\n", err)
+	removeWebPIDFile(pidPath, pid)
+	if stale {
+		_ = os.Remove(pidPath)
 	}
 	fmt.Printf("devx web stopped (pid %d)\n", pid)
+	if webUnderLaunchd() {
+		fmt.Println("Note: launchd (com.jfox.devx-web) restarts it automatically.")
+	}
 	return nil
 }
 
 func runWebStatus(cmd *cobra.Command, args []string) error {
-	port := viper.GetInt("web_port")
-	data, err := os.ReadFile(webPIDPath())
-	if err != nil {
-		fmt.Println("devx web is not running")
-		return nil
-	}
-
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		fmt.Println("devx web is not running (invalid PID file)")
-		return nil
-	}
-
-	proc, err := os.FindProcess(pid)
-	if err != nil || proc.Signal(syscall.Signal(0)) != nil {
+	pidPath, port := webPIDPath(), viper.GetInt("web_port")
+	pid, stale := findWebServer(pidPath, port)
+	switch {
+	case pid == 0 && stale:
 		fmt.Println("devx web is not running (stale PID file)")
-		return nil
+	case pid == 0:
+		fmt.Println("devx web is not running")
+	case stale:
+		fmt.Printf("devx web is running (pid %d, port %d; PID file was stale)\n", pid, port)
+	default:
+		fmt.Printf("devx web is running (pid %d, port %d)\n", pid, port)
 	}
-
-	fmt.Printf("devx web is running (pid %d, port %d)\n", pid, port)
 	return nil
+}
+
+// webUnderLaunchd reports whether a launchd job named like DevX's web agent
+// is loaded, so stop can explain that the server will come back.
+func webUnderLaunchd() bool {
+	out, err := exec.Command("launchctl", "list").Output()
+	return err == nil && strings.Contains(string(out), "devx-web")
 }

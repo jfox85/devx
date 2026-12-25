@@ -67,7 +67,7 @@ func createTestSession(t *testing.T, sessionName string) {
 	})
 
 	// Create the session using our existing functionality
-	if _, err := session.CreateWorktree(tempDir, sessionName, false); err != nil {
+	if _, err := session.CreateWorktree(tempDir, sessionName, false, ""); err != nil {
 		t.Fatalf("Failed to create worktree: %v", err)
 	}
 
@@ -79,8 +79,8 @@ func createTestSession(t *testing.T, sessionName string) {
 
 	// Allocate ports
 	ports := map[string]int{
-		"FE_PORT":  8080,
-		"API_PORT": 8081,
+		"ui":  8080,
+		"api": 8081,
 	}
 
 	worktreePath := filepath.Join(tempDir, ".worktrees", sessionName)
@@ -89,39 +89,11 @@ func createTestSession(t *testing.T, sessionName string) {
 	}
 }
 
-// removeTestSession removes a session for testing purposes
 func removeTestSession(t *testing.T, sessionName string) {
 	t.Helper()
-
-	// Use our existing session rm functionality
-	store, err := session.LoadSessions()
-	if err != nil {
-		t.Fatalf("Failed to load sessions: %v", err)
-	}
-
-	sess, exists := store.GetSession(sessionName)
-	if !exists {
-		return // Session doesn't exist, nothing to remove
-	}
-
-	// Terminate editor if running
-	if err := session.TerminateEditor(sessionName); err != nil {
-		t.Logf("Warning: failed to terminate editor: %v", err)
-	}
-
-	// Kill tmux session if it exists
-	if err := killTmuxSession(sessionName); err != nil {
-		t.Logf("Warning: failed to kill tmux session: %v", err)
-	}
-
-	// Remove git worktree
-	if err := removeGitWorktree(sess); err != nil {
-		t.Logf("Warning: failed to remove git worktree: %v", err)
-	}
-
-	// Remove session from metadata
-	if err := store.RemoveSession(sessionName); err != nil {
-		t.Fatalf("Failed to remove session metadata: %v", err)
+	requireIsolatedTestEnv(t)
+	if err := removeSessionByName(sessionName, removeSessionOptions{SkipConfirm: true}); err != nil {
+		t.Fatalf("remove %s: %v", sessionName, err)
 	}
 }
 

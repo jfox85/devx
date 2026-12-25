@@ -65,6 +65,7 @@
     ['editor', status ? (status.editor_running ? 'running' : 'stopped') : 'unknown'],
     ['artifacts', String(session.artifact_count ?? 0)],
     ['activity', activity.label.toLowerCase()],
+    ...(session.handoff_from ? [['from handoff', session.handoff_from]] : []),
   ]
 </script>
 

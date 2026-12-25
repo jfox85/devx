@@ -32,6 +32,10 @@ type Server struct {
 	hub              *sseHub
 	gatepostCfg      target.GatepostRuntimeConfig
 
+	// OnListening, if set, runs once the port is bound and before serving.
+	// devx web uses it to record its PID only after it owns the port.
+	OnListening func()
+
 	// terminalWritesExempt disables the terminal write rate limiter for this
 	// server. Set only by the desktop PrivateServer, where ordinary typing is
 	// forwarded over HTTP rather than the ttyd websocket and would otherwise be
@@ -53,6 +57,27 @@ type Server struct {
 	usage       *usage.Poller
 	usageCancel context.CancelFunc
 	usageDone   <-chan struct{}
+	// autoDoneCancel stops the automatic filing loop; autoDoneDone closes
+	// when it has stopped.
+	autoDoneCancel context.CancelFunc
+	autoDoneDone   chan struct{}
+	// autoDoneLast is the most recent loop's done channel, kept after a
+	// shutdown that stopped waiting, so the next loop waits for it to end.
+	autoDoneLast chan struct{}
+	// doneCommandsRunning is the done_command generation a shutdown stopped,
+	// for waitBackground to wait on.
+	doneCommandsRunning *sync.WaitGroup
+
+	// Prompt-first starts run in the background. startMu guards their shared
+	// context, which Shutdown cancels and a later Start replaces.
+	startMu       sync.Mutex
+	startCtx      context.Context
+	startStop     context.CancelFunc
+	startsStopped bool
+	// starts counts every start still running; agentWaits counts only those
+	// past creating the session, which is what Shutdown waits for.
+	starts     startTracker
+	agentWaits startTracker
 }
 
 // New creates a new Server. token must be non-empty.
@@ -112,6 +137,9 @@ func (s *Server) Start() error {
 		}
 	}
 	s.startBackground()
+	if s.OnListening != nil {
+		s.OnListening()
+	}
 
 	fmt.Printf("devx web listening on http://%s:%d\n", s.bind, s.port)
 	return s.server.Serve(ln)
@@ -124,11 +152,13 @@ func (s *Server) Start() error {
 // (desktop passes a 3s deadline here).
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.cancelBackground()
+	s.cancelStarts()
 	var httpErr error
 	if s.server != nil {
 		httpErr = s.server.Shutdown(ctx)
 	}
 	s.waitBackground(ctx)
+	s.waitStarts(ctx)
 	return httpErr
 }
 
@@ -324,6 +354,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Flag routes require access to the SSE hub — registered as Server methods.
 	// Session name passed as query param (?name=...) so names containing
 	// slashes (branch-style names) are handled correctly.
+	// Prompt-first start needs the terminal service (to start the agent) and
+	// the SSE hub (to refresh the list as the session comes up).
+	mux.HandleFunc("POST /api/sessions/start", s.handleStartSession)
 	mux.HandleFunc("POST /api/sessions/flag", s.handleFlagSession)
 	mux.HandleFunc("DELETE /api/sessions/flag", s.handleUnflagSession)
 	// SSE-only broadcast for CLI notify path (metadata already written by CLI).

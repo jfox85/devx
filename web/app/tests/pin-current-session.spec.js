@@ -88,7 +88,8 @@ test.describe('pin current session — desktop', () => {
     await page.getByRole('button', { name: /^Alpha/ }).click()
     const headerPin = page.getByLabel('Session facts').locator('..').getByRole('button', { name: 'Pin Alpha' })
     await headerPin.click()
-    await expect(page.getByRole('list', { name: 'Pinned' })).toContainText('Alpha')
+    // The open session stays on top in Open; its row shows the pin.
+    await expect(page.getByRole('list', { name: 'Open' })).toContainText('Alpha')
     await expect(page.getByRole('button', { name: 'Unpin Alpha' }).filter({ visible: true })).toHaveCount(2)
   })
 })

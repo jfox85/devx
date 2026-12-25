@@ -219,24 +219,6 @@ func TestInfoJSON(t *testing.T) {
 	}
 }
 
-func TestInfoStructFields(t *testing.T) {
-	// Test that Info struct has all expected fields with correct tags
-	info := Info{
-		Version:   "test",
-		GitCommit: "test",
-		BuildDate: "test",
-		GoVersion: "test",
-		Arch:      "test",
-		OS:        "test",
-	}
-
-	// This ensures all fields are accessible
-	if info.Version == "" || info.GitCommit == "" || info.BuildDate == "" ||
-		info.GoVersion == "" || info.Arch == "" || info.OS == "" {
-		t.Error("Info struct fields should be accessible")
-	}
-}
-
 func BenchmarkGet(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = Get()

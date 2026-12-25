@@ -17,6 +17,11 @@ var (
 	pruneDaysFlag int
 	staleJSONFlag bool
 	pruneDryRun   bool
+	// pruneMissingFlag removes sessions whose worktree is gone and that have
+	// nothing left to lose, instead of stale-clean ones.
+	pruneMissingFlag bool
+	// pruneOnlyFlag limits --missing to one session (the web's Remove).
+	pruneOnlyFlag string
 )
 
 var sessionStaleCmd = &cobra.Command{
@@ -29,8 +34,17 @@ var sessionStaleCmd = &cobra.Command{
 var sessionPruneCmd = &cobra.Command{
 	Use:   "prune",
 	Short: "Remove stale sessions that are safe to clean",
-	Long:  `Remove only stale-clean sessions: old sessions with no active editor/tmux, no modified files, no untracked files, and no known unpushed commits. Ignored generated files alone do not block cleanup.`,
-	RunE:  runSessionPrune,
+	Long: `Remove only stale-clean sessions: old sessions with no active editor/tmux, no modified files, no untracked files, and no known unpushed commits. Ignored generated files alone do not block cleanup.
+
+With --missing, remove sessions whose worktree folder is gone instead, when
+nothing is left to lose: the branch is gone, or every commit on it is on the
+main branch (the local branch is then deleted too). Sessions whose branch
+has commits that are not on the main branch, or exists only on origin, are
+listed and kept: open them in the web UI to restore or remove them.
+
+  devx session prune --missing --dry-run
+  devx session prune --missing`,
+	RunE: runSessionPrune,
 }
 
 func init() {
@@ -43,6 +57,8 @@ func init() {
 	sessionPruneCmd.Flags().IntVar(&pruneDaysFlag, "days", 14, "Remove stale-clean sessions inactive for this many days")
 	sessionPruneCmd.Flags().BoolVar(&pruneDryRun, "dry-run", false, "Show what would be removed without deleting anything")
 	sessionPruneCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Force removal without confirmation")
+	sessionPruneCmd.Flags().BoolVar(&pruneMissingFlag, "missing", false, "Remove sessions whose worktree is gone and that have nothing left to lose")
+	sessionPruneCmd.Flags().StringVar(&pruneOnlyFlag, "only", "", "With --missing, consider only this session")
 }
 
 func runSessionStale(cmd *cobra.Command, args []string) error {
@@ -65,6 +81,9 @@ func runSessionStale(cmd *cobra.Command, args []string) error {
 }
 
 func runSessionPrune(cmd *cobra.Command, args []string) (retErr error) {
+	if pruneMissingFlag {
+		return runPruneMissing()
+	}
 	threshold, err := daysToDuration(pruneDaysFlag)
 	if err != nil {
 		return err

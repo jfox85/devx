@@ -443,6 +443,8 @@ type idemRecord struct {
 	CreatedAt       time.Time `json:"created_at"`
 	// Model is the validated model of a start/send ("" = none requested).
 	Model string `json:"model,omitempty"`
+	// Warnings of a start, kept so a replay can repeat them.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (s *Store) idemPath(keyHash string) string {

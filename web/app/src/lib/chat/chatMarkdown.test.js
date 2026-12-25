@@ -153,3 +153,10 @@ describe('artifact-root relative links', () => {
     expect(safeHref('/sessions/demo/artifacts/../../../api/settings')).toBeNull()
   })
 })
+
+it('parses border-only runs without rescanning the entire suffix',()=>{
+ const text='+--+\n'.repeat(20000),started=performance.now()
+ const blocks=parseMarkdown(text)
+ expect(blocks.map(block=>block.text||block.inline?.map(t=>t.text||'').join('')).join('\n')+'\n').toBe(text)
+ expect(performance.now()-started).toBeLessThan(1200)
+})
