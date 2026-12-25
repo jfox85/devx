@@ -127,7 +127,7 @@ func buildSessionContextItem(name string, sess *session.Session) agentSessionCon
 	}
 	sort.Strings(services)
 	for _, svc := range services {
-		item.Services = append(item.Services, agentSessionService{Name: svc, Port: sess.Ports[svc], URL: routeURL(sess.Routes[svc])})
+		item.Services = append(item.Services, agentSessionService{Name: svc, Port: sess.Ports[svc], URL: session.LocalRouteURL(sess.Routes[svc])})
 	}
 	return item
 }
@@ -146,16 +146,6 @@ func gitStatusSummary(path string) (string, int) {
 		return "clean", 0
 	}
 	return "dirty", len(strings.Split(trimmed, "\n"))
-}
-
-func routeURL(route string) string {
-	if route == "" {
-		return ""
-	}
-	if strings.HasPrefix(route, "http://") || strings.HasPrefix(route, "https://") {
-		return route
-	}
-	return "https://" + route
 }
 
 func latest(times ...time.Time) time.Time {

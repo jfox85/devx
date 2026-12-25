@@ -497,7 +497,7 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 			containerEnv[session.ServiceEnvPrefix(svc)+"_PORT"] = fmt.Sprintf("%d", port)
 		}
 		for svc, hostname := range hostnames {
-			containerEnv[session.ServiceEnvPrefix(svc)+"_HOST"] = "http://" + hostname
+			containerEnv[session.ServiceEnvPrefix(svc)+"_HOST"] = session.LocalRouteURL(hostname)
 		}
 		containerEnv["SESSION_NAME"] = name
 

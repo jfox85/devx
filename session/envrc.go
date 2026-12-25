@@ -16,6 +16,19 @@ type EnvrcData struct {
 	Name           string
 }
 
+// LocalRouteURL turns a Caddy hostname into the URL exported to a session.
+func LocalRouteURL(route string) string {
+	return routeURL(route, "http://")
+}
+
+func routeURL(route, prefix string) string {
+	lower := strings.ToLower(route)
+	if route == "" || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return route
+	}
+	return prefix + route
+}
+
 // GenerateEnvrc creates an .envrc file in the worktree directory
 func GenerateEnvrc(worktreePath string, data EnvrcData) error {
 	// Generate the .envrc content dynamically
@@ -52,7 +65,7 @@ func GenerateEnvrc(worktreePath string, data EnvrcData) error {
 			// Convert service name to HOST environment variable
 			// e.g., "ui" -> "UI_HOST", "auth-service" -> "AUTH_SERVICE_HOST"
 			hostVar := ServiceEnvPrefix(serviceName) + "_HOST"
-			lines = append(lines, fmt.Sprintf("export %s=http://%s", hostVar, hostname))
+			lines = append(lines, fmt.Sprintf("export %s=%s", hostVar, LocalRouteURL(hostname)))
 		}
 	}
 
@@ -70,7 +83,7 @@ func GenerateEnvrc(worktreePath string, data EnvrcData) error {
 		for _, serviceName := range extRouteNames {
 			hostname := data.ExternalRoutes[serviceName]
 			hostVar := ServiceEnvPrefix(serviceName) + "_EXTERNAL_HOST"
-			lines = append(lines, fmt.Sprintf("export %s=https://%s", hostVar, hostname))
+			lines = append(lines, fmt.Sprintf("export %s=%s", hostVar, routeURL(hostname, "https://")))
 		}
 	}
 

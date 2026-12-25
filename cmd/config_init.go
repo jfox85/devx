@@ -7,40 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/jfox85/devx/session"
 	"github.com/spf13/cobra"
 )
-
-const defaultTmuxpTemplate = `session_name: {{.Name}}
-start_directory: {{.Path}}
-windows:
-  - window_name: editor
-    layout: tiled
-    shell_command_before:
-      - cd {{.Path}}
-    panes:
-      - echo "Editor window - Session: {{.Name}}"
-      - echo "Use your preferred editor here"
-
-  - window_name: backend
-    layout: tiled
-    shell_command_before:
-      - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{toPortVar $name}}={{$port}}{{end}}
-      - export SESSION_NAME={{.Name}}
-    panes:
-      - echo "Backend window - Session: {{.Name}}"
-      - echo "Start your backend server here"
-
-  - window_name: frontend
-    layout: tiled
-    shell_command_before:
-      - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{toPortVar $name}}={{$port}}{{end}}
-      - export SESSION_NAME={{.Name}}
-    panes:
-      - echo "Frontend window - Session: {{.Name}}"
-      - echo "Start your frontend server here"
-`
 
 var configInitCmd = &cobra.Command{
 	Use:   "init",
@@ -85,7 +54,7 @@ disable_caddy: false
 		return err
 	}
 	templatePath := filepath.Join(configDir, "session.yaml.tmpl")
-	return writeInitialConfigFile(cmd, templatePath, []byte(defaultTmuxpTemplate), 0644)
+	return writeInitialConfigFile(cmd, templatePath, []byte(session.DefaultTmuxpTemplate), 0644)
 }
 
 // Exclusive creation makes repeated initialization safe, including concurrent runs.

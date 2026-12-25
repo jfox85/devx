@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jfox85/devx/session"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -62,6 +63,8 @@ func TestConfigInitCreatesMissingFilesAndPreservesExisting(t *testing.T) {
 					if !strings.Contains(string(data), "tmuxp_template:") {
 						t.Fatal("missing portable template setting")
 					}
+				} else if string(data) != session.DefaultTmuxpTemplate {
+					t.Fatal("starter template differs from the built-in template")
 				}
 			}
 			if strings.Contains(output.String(), "--force") {

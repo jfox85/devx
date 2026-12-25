@@ -1969,7 +1969,7 @@ func (m *model) getSessionDetails(sess sessionItem) string {
 		}
 		sort.Strings(routeServices)
 		for _, service := range routeServices {
-			url := fmt.Sprintf("http://%s", sess.routes[service])
+			url := session.LocalRouteURL(sess.routes[service])
 			details += fmt.Sprintf("      %s: %s\n", service, url)
 		}
 	}
@@ -2056,7 +2056,7 @@ func (m *model) getSessionPreview(sess sessionItem, maxWidth int) string {
 			}
 			sort.Strings(routeServices)
 			for _, service := range routeServices {
-				url := fmt.Sprintf("http://%s", sess.routes[service])
+				url := session.LocalRouteURL(sess.routes[service])
 				preview.WriteString(fmt.Sprintf("  %s: %s\n", service, url))
 			}
 		}
@@ -2511,7 +2511,7 @@ func (m *model) hostnamesView() string {
 			cursor = "> "
 		}
 
-		url := fmt.Sprintf("http://%s", hostname)
+		url := session.LocalRouteURL(hostname)
 		b.WriteString(fmt.Sprintf("%s%s\n", cursor, url))
 	}
 
@@ -2774,7 +2774,7 @@ func (m *model) openRoutes(sessionName string) tea.Cmd {
 
 		// Open all routes in the default browser
 		for _, hostname := range sess.Routes {
-			url := fmt.Sprintf("http://%s", hostname)
+			url := session.LocalRouteURL(hostname)
 			if err := openURL(url); err != nil {
 				return errMsg{fmt.Errorf("failed to open %s: %w", url, err)}
 			}
@@ -2891,7 +2891,7 @@ func (m *model) loadHostnames(sessionName string) tea.Cmd {
 
 func (m *model) openHostname(hostname string) tea.Cmd {
 	return func() tea.Msg {
-		url := fmt.Sprintf("http://%s", hostname)
+		url := session.LocalRouteURL(hostname)
 		if err := openURL(url); err != nil {
 			return errMsg{fmt.Errorf("failed to open %s: %w", url, err)}
 		}
