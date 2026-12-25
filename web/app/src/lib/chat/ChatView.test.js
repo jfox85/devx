@@ -62,7 +62,6 @@ function render(props = {}, handler = () => json({ request_id: 'req-1', state: '
       windowIndex: 0,
       initial: { available: true, binding: BINDING, snapshot: snapshot() },
       onTerminal,
-      deps: { fetch: fetchFn, EventSource: ES, localStorage: fakeStorage(), sessionStorage: fakeStorage(), uuid: () => 'req-1', logger: { warn() {} } },
       ...props,
       deps: {fetch:fetchFn,EventSource:ES,localStorage:fakeStorage(),sessionStorage:fakeStorage(),uuid:()=> 'req-1',logger:{warn(){}},...props.deps},
     },
