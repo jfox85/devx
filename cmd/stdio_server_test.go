@@ -9,6 +9,8 @@ func TestIsStdioServerInvocation(t *testing.T) {
 	}{
 		{[]string{"mcp", "pi"}, true},
 		{[]string{"--config", "/x/y.yaml", "mcp", "pi"}, true},
+		{[]string{"--config=/x/y.yaml", "mcp", "pi"}, true},
+		{[]string{"--config"}, false},
 		{[]string{"--json", "mcp", "pi"}, true},
 		{[]string{"mcp"}, false},
 		{[]string{"agent", "list"}, false},
