@@ -53,7 +53,7 @@ release; they do not install unreleased changes from `main`.
 
 ### Core worktrees
 - **Git**: For worktree management
-- **Go 1.23+**: For building the tool (Go 1.26.9+ recommended; older toolchains compile in known standard-library vulnerabilities)
+- **Go 1.25+**: For building the tool (Go 1.26.9+ recommended; older toolchains compile in known standard-library vulnerabilities)
 
 ### Optional features
 - **tmux and tmuxp**: Required for persistent terminal sessions, but optional for
@@ -78,7 +78,7 @@ brew tap jfox85/homebrew-devx
 brew install devx
 ```
 
-### go install (requires Go 1.23+; Go 1.26.9+ recommended)
+### go install (requires Go 1.25+; Go 1.26.9+ recommended)
 
 ```bash
 go install github.com/jfox85/devx@latest
