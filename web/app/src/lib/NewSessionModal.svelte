@@ -35,9 +35,10 @@
   let projectAgents = {}
   let agentOverride = initial.agent || ''
   let noWorktree = []
-  let model = initial.model || ''
-  let models = []
-  let defaultModel = ''
+  // Pi and Antigravity (agy, agy-chat) each have their own models, so each
+  // keeps its own choice while the agent is switched back and forth.
+  let modelChoices = initial.model ? { [initial.model.startsWith('agy/') || ['agy', 'agy-chat'].includes(initial.agent) ? 'agy' : 'pi']: initial.model } : {}
+  let modelLists = {}          // { pi|agy: { models, names, default, loading } }
   let modelPickerOpen = false
   let pickedModel = ''
   let modelButton
@@ -88,7 +89,26 @@
   // '' (default / current directory) is always the first option.
   $: projectOptions = ['', ...filterProjects(projects, projectListOpen ? projectQuery : '')]
   $: if (projectActive >= projectOptions.length) projectActive = Math.max(0, projectOptions.length - 1)
-  $: shownModel = model || defaultModel ? modelFromRef(model || defaultModel) : null
+  // Only agy's host sessions can start on a chosen model.
+  $: modelAgent = selectedAgent === 'pi' ? 'pi' : ['agy', 'agy-chat'].includes(selectedAgent) && selectedTarget === 'host' ? 'agy' : ''
+  $: model = modelChoices[modelAgent] || ''
+  $: modelList = modelLists[modelAgent] || {}
+  $: models = modelList.models || []
+  $: defaultModel = modelList.default || ''
+  $: shownModel = model || defaultModel ? namedModel(model || defaultModel, modelList.names) : null
+  $: if (modelAgent) loadModels(modelAgent)
+
+  function namedModel(ref, names) {
+    const found = modelFromRef(ref)
+    return names?.[ref] ? { ...found, name: names[ref] } : found
+  }
+  async function loadModels(agent) {
+    if (modelLists[agent]) return
+    modelLists = { ...modelLists, [agent]: { loading: true } }
+    let list = {}
+    try { list = await listModels(agent) } catch { /* the agent's default still works */ }
+    modelLists = { ...modelLists, [agent]: list }
+  }
 
   // What is lying around in the chosen project's main folder. Only a hint:
   // starting a session never waits for it or depends on it.
@@ -131,7 +151,7 @@
     tick().then(() => modelButton?.focus())
   }
   function useModel(ref) {
-    model = ref === defaultModel ? '' : ref
+    modelChoices = { ...modelChoices, [modelAgent]: ref === defaultModel ? '' : ref }
     closeModelPicker()
   }
   $: projectDisplay = projectListOpen ? projectQuery : (project || '')
@@ -220,7 +240,6 @@
       agents = settings.agents || []
       defaultAgent = settings.default_agent || 'pi'
     } catch { /* settings are optional; keep fallback */ }
-    listModels().then(data => { models = data.models || []; defaultModel = data.default || '' }).catch(() => { /* Pi's default still works */ })
     try {
       const projectData = await listProjects()
       projects = projectData.projects || []
@@ -272,7 +291,7 @@
       target: selectedTarget,
       agent: agents.length ? selectedAgent : undefined,
       yolo: yoloAvailable && yolo,
-      model: selectedAgent === 'pi' ? model.trim() : '',
+      model: model.trim(),
     }
     try {
       if (text) {
@@ -516,7 +535,7 @@
         </div>
       {/if}
 
-      {#if selectedAgent === 'pi'}
+      {#if modelAgent}
         <div>
           <div class="flex items-center justify-between mb-1">
             <span id="session-model-label" class="block text-gray-600 text-[11px] font-mono">model</span>
@@ -537,7 +556,7 @@
               <img src={providerLogo(shownModel.provider)} alt="" aria-hidden="true" class="shrink-0 w-4 h-4 brightness-0 invert opacity-70" />
               <span class="min-w-0 truncate">{shownModel.name}</span>
               <span class="min-w-0 truncate text-[10px] text-gray-500">{[providerLabel(shownModel.provider), model ? '' : 'default'].filter(Boolean).join(' · ')}</span>
-            {:else}<span>Pi's default</span>{/if}
+            {:else}<span>{modelAgent === 'agy' ? 'Antigravity' : 'Pi'}'s default</span>{/if}
             <span aria-hidden="true" class="ml-auto shrink-0 text-gray-600 text-[10px]">▾</span>
           </button>
         </div>
@@ -665,7 +684,8 @@
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div class="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-6 bg-black/50" on:keydown|stopPropagation>
       <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeModelPicker}></button>
-      <ModelPicker bind:chosen={pickedModel} models={models.map(modelFromRef)} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" onClose={closeModelPicker}>
+      <ModelPicker bind:chosen={pickedModel} models={models.map(ref => namedModel(ref, modelList.names))} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" isPi={modelAgent === 'pi'} busy={!!modelList.loading} onClose={closeModelPicker}>
+        <svelte:fragment slot="status">{#if modelList.loading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{/if}</svelte:fragment>
         <svelte:fragment slot="footer">
           <div class="flex items-center justify-between gap-2">
             <button type="button" class="min-h-[44px] px-3 rounded-lg text-[13px] text-gray-400 hover:text-gray-200" on:click={() => useModel('')}>Use default</button>

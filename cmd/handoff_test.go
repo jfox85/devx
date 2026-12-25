@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jfox85/devx/agy"
 	artifactpkg "github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/session"
@@ -101,7 +103,7 @@ func TestHandoffRefusesWhatCouldNotBeStarted(t *testing.T) {
 		"unknown project": {"x", func() { handoffFlags.project = "nope" }, "scratch"},
 		"unknown agent":   {"x", func() { handoffFlags.agent = "nope" }, "unknown agent"},
 		"unknown target":  {"x", func() { handoffFlags.target = "moon" }, "moon"},
-		"model for agy":   {"x", func() { handoffFlags.agent, handoffFlags.model = "agy", "opus" }, "Pi only"},
+		"model for codex": {"x", func() { handoffFlags.agent, handoffFlags.model = "codex", "opus" }, "Pi and Antigravity only"},
 	} {
 		if _, err := runHandoffCmd(t, c.prompt, c.set); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v", name, err)
@@ -109,6 +111,27 @@ func TestHandoffRefusesWhatCouldNotBeStarted(t *testing.T) {
 	}
 	if m, _ := artifactpkg.LoadManifest(sess); len(m.Artifacts) != 0 {
 		t.Fatalf("a refused handoff was saved: %+v", m.Artifacts)
+	}
+}
+
+func TestHandoffTakesAnAntigravityModel(t *testing.T) {
+	sess := seedHandoffSession(t)
+	old := resolveAgyModel
+	t.Cleanup(func() { resolveAgyModel = old })
+	resolveAgyModel = func(m string) (string, error) { return "agy/" + m, nil }
+	set := func() { handoffFlags.agent, handoffFlags.model = "agy-chat", "claude-opus-5-5-low" }
+	if _, err := runHandoffCmd(t, "x", set); err != nil {
+		t.Fatal(err)
+	}
+	// Without agy to ask, the model is kept for the start box to check.
+	resolveAgyModel = func(string) (string, error) { return "", &agy.ModelsError{Err: errors.New("no agy")} }
+	out, err := runHandoffCmd(t, "x", set)
+	if err != nil || !strings.Contains(out, "no agy") {
+		t.Fatalf("%q, %v", out, err)
+	}
+	m, _ := artifactpkg.LoadManifest(sess)
+	if h := m.Artifacts[0].Handoff; h.Agent != "agy-chat" || h.Model != "agy/claude-opus-5-5-low" {
+		t.Fatalf("handoff = %+v", h)
 	}
 }
 

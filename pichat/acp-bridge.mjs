@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
 const MAX_TOOL_TEXT = 8192;
@@ -120,7 +120,8 @@ export class AcpConnection {
 }
 
 export class AcpChat {
-  constructor({ instance, onChange = () => {}, log = () => {}, onPermissionChange = () => {} }) {
+  constructor({ instance, onChange = () => {}, log = () => {}, onPermissionChange = () => {}, modelMemory = { read: () => '', write: () => {} } }) {
+    this.modelMemory = modelMemory;
     this.instance = instance; this.onChange = onChange; this.log = log; this.onPermissionChange = onPermissionChange; this.permissionShown = false;
     this.revision = 0; this.historyGeneration = 0; this.messages = []; this.seq = 0;
     this.sessionId = null; this.runId = null; this.activity = null; this.waiting = null; this.permission = null;
@@ -140,7 +141,27 @@ export class AcpChat {
     if (modes?.availableModes) this.modes = modes.availableModes.filter(m => typeof m?.id === 'string').map(m => ({ id: m.id, name: String(m.name ?? m.id), description: String(m.description ?? '') }));
     if (typeof modes?.currentModeId === 'string') this.currentMode = modes.currentModeId;
   }
-  async start({ cwd, conversation, continueLatest }) {
+  async setModel(id) {
+    await this.acp.request('session/set_model', { sessionId: this.sessionId, modelId: id });
+    this.currentModel = id;
+    try { this.modelMemory.write(this.sessionId, id); } catch (error) { this.log(`Could not remember the model: ${error.message}`); }
+  }
+  // agy reopens a conversation on its default model, not the one it was on,
+  // so put back the model chosen here. model, picked for the session's first
+  // launch, wins over that.
+  async restoreModel(model) {
+    const wanted = model || this.modelMemory.read(this.sessionId);
+    if (!wanted || wanted === this.currentModel) return;
+    try {
+      if (!this.models.some(m => m.id === wanted)) throw new Error('Antigravity no longer offers it');
+      await this.setModel(wanted);
+    } catch (error) {
+      const text = `Could not switch to ${wanted}: ${error.message}. This chat is on ${this.currentModel || "Antigravity's default model"}.`;
+      this.log(text);
+      this.push({ id: `a:${++this.seq}`, role: 'assistant', text, error: true, timestamp: new Date().toISOString() });
+    }
+  }
+  async start({ cwd, conversation, continueLatest, model }) {
     const init = await this.acp.request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'devx', version: '1' } });
     this.agentVersion = String(init?.agentInfo?.version ?? '');
     this.promptImages = !!init?.agentCapabilities?.promptCapabilities?.image;
@@ -165,6 +186,7 @@ export class AcpChat {
       this.sessionId = created.sessionId; this.applySession(created);
     }
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(this.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
+    await this.restoreModel(model);
     this.changed();
   }
   message(id) { return this.messages.find(m => m.id === id); }
@@ -312,10 +334,12 @@ export class AcpChat {
     });
   }
   async newConversation(cwd) {
+    const chosen = this.modelMemory.read(this.sessionId);
     const created = await this.acp.request('session/new', { cwd, mcpServers: [] });
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(created?.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
     this.sessionId = created.sessionId; this.applySession(created);
     this.messages = []; this.tools.clear(); this.sentImages.clear(); this.title = ''; this.historyGeneration++; this.catalogRevision++;
+    await this.restoreModel(chosen);
   }
   // Mode, model and /new run as ACP requests; the chat counts as busy until
   // they settle, so a send cannot race a conversation switch.
@@ -370,7 +394,7 @@ export class AcpChat {
       if (c.action === 'set_model') {
         if (!idle) return reject('Wait until Antigravity is idle');
         if (c.provider !== 'agy' || !this.models.some(m => m.id === c.model_id)) return reject('Choose an available Antigravity model');
-        return this.control(c, () => this.acp.request('session/set_model', { sessionId: this.sessionId, modelId: c.model_id }), () => { this.currentModel = c.model_id; });
+        return this.control(c, () => this.setModel(c.model_id));
       }
       if (c.action === 'command') {
         const match = /^\/([A-Za-z0-9:._-]{1,160})(?:\s+([\s\S]*))?$/.exec(String(c.text ?? '').trim());
@@ -397,8 +421,19 @@ export class AcpChat {
   }
 }
 
+// Remembers the model of the worktree's current conversation in one small file.
+export function fileModelMemory(path) {
+  return {
+    read(conversation) {
+      try { const saved = JSON.parse(readFileSync(path, 'utf8')); return saved.conversation === conversation && typeof saved.model === 'string' ? saved.model : ''; }
+      catch { return ''; }
+    },
+    write(conversation, model) { mkdirSync(dirname(path), { recursive: true, mode: 0o700 }); atomic(path, { conversation, model }); },
+  };
+}
+
 function parseArgs(argv) {
-  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '', devx: '' };
+  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '', devx: '', model: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--agy') out.agy = argv[++i];
@@ -407,6 +442,7 @@ function parseArgs(argv) {
     else if (a === '--conversation') out.conversation = argv[++i];
     else if (a === '--handoff-file') out.handoffFile = argv[++i];
     else if (a === '--devx') out.devx = argv[++i];
+    else if (a === '--model') out.model = argv[++i];
     else throw new Error(`unknown argument ${a}`);
   }
   return out;
@@ -442,7 +478,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const event = waiting ? 'DevxPermissionWaiting' : 'DevxPermissionSettled';
     hookChain = hookChain.then(() => runHook(event));
   };
-  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission });
+  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission, modelMemory: fileModelMemory(join(dir, 'agy-model.json')) });
   const child = spawn(options.agy, ['acp', ...options.agyArgs], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
   let stderrTail = '';
   child.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-4000); });
@@ -474,7 +510,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => finish(0));
 
   say('Starting Antigravity chat…');
-  try { await chat.start({ cwd, conversation: options.conversation, continueLatest: options.continueLatest }); }
+  try { await chat.start({ cwd, conversation: options.conversation, continueLatest: options.continueLatest, model: options.model }); }
   catch (error) { say(`Could not start the Antigravity chat: ${error.message}`); finish(1); return; }
 
   mkdirSync(dir, { recursive: true, mode: 0o700 });

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/piagent"
 	"github.com/jfox85/devx/pichat"
@@ -130,7 +131,8 @@ pi_mcp.pi_command and pi_mcp.pi_args from your own config are honored.`,
 // withStartModel puts the model chosen for the session's first launch before
 // the caller's own arguments, so an explicit --model there still wins.
 func withStartModel(sess *session.Session, args []string) []string {
-	if sess.StartModel == "" {
+	// An agy model chosen for this session means nothing to Pi.
+	if sess.StartModel == "" || agy.ModelID(sess.StartModel) != "" {
 		return args
 	}
 	return append([]string{"--model", sess.StartModel}, args...)

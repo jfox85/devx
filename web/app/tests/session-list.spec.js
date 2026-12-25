@@ -1493,6 +1493,42 @@ test('a waiting handoff opens the start box filled in, and starts only when told
 })
 
 for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]]) {
+  test(`an Antigravity session starts on a model of the agy account (${label})`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const inbox = await mockInboxAPI(page)
+    const api = await mockStartAPI(page)
+    await mockHandoff(page, { project: 'devx' })
+    await page.route('**/api/settings', route => route.fulfill({ json: { default_session_target: 'host', default_agent: 'pi', agents: [{ name: 'pi', label: 'Pi' }, { name: 'agy-chat', label: 'Antigravity Chat' }, { name: 'codex', label: 'Codex' }] } }))
+    const names = { 'agy/gemini-4-neon-high': 'Gemini Neon (High)', 'agy/gemini-4-carbon-high': 'Gemini Carbon (High)', 'agy/claude-opus-5-5-high': 'Claude Opus 5.5 (High)', 'agy/claude-sonnet-5-5-low': 'Claude Sonnet 5.5 (Low)' }
+    await page.route('**/api/models?agent=agy', route => route.fulfill({ json: { models: Object.keys(names), names, default: '' } }))
+    inbox.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, attention_flag: true, attention_kind: 'review', attention_reason: 'Handoff ready: Put docs behind Access', attention_at: '2026-08-18T12:40:00Z' } : item))
+    await page.goto('/')
+    await page.getByRole('list', { name: 'Needs you' }).getByRole('button', { name: 'Review handoff from Agy chat previews' }).click()
+    const dialog = page.getByRole('dialog', { name: 'New session' })
+    const model = dialog.locator('#session-model')
+    await expect(model).toHaveAttribute('title', 'openai/gpt')
+    // Pi's choice does not carry over to Antigravity, and is kept for Pi.
+    await dialog.locator('#session-agent').selectOption('agy-chat')
+    await expect(model).toContainText("Antigravity's default")
+    await model.click()
+    const picker = page.getByRole('dialog', { name: 'Choose a model' })
+    await expect(picker.getByRole('radio')).toHaveCount(4)
+    await expect(picker).not.toContainText('Pi provider')
+    await picker.getByRole('radio', { name: 'Claude Opus 5.5 (High) · Antigravity' }).check()
+    if (process.env.DEVX_SHOTS) await page.screenshot({ path: `${process.env.DEVX_SHOTS}/agy-model-picker-${label}.png` })
+    await picker.getByRole('button', { name: 'Use model' }).click()
+    await expect(model).toContainText('Claude Opus 5.5 (High)')
+    await dialog.locator('#session-agent').selectOption('codex')
+    await expect(model).toHaveCount(0)
+    await dialog.locator('#session-agent').selectOption('pi')
+    await expect(model).toHaveAttribute('title', 'openai/gpt')
+    await dialog.locator('#session-agent').selectOption('agy-chat')
+    await dialog.getByRole('button', { name: 'start in background' }).click()
+    await expect(dialog).toBeHidden()
+    expect(api.posted).toHaveLength(1)
+    expect(api.posted[0]).toMatchObject({ agent: 'agy-chat', model: 'agy/claude-opus-5-5-high' })
+  })
+
   test(`a handoff can be started again from its artifact (${label})`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await mockInboxAPI(page)

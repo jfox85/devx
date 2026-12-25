@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jfox85/devx/agy"
 	artifactpkg "github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/piagent"
@@ -59,7 +60,7 @@ func init() {
 	f.StringVar(&handoffFlags.title, "title", "", "What the side task is, in a few words (required)")
 	f.StringVar(&handoffFlags.project, "project", "", "Project to run it in (default: this session's)")
 	f.StringVar(&handoffFlags.agent, "agent", "", "Agent to run it: "+strings.Join(config.AgentNames(), ", ")+" (default: the project's)")
-	f.StringVar(&handoffFlags.model, "model", "", "Model for Pi, as provider/model (default: Pi's own default)")
+	f.StringVar(&handoffFlags.model, "model", "", "Model to start with: provider/model for Pi, or a model from 'agy models' with --agent agy or agy-chat (default: the agent's own default)")
 	f.StringVar(&handoffFlags.target, "target", "", "Where it runs: host, docker or gatepost (default: the project's)")
 	f.StringVar(&handoffFlags.name, "name", "", "Branch and session name (default: made from the prompt)")
 	f.StringVar(&handoffFlags.session, "session", "", "Session the handoff comes from (default: current session)")
@@ -168,16 +169,16 @@ func handoffSettings(warn io.Writer, sess *session.Session) (*artifactpkg.Handof
 		return nil, fmt.Errorf("invalid --name %q", h.Name)
 	}
 	if handoffFlags.model != "" {
-		if h.Agent != "" && h.Agent != config.DefaultAgentName {
-			return nil, fmt.Errorf("--model works with Pi only, not %q", h.Agent)
+		if h.Agent == "" {
+			h.Agent = config.DefaultAgentName
 		}
-		h.Agent = config.DefaultAgentName
-		model, err := resolveStartModel(handoffFlags.model)
+		model, err := resolveAgentModel(h.Agent, handoffFlags.model)
 		var catalog *piagent.ModelCatalogError
-		if errors.As(err, &catalog) {
-			// Pi may not be installed where this agent runs. The start box
-			// checks the model again.
-			fmt.Fprintf(warn, "warning: could not check the model: %v\n", catalog.Err)
+		var agyCatalog *agy.ModelsError
+		if errors.As(err, &catalog) || errors.As(err, &agyCatalog) {
+			// The agent may not be installed where this one runs. The start
+			// box checks the model again.
+			fmt.Fprintf(warn, "warning: could not check the model: %v\n", errors.Unwrap(err))
 			model, err = handoffFlags.model, nil
 		}
 		if err != nil {
@@ -186,6 +187,23 @@ func handoffSettings(warn io.Writer, sess *session.Session) (*artifactpkg.Handof
 		h.Model = model
 	}
 	return h, nil
+}
+
+// resolveAgyModel is a test seam.
+var resolveAgyModel = agy.ResolveModel
+
+// resolveAgentModel checks a start model against what agent offers. Empty
+// means the agent's own default.
+func resolveAgentModel(agent, requested string) (string, error) {
+	switch {
+	case strings.TrimSpace(requested) == "":
+		return "", nil
+	case agy.IsAgent(agent):
+		return resolveAgyModel(requested)
+	case agent != config.DefaultAgentName:
+		return "", fmt.Errorf("--model works with Pi and Antigravity only, not %q", agent)
+	}
+	return resolveStartModel(requested)
 }
 
 // resolveStartModel checks a model against what Pi offers and returns its

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/caddy"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/session"
@@ -91,7 +92,7 @@ func init() {
 	sessionCreateCmd.Flags().StringVar(&targetFlag, "target", "", "Execution target: host, docker, or gatepost (default from config)")
 	sessionCreateCmd.Flags().StringVar(&imageFlag, "image", "", "Docker image for container sessions")
 	sessionCreateCmd.Flags().StringVar(&agentFlag, "agent", "", "Coding agent for the session's agent pane: "+strings.Join(config.AgentNames(), ", ")+" or a configured agent (default from config, else pi)")
-	sessionCreateCmd.Flags().StringVar(&modelFlag, "model", "", "Model for Pi to start with, as provider/model (default: Pi's own default)")
+	sessionCreateCmd.Flags().StringVar(&modelFlag, "model", "", "Model to start with: provider/model for Pi, or a model from 'agy models' for agy and agy-chat (default: the agent's own default)")
 	sessionCreateCmd.Flags().BoolVar(&agentYoloFlag, "yolo", false, "Run the agent without permission prompts (agy, codex, claude)")
 }
 
@@ -185,11 +186,6 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to load sessions: %w", err)
 	}
 
-	startModel, err := resolveStartModel(modelFlag)
-	if err != nil {
-		return err
-	}
-
 	// Check if session already exists in metadata
 	existingSession, sessionExists := store.GetSession(name)
 	if sessionExists && existingSession.IsLocalOnly() {
@@ -204,7 +200,7 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	}
 
 	if project != nil && project.NoWorktree {
-		return createNoWorktreeSession(name, projectAlias, project, store, targetFlag, startModel)
+		return createNoWorktreeSession(name, projectAlias, project, store, targetFlag, modelFlag)
 	}
 	if sessionExists && existingSession.IsNoWorktree() {
 		return fmt.Errorf("session '%s' is a no-worktree session of project '%s'; remove it first with 'devx session rm %s'", name, existingSession.ProjectAlias, name)
@@ -286,11 +282,23 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if startModel != "" && agentName != config.DefaultAgentName {
-		return fmt.Errorf("--model works with Pi only, not %q", agentName)
+	startModel, err := resolveAgentModel(agentName, modelFlag)
+	if err != nil {
+		return err
 	}
-	if startModel != "" && !strings.HasPrefix(agentCommand, "devx pi") {
-		return fmt.Errorf("--model needs the pi agent to be started with \"devx pi\"; your config starts it with %q", agentCommand)
+	if startModel != "" {
+		// Only DevX's own wrappers pass the model on.
+		wrapper := "devx pi"
+		if agy.IsAgent(agentName) {
+			wrapper = "devx agy"
+			// Containers run agy itself, without the wrapper.
+			if targetType != "" && targetType != "host" {
+				return fmt.Errorf("--model works for Antigravity in host sessions only, not %s", targetType)
+			}
+		}
+		if !strings.HasPrefix(agentCommand, wrapper) {
+			return fmt.Errorf("--model needs the %s agent to be started with %q; your config starts it with %q", agentName, wrapper, agentCommand)
+		}
 	}
 
 	// Unless the owner turned auto-pull off, a new branch starts from origin's default branch, so

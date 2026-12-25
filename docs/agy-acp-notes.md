@@ -34,4 +34,5 @@ came from /tmp/acp-capture.mjs and /tmp/acp-load.mjs.
   The client replies `{outcome:{outcome:'selected', optionId}}`; a reply of `{outcome:{outcome:'cancelled'}}` is also allowed. The tool is set to `status:'pending'` while it waits.
 - Cancel: the client sends the notification `session/cancel {sessionId}`, and the pending prompt then resolves with `stopReason:'cancelled'`.
 - Mode and model: `session/set_mode {sessionId, modeId}` and `session/set_model {sessionId, modelId}` both return `{}` and emit `current_mode_update` / `config_option_update`. `session/set_config_option {sessionId, configId, value}` also works (model, thought_level, mode). Slash commands such as `/compact` are sent as prompt text.
+- `session/load` does not restore the conversation's model: it reports the default again (seen in 1.6.4). The bridge remembers the chosen model in `.devx/pi-chat/agy-model.json` and sets it again.
 - Agent-initiated requests we don't support (fs, terminal) should get a JSON-RPC error -32601.
