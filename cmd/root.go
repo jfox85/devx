@@ -58,7 +58,7 @@ func init() {
 		if len(args) == 0 {
 			checkDependenciesQuiet()
 			go ensureCloudflaredRunning()
-			return runTUI()
+			return tui.Run()
 		}
 
 		return nil
@@ -190,11 +190,6 @@ func checkForUpdatesBackground() {
 	}()
 }
 
-// runTUI launches the terminal user interface
-func runTUI() error {
-	return tui.Run()
-}
-
 // checkDependenciesQuiet performs a quick check and shows warnings for missing dependencies
 func checkDependenciesQuiet() {
 	results := deps.CheckAllDependencies()
@@ -266,17 +261,6 @@ func positionalArgs(args []string) []string {
 // (`devx [global flags] mcp pi`), which must not print anything to stdout
 // outside the protocol stream.
 func isStdioServerInvocation(args []string) bool {
-	var pos []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--config" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			continue
-		}
-		pos = append(pos, a)
-	}
+	pos := positionalArgs(args)
 	return len(pos) >= 2 && pos[0] == "mcp" && pos[1] == "pi"
 }

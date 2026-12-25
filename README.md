@@ -53,7 +53,7 @@ release; they do not install unreleased changes from `main`.
 
 ### Core worktrees
 - **Git**: For worktree management
-- **Go 1.23+**: For building the tool (Go 1.26.9+ recommended; older toolchains compile in known standard-library vulnerabilities)
+- **Go 1.25+**: For building the tool (Go 1.26.9+ recommended; older toolchains compile in known standard-library vulnerabilities)
 
 ### Optional features
 - **tmux and tmuxp**: Required for persistent terminal sessions, but optional for
@@ -78,7 +78,7 @@ brew tap jfox85/homebrew-devx
 brew install devx
 ```
 
-### go install (requires Go 1.23+; Go 1.26.9+ recommended)
+### go install (requires Go 1.25+; Go 1.26.9+ recommended)
 
 ```bash
 go install github.com/jfox85/devx@latest
@@ -186,8 +186,6 @@ automatically; it is also kept as `DevX.app.previous`.
 
 ### Project-Level Configuration
 
-All projects share `~/.config/devx/sessions.json`. Project settings and templates can vary independently.
-
 devx supports project-level configuration that takes precedence over global settings. This is perfect for team projects or repositories with specific requirements.
 
 **Create a project-level config:**
@@ -209,6 +207,8 @@ devx walks up the directory tree looking for a `.devx` directory, starting from 
 - Team projects can share consistent devx configuration
 - Different projects can have different port configurations
 - Custom tmux templates per project
+
+All projects share `~/.config/devx/sessions.json`. **`devx session clear` applies to all listed projects.** It archives retained artifacts, skips project cleanup scripts and syncs routes after the batch. External and locked worktrees require individual attention. Failed sessions stay registered. `--force` skips confirmation only. Use `devx session rm NAME` for individual removal.
 
 ### Global Configuration
 
@@ -816,7 +816,8 @@ For a host worktree, DevX runs the command with `sh -c` in the worktree
 after archiving retained artifacts and before deleting the worktree and
 syncing routes. The host command has a 30-second timeout. DevX skips it
 for local-only sessions, sessions without a worktree and missing directories.
-For container sessions, the command runs inside the container before shutdown.
+For container worktrees, the command runs inside the container before shutdown.
+Bulk removal with `devx session clear` skips cleanup commands across all projects.
 Command failures produce a warning and removal continues.
 
 **Common use cases:**

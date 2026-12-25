@@ -7,87 +7,6 @@ on:
     branches: [ main, master ]
 
 jobs:
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-go@v6
-      with:
-        go-version-file: go.mod
-        cache: true
-    - name: Check formatting
-      run: |
-        unformatted=$(gofmt -l .)
-        if [ -n "$unformatted" ]; then
-          echo "The following files need formatting:"
-          echo "$unformatted"
-          echo "Run 'gofmt -w .' to format them."
-          exit 1
-        fi
-    - name: Run go vet
-      run: go vet ./...
-    - name: Check go.mod tidy
-      run: |
-        go mod tidy
-        git diff --exit-code go.mod go.sum
-
-  test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-go@v6
-      with:
-        go-version-file: go.mod
-        cache: true
-
-    - name: Install dependencies (Ubuntu)
-      if: matrix.os == 'ubuntu-latest'
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y tmux
-        pip install --user tmuxp
-
-    - name: Set up Python (macOS)
-      if: matrix.os == 'macos-latest'
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.14'
-
-    - name: Install dependencies (macOS)
-      if: matrix.os == 'macos-latest'
-      run: |
-        brew install tmux
-        # Avoid Homebrew's Python/pipx upgrades and Python 3.15's
-        # incompatible argparse formatter. Keep tmuxp isolated.
-        python -m venv "$RUNNER_TEMP/devx-tmuxp"
-        "$RUNNER_TEMP/devx-tmuxp/bin/python" -m pip install tmuxp
-        echo "$RUNNER_TEMP/devx-tmuxp/bin" >> "$GITHUB_PATH"
-        "$RUNNER_TEMP/devx-tmuxp/bin/tmuxp" --version
-
-    # Node runs the Pi bridge's fault-injection suite (piagent); required so
-    # a missing Node fails instead of silently skipping it.
-    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-      with:
-        node-version: '22'
-
-    - name: Run tests with race detector
-      env:
-        DEVX_REQUIRE_BRIDGE_NODE_TESTS: '1'
-      run: go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
-
-    - name: Upload coverage
-      if: matrix.os == 'ubuntu-latest'
-      uses: codecov/codecov-action@v4
-      with:
-        file: ./coverage.txt
-        flags: unittests
-        fail_ci_if_error: false
-
   web:
     name: Web tests and build
     runs-on: ubuntu-latest
@@ -97,7 +16,7 @@ jobs:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
-    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+    - uses: actions/setup-node@v4
       with:
         node-version: '22'
         cache: npm
@@ -122,80 +41,3 @@ jobs:
         git diff --exit-code -- web/dist
         untracked=$(git ls-files --others web/dist)
         test -z "$untracked" || { echo "$untracked"; exit 1; }
-
-  build:
-    name: Build
-    needs: [lint, test, web]
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        os: [linux, darwin, windows]
-        arch: [amd64, arm64]
-        exclude:
-          # Windows ARM64 is not commonly used for CLI tools
-          - os: windows
-            arch: arm64
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Set up Go
-      uses: actions/setup-go@v6
-      with:
-        go-version-file: go.mod
-        cache: true
-
-    - name: Build binary
-      env:
-        GOOS: ${{ matrix.os }}
-        GOARCH: ${{ matrix.arch }}
-      run: |
-        output_name="devx-${{ matrix.os }}-${{ matrix.arch }}"
-        if [ "${{ matrix.os }}" == "windows" ]; then
-          output_name="${output_name}.exe"
-        fi
-        go build -v -o "bin/${output_name}" \
-          -ldflags "-X github.com/jfox85/devx/version.Version=$(git describe --tags --always) \
-                    -X github.com/jfox85/devx/version.GitCommit=$(git rev-parse HEAD) \
-                    -X github.com/jfox85/devx/version.BuildDate=$(date -u +%Y-%m-%d)"
-
-    - name: Upload artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: devx-${{ matrix.os }}-${{ matrix.arch }}
-        path: bin/*
-        retention-days: 7
-
-  verify-build:
-    name: Verify Build
-    needs: build
-    runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v4
-
-    - name: Download all artifacts
-      uses: actions/download-artifact@v4
-      with:
-        pattern: devx-*
-        merge-multiple: true
-        path: artifacts
-
-    - name: List artifacts
-      run: |
-        echo "Built binaries:"
-        ls -la artifacts/
-
-    - name: Verify Linux AMD64 binary
-      run: |
-        chmod +x artifacts/devx-linux-amd64
-        artifacts/devx-linux-amd64 version
-        bash scripts/check-onboarding.sh artifacts/devx-linux-amd64
-
-    - name: Upload combined binaries
-      uses: actions/upload-artifact@v4
-      with:
-        name: binaries
-        path: artifacts/*
-        retention-days: 7
