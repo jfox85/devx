@@ -137,6 +137,15 @@ func TestHandoffTakesAnAntigravityModel(t *testing.T) {
 			t.Fatalf("handoff = %+v", h)
 		}
 	}
+	// The target of the project this session belongs to says nothing about
+	// where the handoff would run.
+	t.Setenv("DEVX_TARGET", "")
+	oldTarget := viper.Get("target")
+	t.Cleanup(func() { viper.Set("target", oldTarget) })
+	viper.Set("target", "docker")
+	if _, err := runHandoffCmd(t, "x", func() { set(); handoffFlags.target = "" }); err != nil {
+		t.Errorf("checked against the wrong project: %v", err)
+	}
 	// Where the model could not be used, the agent hears about it now.
 	for want, change := range map[string]func(){
 		"host sessions only": func() { set(); handoffFlags.target = "docker" },

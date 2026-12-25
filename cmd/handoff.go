@@ -17,7 +17,6 @@ import (
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/target"
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
 var handoffFlags struct{ session, title, project, agent, model, target, name string }
@@ -212,7 +211,13 @@ func agyModelUsable(h *artifactpkg.Handoff) error {
 	}
 	where := h.Target
 	if where == "" {
-		where = config.ResolveProjectTarget(path, viper.GetString("target"))
+		// Not shared viper: here it holds the target of the project this
+		// session belongs to, not the one the handoff is for.
+		global := os.Getenv("DEVX_TARGET")
+		if global == "" {
+			global = config.OwnerConfig().GetString("target")
+		}
+		where = config.ResolveProjectTarget(path, global)
 	}
 	if where != "host" {
 		return fmt.Errorf("--model works for Antigravity in host sessions only, and this one would run on %s; add --target host or leave out --model", where)
