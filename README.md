@@ -906,7 +906,7 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{$name}}={{$port}}{{end}}
+      - export {{toPortVar $name}}={{$port}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Backend running on port $API_PORT"
@@ -916,10 +916,10 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{$name}}={{$port}}{{end}}
+      - export {{toPortVar $name}}={{$port}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
-      - echo "Frontend running on port $WEB_PORT"
+      - echo "Frontend running on port $UI_PORT"
       - npm run start  # or your frontend start command
 ```
 
@@ -1378,10 +1378,10 @@ The tmux template receives these variables:
 - `{{.Path}}`: Worktree path
 - `{{.Ports}}`: Map of port name to port number
 
-You can iterate over ports:
+Use `toPortVar` to match the names exported in `.envrc`. For example, `auth-service` becomes `AUTH_SERVICE_PORT`.
 ```yaml
 {{range $name, $port := .Ports}}
-- export {{$name}}={{$port}}{{end}}
+- export {{toPortVar $name}}={{$port}}{{end}}
 ```
 
 ### Configuration File Locations
