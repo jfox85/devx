@@ -137,9 +137,8 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 		}
 	}
 
-	// Terminate editor if it's running
-	if err := session.TerminateEditor(name); err != nil {
-		fmt.Printf("Warning: failed to terminate editor: %v\n", err)
+	if err := session.ClearEditorPID(name); err != nil {
+		fmt.Printf("Warning: failed to clear editor PID: %v\n", err)
 	}
 
 	// For targets with their own tmux server, stop it before tearing down host-side

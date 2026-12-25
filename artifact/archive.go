@@ -132,10 +132,6 @@ func marshalManifest(m *Manifest) ([]byte, error) {
 	return append(data, '\n'), nil
 }
 
-func ReferencedAssets(sess *session.Session, a Artifact) []string {
-	return DiscoverAssetBundle(sess, a.File)
-}
-
 func DiscoverAssetBundle(sess *session.Session, primary string) []string {
 	seen := map[string]bool{}
 	var visit func(string)

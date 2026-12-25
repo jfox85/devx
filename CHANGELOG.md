@@ -6,6 +6,22 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Go package cleanup
+
+- **Breaking for Go importers.** Removed unused helpers from the CLI's
+  supporting packages. For tmux handoff, use `target.EnsureTmuxSession`,
+  then `target.StartReadyTmuxSession` and call the returned waiter.
+  The blocking attach helpers and `session.LaunchTmuxSession` are gone.
+- Use `session.AllocatePorts` instead of `AllocatePortsLegacy` and
+  `session.RunCleanupCommandForShell` for trusted shell commands. The removed
+  `RunCleanupCommand` split arguments without shell evaluation.
+  `session.TerminateEditor` is now `ClearEditorPID` to describe its effect.
+- Also removed `session.AttachEditorToSession`, `session.IsEditorAvailable`,
+  `session.GetProjectRoot`, `tui.RunIfNoArgs`, `artifact.ReferencedAssets`,
+  `ask.Store.Approvals`, `piagent.WriteBridge`, `piagent.Tmux.HasSession`,
+  `target.BuildImage` and `update.UpdateAvailable`. CLI commands, HTTP routes
+  and stored session formats are unchanged.
+
 ### Sessions
 - **Changed default:** new session branches start from the latest default
   branch on origin, not from whatever the project folder has checked out.

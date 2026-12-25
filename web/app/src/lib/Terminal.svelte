@@ -19,6 +19,7 @@
   import { createTerminalAttempt, terminalFramePath } from './terminalActivity.js'
   import { isImageFile } from './imagePolicy.js'
   import { isDesktop, desktopConfig, clipboardImage, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
+  import { createKeyboardProxyQueue } from './terminal/keyboardProxyQueue.js'
   import { attachFrameInputListeners as attachListeners } from './terminal/frameInputListeners.js'
 
   export let session
@@ -92,7 +93,7 @@
       clearTimeout(keyboardProxyFlushTimer)
       keyboardProxyTextBuffer = ''
       keyboardProxyTextSession = ''
-      keyboardProxyGeneration++
+      keyboardProxyQueue.invalidateReports()
     }
     if (piChat) {
       try { localStorage.setItem(piViewKey(session.name, piChat.binding.pane_id), value) } catch {}
@@ -105,18 +106,10 @@
   let keyboardProxyEl
   let keyboardProxyValue = ''
   let keyboardProxyComposing = false
-  let keyboardProxyQueue = Promise.resolve()
+  const keyboardProxyQueue = createKeyboardProxyQueue(reportKeyboardProxyFailure)
   let keyboardProxyTextBuffer = ''
   let keyboardProxyTextSession = ''
   let keyboardProxyFlushTimer
-  // Consecutive failed relays; resets on the next success. Drives the toast copy
-  // and, by changing the message, re-arms its auto-dismiss timer during a burst.
-  let keyboardProxyFailureCount = 0
-  // Bumped on every session switch. Switching replaces keyboardProxyQueue but
-  // cannot cancel a request already in flight, so callbacks from the previous
-  // session would otherwise reset the new session's failure count or toast an
-  // error about a session the user already left.
-  let keyboardProxyGeneration = 0
 
   // Artifact pane/reference state
   let artifactPaneOpen = false
@@ -251,13 +244,11 @@
     artifactQuery = ''
     artifactSearchItems = []
     focusedArtifactDismissed = false
-    keyboardProxyQueue = Promise.resolve()
+    keyboardProxyQueue.switchSession()
     keyboardProxyValue = ''
     keyboardProxyComposing = false
     keyboardProxyTextBuffer = ''
     keyboardProxyTextSession = ''
-    keyboardProxyFailureCount = 0
-    keyboardProxyGeneration += 1
     clearTimeout(keyboardProxyFlushTimer)
     // Restore incoming session's chrome (or defaults for first visit).
     const chrome = getSessionChrome(session.name)
@@ -588,8 +579,7 @@
   // identical string would be a no-op under Svelte's value-equality check, so a
   // sustained burst would show one 3s toast and then go quiet while input kept
   // dropping.
-  function reportKeyboardProxyFailure(error) {
-    keyboardProxyFailureCount += 1
+  function reportKeyboardProxyFailure(error, keyboardProxyFailureCount) {
     const dropped = keyboardProxyFailureCount === 1
       ? 'some keystrokes were not delivered'
       : `${keyboardProxyFailureCount} batches of keystrokes were not delivered`
@@ -601,35 +591,14 @@
     console.warn('[devx] keyboard proxy write failed', error)
   }
 
-  function enqueueKeyboardProxyInput(sessionName, send) {
-    // The trailing catch both reports this link's failure and leaves the queue
-    // resolved, so the next keystroke still runs and no upstream guard is
-    // needed. Keep it last: without it a rejection here is unhandled and input
-    // stops silently, which is the bug this replaced.
-    //
-    // Both callbacks are ignored if the session changed while the request was in
-    // flight, so a late reply cannot clear the new session's failure count or
-    // raise a toast for a session the user already left.
-    const generation = keyboardProxyGeneration
-    keyboardProxyQueue = keyboardProxyQueue
-      .then(() => send(sessionName))
-      .then(() => {
-        if (generation === keyboardProxyGeneration) keyboardProxyFailureCount = 0
-      })
-      .catch(error => {
-        if (generation === keyboardProxyGeneration) reportKeyboardProxyFailure(error)
-      })
-    return keyboardProxyQueue
-  }
-
   function flushKeyboardProxyText() {
     clearTimeout(keyboardProxyFlushTimer)
     const text = keyboardProxyTextBuffer
     const sessionName = keyboardProxyTextSession
     keyboardProxyTextBuffer = ''
     keyboardProxyTextSession = ''
-    if (!text || !sessionName) return keyboardProxyQueue
-    return enqueueKeyboardProxyInput(sessionName, (name) => sendInput(name, text, { mode: 'literal' }))
+    if (!text || !sessionName) return keyboardProxyQueue.pending
+    return keyboardProxyQueue.enqueue(sessionName, (name) => sendInput(name, text, { mode: 'literal' }))
   }
 
   function bufferKeyboardProxyText(sessionName, text) {
@@ -654,7 +623,7 @@
     e.stopPropagation()
     const sessionName = session.name
     flushKeyboardProxyText()
-    enqueueKeyboardProxyInput(sessionName, (name) => sendKey(key, name))
+    keyboardProxyQueue.enqueue(sessionName, (name) => sendKey(key, name))
   }
 
   function handleKeyboardProxyInput(e) {
@@ -692,7 +661,7 @@
       e.preventDefault()
       const sessionName = session.name
       flushKeyboardProxyText()
-      enqueueKeyboardProxyInput(sessionName, (name) => sendInput(name, text))
+      keyboardProxyQueue.enqueue(sessionName, (name) => sendInput(name, text))
     }
   }
 
@@ -1008,7 +977,7 @@
   }
 
   // Rethrow so the desktop keyboard-proxy queue can report an undelivered key
-  // (enqueueKeyboardProxyInput catches and toasts). The soft keybar calls this
+  // (keyboardProxyQueue.enqueue catches and toasts). The soft keybar calls this
   // directly and has no handler, so swallow there to preserve current behaviour.
   async function sendKey(key, sessionName = session.name) {
     await apiSendKeys(sessionName, key)

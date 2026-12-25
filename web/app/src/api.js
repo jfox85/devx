@@ -293,11 +293,6 @@ export async function markSessionSeen(name) {
   return res.json()
 }
 
-export async function unflagSession(name) {
-  const res = await apiFetch('/sessions/flag?name=' + encodeURIComponent(name), { method: 'DELETE' })
-  if (!res.ok) throw new Error(`Failed to unflag session: ${res.status}`)
-}
-
 export async function renameSession(name, displayName) {
   const params = new URLSearchParams({ name })
   if (displayName != null) params.set('display_name', displayName)

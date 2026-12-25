@@ -182,11 +182,6 @@ func ImageExists(image string) bool {
 	return cmd.Run() == nil
 }
 
-// BuildImage builds a Docker image from the given context directory.
-func BuildImage(ctx context.Context, tag, contextDir string) error {
-	return dockerRun(ctx, "build", "-t", tag, contextDir)
-}
-
 // dockerRun executes a docker command and returns any error.
 func dockerRun(ctx context.Context, args ...string) error {
 	cmd := exec.CommandContext(ctx, "docker", args...)
