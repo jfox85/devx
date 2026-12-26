@@ -15,16 +15,29 @@ func TestHyphenatedServiceEnvironment(t *testing.T) {
 	t.Setenv("USERPROFILE", dir)
 	t.Setenv("HOME", dir)
 	ports := map[string]int{"auth-service": 4001}
-	if err := GenerateEnvrc(dir, EnvrcData{Name: "demo", Ports: ports}); err != nil {
+	routes := map[string]string{"auth-service": "auth.localhost", "custom": "https://custom.localhost"}
+	external := map[string]string{"auth-service": "auth.example.org"}
+	if err := GenerateEnvrc(dir, EnvrcData{Name: "demo", Ports: ports, Routes: routes, ExternalRoutes: external}); err != nil {
 		t.Fatal(err)
 	}
-	if err := GenerateTmuxpConfig(dir, TmuxpData{Name: "demo", Path: dir, Ports: ports}, dir); err != nil {
+	if err := GenerateTmuxpConfig(dir, TmuxpData{Name: "demo", Path: dir, Ports: ports, Routes: routes}, dir); err != nil {
 		t.Fatal(err)
 	}
 	for _, file := range []string{".envrc", ".tmuxp.yaml"} {
 		got, err := os.ReadFile(filepath.Join(dir, file))
-		if err != nil || !strings.Contains(string(got), "export AUTH_SERVICE_PORT=4001") {
-			t.Errorf("%s: expected normalized port variable, got %q (%v)", file, got, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"AUTH_SERVICE_PORT=4001", "AUTH_SERVICE_HOST=http://auth.localhost", "CUSTOM_HOST=https://custom.localhost"}
+		count := 2 // backend and frontend windows
+		if file == ".envrc" {
+			count = 1
+			want = append(want, "AUTH_SERVICE_EXTERNAL_HOST=https://auth.example.org")
+		}
+		for _, variable := range want {
+			if strings.Count(string(got), "export "+variable+"\n") != count {
+				t.Errorf("%s: expected %d exports of %q, got %q", file, count, variable, got)
+			}
 		}
 	}
 }

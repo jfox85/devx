@@ -118,7 +118,7 @@ go run . web --worker-config "$HOME/.config/devx-worker.json"
   open directly at the approved worker and require that worker's login.
   A link includes the worker and session instance in a URL fragment.
   An old link cannot select a new session by name. Use the current UI
-  on each worker. The classic UI does not support directory links.
+  on each worker.
 - On a trusted Mac, the optional viewer credential lets **any authenticated
   user of that Web instance** read summaries for all workers. Leave it
   out on report-only machines. No viewer or reporter token is sent to
