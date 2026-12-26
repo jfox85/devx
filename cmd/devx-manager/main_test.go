@@ -35,7 +35,7 @@ func TestStandaloneManager(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := run(ctx, dir, 0); err != nil {
+	if err := run(ctx, dir, 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "registry.db")); err != nil {

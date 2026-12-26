@@ -24,6 +24,7 @@ import (
 
 func main() {
 	dir := flag.String("dir", "", "private directory containing access.json and registry.db (required)")
+	ui := flag.String("ui-dir", "", "optional DevX web/dist directory for the read-only session list")
 	port := flag.Int("port", 7788, "loopback HTTP port")
 	flag.Parse()
 	if *dir == "" || *port < 1 || *port > 65535 || flag.NArg() != 0 {
@@ -32,7 +33,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *dir, *port); err != nil {
+	if err := run(ctx, *dir, *port, *ui); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -65,7 +66,7 @@ func loadAccess(dir string) (fleet.Access, error) {
 	return access, nil
 }
 
-func run(ctx context.Context, dir string, port int) error {
+func run(ctx context.Context, dir string, port int, uiDir string) error {
 	access, err := loadAccess(dir)
 	if err != nil {
 		return err
@@ -78,6 +79,17 @@ func run(ctx context.Context, dir string, port int) error {
 	handler, err := reg.Handler(access)
 	if err != nil {
 		return err
+	}
+	if uiDir != "" {
+		root, err := os.OpenRoot(uiDir)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = root.Close() }()
+		handler, err = withUI(handler, root.FS(), access.ViewerToken)
+		if err != nil {
+			return err
+		}
 	}
 	srv := &http.Server{
 		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,

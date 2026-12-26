@@ -10,7 +10,7 @@ Built on battle-tested open tools (tmuxp, Caddy, direnv) with powerful configura
 
 ![devx TUI demo](screenshots/tui-final.gif)
 
-DevX works on a single host without a central service. The optional [session directory](docs/session-directory.md) provides a separate API for experimenting with worker-reported session summaries.
+DevX works on a single host without a central service. With the optional [session directory](docs/session-directory.md), DevX Web can show sessions from several machines in the same list. Filter by location or open a session on its own worker.
 
 ## Features
 
@@ -1199,6 +1199,7 @@ available on the command line as `devx session create <name> --new-branch-only`.
 ```bash
 devx web                  # foreground (Ctrl-C to stop)
 devx web --daemon         # background daemon
+devx web --worker-config "$HOME/.config/devx-worker.json"  # optional session reporting
 devx web status           # check status
 devx web stop             # stop daemon
 ```

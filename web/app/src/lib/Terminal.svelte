@@ -23,6 +23,7 @@
   import { attachFrameInputListeners as attachListeners } from './terminal/frameInputListeners.js'
 
   export let session
+  export let workerID = ''
   export let artifactEvent = null
   export let onBack
   export let onTogglePin = () => {}
@@ -1549,7 +1550,7 @@
     </div>
   {/if}
 
-  <MobileSessionHeader {session} {onBack} {onTogglePin} {pinPending} {onRenamed} />
+  <MobileSessionHeader {workerID} {session} {onBack} {onTogglePin} {pinPending} {onRenamed} />
 
   <!-- Session header: crumbs + title + status pill + facts (desktop) + Status toggle -->
   <SessionTopbar
