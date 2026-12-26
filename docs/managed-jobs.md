@@ -80,3 +80,59 @@ obtains permission to start. Cancellation does not kill a running session.
    and every minute while enabled. Restarts preserve IDs, fences and receipts.
    An explicit worker rejection, deadline or outage never triggers local
    fallback.
+
+## Mac execution and phone access
+
+Both ends must explicitly enable execution. Leave these fields out to keep
+the read-only deployment. Start with an isolated test project. Anyone with
+dispatch access can send arbitrary natural-language instructions to an agent
+running with the worker's local privileges. Grant this access only to the
+owner. The checkout and its project service configuration must be trusted.
+
+Choose an exact Git commit already present in the worker's registered project.
+Use `git rev-parse HEAD` in that checkout. Set the profile digest to the
+SHA-256 of your approved profile manifest. The current worker checks that
+the selected digest matches its local allowlist. It uses the installed
+profile and does not distribute or independently audit the profile contents.
+
+Put the following array under `launches` in both manager access.json and
+the worker JSON file. Use real IDs and digests. Each option pins one project,
+revision, profile, agent and worker. The UI offers only manager-approved
+options. Each worker file must include only its own options.
+
+```json
+[
+  {
+    "worker": "mac",
+    "project": "demo",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "agent": "pi",
+    "profile_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+]
+```
+
+- Add `runner_token` on the worker, matching the manager's `runners.mac`.
+  No other runner credential goes to this machine. Add a new, independent
+  `dispatch_token` to manager access.json. Keep viewer and reporting
+  tokens separate.
+- Restart the manager and worker. Open the manager's private HTTPS origin
+  in a fresh browser session. Use HTTP Basic user `dispatcher` with the
+  dispatch token. The regular `devx` login remains read-only. Choose
+  **Run on…**, select the worker and approved configuration, and queue a
+  prompt. The phone UI uses a one-hour launch deadline. Unconfirmed
+  submissions can be retried under the same ID while this page stays open.
+  Check recent jobs before re-entering prompts after a page reload.
+- The worker uses the local Web start endpoint over loopback. It requires
+  an existing Git project, a new branch and worktree at the pinned SHA,
+  host execution and normal permission prompts. Supported chat agents are
+  Pi and agy-chat. Only the project's own configured services start.
+- Local receipts under `~/.config/devx/job-receipts/<worker>/` record the
+  fence and delivery state without the prompt. Keep these across restarts.
+  A crash during a launch can leave an uncertain job. Check the worktree
+  and chat history directly before deciding whether to send anything.
+  A prompt delivery receipt does not mean the task has finished.
+- To turn off dispatch, first let accepted jobs settle and cancel queued
+  work. Remove the runner token and launch options on the worker, then
+  remove manager dispatch settings and restart both services. The
+  directory continues independently.

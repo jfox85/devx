@@ -621,12 +621,13 @@ func handleStaleSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 type createSessionRequest struct {
-	Name    string `json:"name"`
-	Project string `json:"project"`
-	Target  string `json:"target"`
-	Agent   string `json:"agent"`
-	Yolo    bool   `json:"yolo"`
-	Model   string `json:"model"`
+	Revision string `json:"-"`
+	Name     string `json:"name"`
+	Project  string `json:"project"`
+	Target   string `json:"target"`
+	Agent    string `json:"agent"`
+	Yolo     bool   `json:"yolo"`
+	Model    string `json:"model"`
 	// NewBranchOnly makes the create fail rather than reuse an existing
 	// branch or worktree. Set by the server for names it picked itself.
 	NewBranchOnly bool `json:"-"`
@@ -745,6 +746,9 @@ func startSessionCreateJob(req createSessionRequest, displayName string, after f
 	}
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model)
+	}
+	if req.Revision != "" {
+		args = append(args, "--base-commit="+req.Revision)
 	}
 	if req.NewBranchOnly {
 		args = append(args, "--new-branch-only")

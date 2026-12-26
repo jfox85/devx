@@ -21,10 +21,12 @@ import (
 )
 
 type config struct {
-	ID          string `json:"id"`
-	Manager     string `json:"manager"`
-	Token       string `json:"token"`
-	ViewerToken string `json:"viewer_token,omitempty"`
+	ID          string             `json:"id"`
+	Manager     string             `json:"manager"`
+	Token       string             `json:"token"`
+	RunnerToken string             `json:"runner_token,omitempty"`
+	Launches    []directory.Launch `json:"launches,omitempty"`
+	ViewerToken string             `json:"viewer_token,omitempty"`
 }
 
 type Worker struct {
@@ -52,6 +54,16 @@ func Load(path string) (*Worker, error) {
 		!directory.ValidID.MatchString(c.ID) || !directory.ValidOrigin(c.Manager) ||
 		!directory.ValidToken.MatchString(c.Token) || (c.ViewerToken != "" && (!directory.ValidToken.MatchString(c.ViewerToken) || c.ViewerToken == c.Token)) {
 		return nil, errors.New("invalid worker configuration")
+	}
+	if len(c.Launches) > 0 || c.RunnerToken != "" {
+		if !directory.ValidToken.MatchString(c.RunnerToken) || c.Token == c.RunnerToken || c.RunnerToken == c.ViewerToken || len(c.Launches) == 0 {
+			return nil, errors.New("runner requires independent credentials and launch policy")
+		}
+		for _, l := range c.Launches {
+			if !l.Valid() || l.Worker != c.ID {
+				return nil, errors.New("invalid launch policy")
+			}
+		}
 	}
 	return &Worker{cfg: c, client: http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }

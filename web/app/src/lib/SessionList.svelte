@@ -1,5 +1,6 @@
 <!-- web/app/src/lib/SessionList.svelte -->
 <script>
+  import RunJob from './RunJob.svelte'
   import DirectoryRow from './DirectoryRow.svelte'
   import { readDirectory, linkedSession } from './directory.js'
   import { onMount, onDestroy, tick } from 'svelte'
@@ -17,6 +18,7 @@
   import { openExternal as openExternalDesktop } from './desktopBridge.js'
 
   export let directoryOnly = false
+  export let dispatchEnabled = false
   export let directoryEnabled = false
   export let workerID = null
   export let onOpenTerminal = null
@@ -1052,7 +1054,9 @@
   <!-- Header -->
   <div class="flex items-center justify-between px-3.5 h-12 lg:h-11 border-b border-[#233044] shrink-0">
     <span class="text-cyan-300 font-mono font-bold text-sm tracking-widest">devx</span>
-    {#if directoryOnly}
+    {#if directoryOnly && dispatchEnabled}
+      <RunJob sessions={remote} />
+    {:else if directoryOnly}
       <span class="text-xs text-[#9daec5]">Session directory</span>
     {:else}
     <button

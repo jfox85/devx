@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jfox85/devx/config"
+	"github.com/jfox85/devx/internal/directory"
 	"github.com/jfox85/devx/session"
 	"github.com/spf13/viper"
 )
@@ -30,13 +31,14 @@ import (
 // display name a moment later, when session_title_model is configured.
 
 type startSessionRequest struct {
-	Prompt  string `json:"prompt"`
-	Name    string `json:"name"`
-	Project string `json:"project"`
-	Target  string `json:"target"`
-	Agent   string `json:"agent"`
-	Yolo    bool   `json:"yolo"`
-	Model   string `json:"model"`
+	Revision string `json:"revision,omitempty"`
+	Prompt   string `json:"prompt"`
+	Name     string `json:"name"`
+	Project  string `json:"project"`
+	Target   string `json:"target"`
+	Agent    string `json:"agent"`
+	Yolo     bool   `json:"yolo"`
+	Model    string `json:"model"`
 	// Title names the session instead of the prompt's first words.
 	Title string `json:"title"`
 	// Handoff names the artifact this prompt came from, if any.
@@ -277,6 +279,10 @@ func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is too long"})
 		return
 	}
+	if req.Revision != "" && (!directory.ValidCommit.MatchString(req.Revision) || req.Project == "" || req.Name == "") {
+		writeJSON(w, 400, map[string]string{"error": "revision requires a full commit, project and session name"})
+		return
+	}
 	if !isValidSessionTarget(req.Target) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid session target"})
 		return
@@ -397,7 +403,7 @@ func (s *Server) launchStart(name, title, prompt string, req startSessionRequest
 	// A name DevX picked must be a branch nobody else made: starting an agent
 	// on an existing branch would run it on code the owner never chose. So
 	// must one an agent suggested in a handoff.
-	create := createSessionRequest{Name: name, Project: req.Project, Target: req.Target, Agent: req.Agent, Yolo: req.Yolo, Model: req.Model, NewBranchOnly: derived || req.Handoff != nil}
+	create := createSessionRequest{Name: name, Project: req.Project, Target: req.Target, Agent: req.Agent, Yolo: req.Yolo, Model: req.Model, Revision: req.Revision, NewBranchOnly: req.Revision != "" || derived || req.Handoff != nil}
 	started := startSessionCreateJob(create, title, func(createErr error) {
 		defer s.starts.done()
 		defer activeStarts.Add(-1)

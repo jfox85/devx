@@ -86,7 +86,7 @@ func run(ctx context.Context, dir string, port int, uiDir string) error {
 			return err
 		}
 		defer func() { _ = root.Close() }()
-		handler, err = withUI(handler, root.FS(), access.ViewerToken)
+		handler, err = withUI(handler, root.FS(), access)
 		if err != nil {
 			return err
 		}

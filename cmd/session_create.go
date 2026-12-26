@@ -12,6 +12,7 @@ import (
 	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/caddy"
 	"github.com/jfox85/devx/config"
+	"github.com/jfox85/devx/internal/directory"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/target"
 	"github.com/spf13/cobra"
@@ -25,6 +26,7 @@ var (
 	projectFlag           string
 	reuseFlag             bool
 	newBranchOnlyFlag     bool
+	baseCommitFlag        string
 	createDisplayNameFlag string
 	targetFlag            string
 	imageFlag             string
@@ -83,6 +85,7 @@ func init() {
 	sessionCmd.AddCommand(sessionCreateCmd)
 	sessionCreateCmd.Flags().BoolVar(&detachFlag, "detach", false, "Detach existing worktree if it exists")
 	sessionCreateCmd.Flags().BoolVar(&reuseFlag, "reuse", false, "Reuse existing worktree if it exists at the expected path")
+	sessionCreateCmd.Flags().StringVar(&baseCommitFlag, "base-commit", "", "Start a new branch from this exact local Git commit (requires --new-branch-only)")
 	sessionCreateCmd.Flags().BoolVar(&newBranchOnlyFlag, "new-branch-only", false, "Fail if a branch (local or on origin) or worktree with this name already exists, instead of reusing it")
 	sessionCreateCmd.Flags().IntVar(&fePortFlag, "fe-port", 0, "Frontend port (auto-allocated if not specified)")
 	sessionCreateCmd.Flags().IntVar(&apiPortFlag, "api-port", 0, "API port (auto-allocated if not specified)")
@@ -206,6 +209,15 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		modelFlag = ""
 	}
 
+	if baseCommitFlag != "" {
+		if !newBranchOnlyFlag || project == nil || project.NoWorktree || !directory.ValidCommit.MatchString(baseCommitFlag) {
+			return errors.New("--base-commit requires an exact commit, registered Git project and --new-branch-only")
+		}
+		out, err := exec.Command("git", "-C", projectPath, "rev-parse", "--verify", baseCommitFlag+"^{commit}").Output()
+		if err != nil || strings.TrimSpace(string(out)) != baseCommitFlag {
+			return errors.New("requested commit is unavailable")
+		}
+	}
 	if project != nil && project.NoWorktree {
 		return createNoWorktreeSession(name, projectAlias, project, store, targetFlag, modelFlag)
 	}
@@ -309,7 +321,9 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	// Unless the owner turned auto-pull off, a new branch starts from origin's default branch, so
 	// leftovers in the project folder can neither block nor affect it.
 	var baseRef string
-	if project != nil && project.StartsFromOrigin() {
+	if baseCommitFlag != "" {
+		baseRef = baseCommitFlag
+	} else if project != nil && project.StartsFromOrigin() {
 		fmt.Println("Getting the latest changes from origin...")
 		var warnings []string
 		baseRef, warnings = session.PrepareSessionBase(projectPath, project.DefaultBranch)

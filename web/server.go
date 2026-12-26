@@ -143,6 +143,9 @@ func (s *Server) Start() error {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		go s.Worker.Run(ctx)
+		if s.Worker.CanRun() {
+			go s.Worker.RunJobs(ctx, newLocalLauncher(ln.Addr().(*net.TCPAddr).Port, s.token))
+		}
 	}
 	s.startBackground()
 	if s.OnListening != nil {
