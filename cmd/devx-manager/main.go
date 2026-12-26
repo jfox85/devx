@@ -102,12 +102,24 @@ func run(ctx context.Context, dir string, port int, uiDir string) error {
 	log.Printf("DevX directory listening on http://%s", ln.Addr())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(shutdown)
+	var sweep <-chan time.Time
+	if access.JobKey != "" {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		sweep = ticker.C
+	}
+	for {
+		select {
+		case <-sweep:
+			if err := reg.ExpireJobs(ctx); err != nil {
+				log.Print("job expiry unavailable")
+			}
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return srv.Shutdown(shutdown)
+		}
 	}
 }
