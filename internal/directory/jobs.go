@@ -46,14 +46,14 @@ type Transition struct {
 }
 
 var (
-	requestID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{15,63}$`)
-	commit    = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-	digest    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	requestID   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{15,63}$`)
+	ValidCommit = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	digest      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 func (s Submission) Valid() bool {
 	return requestID.MatchString(s.ID) && ValidID.MatchString(s.Worker) && ValidID.MatchString(s.Project) &&
-		commit.MatchString(s.Revision) && digest.MatchString(s.Profile) && ValidID.MatchString(s.Agent) &&
+		ValidCommit.MatchString(s.Revision) && digest.MatchString(s.Profile) && ValidID.MatchString(s.Agent) &&
 		s.Services == "project" && s.BudgetCents == 0 && !s.Deadline.IsZero() &&
 		len(s.Prompt) <= 64<<10 && strings.TrimSpace(s.Prompt) != "" && !strings.ContainsRune(s.Prompt, 0)
 }

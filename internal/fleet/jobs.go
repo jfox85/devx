@@ -87,6 +87,19 @@ func (r *Registry) jobRoutes(mux *http.ServeMux, a Access, keys map[[32]byte]str
 		q.runners[id] = true
 		auth[sum] = id
 	}
+	if a.DispatchToken != "" || len(a.Launches) > 0 {
+		sum := sha256.Sum256([]byte(a.DispatchToken))
+		_, known := keys[sum]
+		_, dup := auth[sum]
+		if !directory.ValidToken.MatchString(a.DispatchToken) || known || dup || a.DispatchToken == a.JobKey || len(a.Launches) == 0 {
+			return errors.New("invalid dispatch settings")
+		}
+		for _, option := range a.Launches {
+			if !option.Valid() || !q.runners[option.Worker] {
+				return errors.New("invalid launch option")
+			}
+		}
+	}
 	if _, err = r.db.Exec(jobSchema); err != nil {
 		return err
 	}

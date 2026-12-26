@@ -24,7 +24,7 @@ if (!directoryOnly && 'serviceWorker' in navigator) {
 }
 
 const app = mount(directoryOnly ? SessionList : App, {
-  props: directoryOnly ? { directoryOnly, directoryEnabled: true } : {},
+  props: directoryOnly ? { directoryOnly, directoryEnabled: true, dispatchEnabled: document.documentElement.hasAttribute('data-dispatch') } : {},
   target: document.getElementById('app'),
 })
 

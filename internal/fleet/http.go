@@ -16,12 +16,14 @@ import (
 // Access is operator-controlled. A worker cannot enroll itself, choose its
 // identity in a request, or use its credential to read the directory.
 type Access struct {
-	OwnerToken  string            `json:"owner_token"`
-	Workers     []WorkerKey       `json:"workers"`
-	ViewerToken string            `json:"viewer_token,omitempty"`
-	Origins     map[string]string `json:"origins,omitempty"`
-	JobKey      string            `json:"job_key,omitempty"`
-	Runners     map[string]string `json:"runners,omitempty"`
+	OwnerToken    string             `json:"owner_token"`
+	Workers       []WorkerKey        `json:"workers"`
+	ViewerToken   string             `json:"viewer_token,omitempty"`
+	Origins       map[string]string  `json:"origins,omitempty"`
+	DispatchToken string             `json:"dispatch_token,omitempty"`
+	Launches      []directory.Launch `json:"launches,omitempty"`
+	JobKey        string             `json:"job_key,omitempty"`
+	Runners       map[string]string  `json:"runners,omitempty"`
 }
 
 type WorkerKey struct {
@@ -57,7 +59,7 @@ func (r *Registry) Handler(access Access) (http.Handler, error) {
 		}
 	}
 	mux := http.NewServeMux()
-	if access.JobKey != "" || len(access.Runners) > 0 {
+	if access.JobKey != "" || len(access.Runners) > 0 || access.DispatchToken != "" || len(access.Launches) > 0 {
 		if err := r.jobRoutes(mux, access, keys, ids); err != nil {
 			return nil, err
 		}
