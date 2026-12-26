@@ -18,7 +18,8 @@ import (
 const DefaultTmuxMouse = "off"
 const DefaultTmuxHistoryLimit = 50000
 
-const tmuxpTemplate = `session_name: {{.Name}}
+// DefaultTmuxpTemplate is used by both config init and sessions with no custom template.
+const DefaultTmuxpTemplate = `session_name: {{.Name}}
 start_directory: {{.Path}}
 options:
   mouse: {{defaultTmuxMouse}}
@@ -36,8 +37,8 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $serviceName, $port := .Ports}}
-      - export {{toPortVar $serviceName}}={{$port}}{{end}}{{if .Routes}}{{range $serviceName, $hostname := .Routes}}
-      - export {{toHostVar $serviceName}}=https://{{$hostname}}{{end}}{{end}}
+      - export {{toPortVar $serviceName}}={{$port}}{{end}}{{range $serviceName, $hostname := .Routes}}
+      - export {{toHostVar $serviceName}}={{localRouteURL $hostname}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Backend window - Session: {{.Name}}"
@@ -47,8 +48,8 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $serviceName, $port := .Ports}}
-      - export {{toPortVar $serviceName}}={{$port}}{{end}}{{if .Routes}}{{range $serviceName, $hostname := .Routes}}
-      - export {{toHostVar $serviceName}}=https://{{$hostname}}{{end}}{{end}}
+      - export {{toPortVar $serviceName}}={{$port}}{{end}}{{range $serviceName, $hostname := .Routes}}
+      - export {{toHostVar $serviceName}}={{localRouteURL $hostname}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Frontend window - Session: {{.Name}}"
@@ -91,6 +92,7 @@ func GenerateTmuxpConfig(worktreePath string, data TmuxpData, projectPath string
 		"toPortVar":         func(name string) string { return ServiceEnvPrefix(name) + "_PORT" },
 		"toHostVar":         func(name string) string { return ServiceEnvPrefix(name) + "_HOST" },
 		"toExternalHostVar": func(name string) string { return ServiceEnvPrefix(name) + "_EXTERNAL_HOST" },
+		"localRouteURL":     LocalRouteURL,
 		"yamlQuote":         yamlQuote,
 		"defaultTmuxMouse": func() string {
 			return DefaultTmuxMouse
@@ -161,7 +163,7 @@ func loadTmuxpTemplate(projectPath string) (string, error) {
 	}
 
 	// 3. Fall back to embedded template
-	return tmuxpTemplate, nil
+	return DefaultTmuxpTemplate, nil
 }
 
 // launchTmuxDetached checks for tmuxp, loads the .tmuxp.yaml in detached

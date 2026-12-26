@@ -890,7 +890,13 @@ Each session creates a tmux session with three windows:
 #### Custom tmux Templates
 DevX first checks the selected project's `.devx/session.yaml.tmpl`. It then tries `DEVX_TMUXP_TEMPLATE`, the project's `tmuxp_template` setting or the global setting, in that order of preference. Relative paths resolve from the selected project root. If the chosen file is missing, DevX falls back to the standard global file and then the built-in layout.
 
-Customize your tmux layout by editing `~/.config/devx/session.yaml.tmpl`:
+The built-in layout and new `devx config init` templates export local
+`*_HOST` URLs in the backend and frontend windows. Existing templates stay
+unchanged. To update a custom template, use `localRouteURL` for each
+hostname in `.Routes`. It adds `http://` to bare Caddy hostnames and
+preserves explicit HTTP and HTTPS URLs.
+
+You can use this layout in `~/.config/devx/session.yaml.tmpl`.
 
 ```yaml
 session_name: {{.Name}}
@@ -908,7 +914,8 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{toPortVar $name}}={{$port}}{{end}}
+      - export {{toPortVar $name}}={{$port}}{{end}}{{range $name, $hostname := .Routes}}
+      - export {{toHostVar $name}}={{localRouteURL $hostname}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Backend running on port $API_PORT"
@@ -918,7 +925,8 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{toPortVar $name}}={{$port}}{{end}}
+      - export {{toPortVar $name}}={{$port}}{{end}}{{range $name, $hostname := .Routes}}
+      - export {{toHostVar $name}}={{localRouteURL $hostname}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Frontend running on port $UI_PORT"
@@ -1102,11 +1110,9 @@ devx includes an optional web interface for managing sessions from any browser â
 Click **Pinned** in the sidebar to fold it away; its header then says how many
 pinned sessions are working or have something new. Each browser remembers this.
 
-The server also carries the classic UI, the web app from before the session
-inbox. Open `/ui/classic` to use it in this browser and `/ui/new` to come back
-(the help panel behind **?** links to it). `web_ui: classic` in the config
-makes it the default for browsers that have not chosen. Both UIs use the same
-server and sessions.
+Choose **Recent** in the sidebar to group sessions by status. **Needs you** collects questions and
+finished turns. **Working** shows running agents. **Snoozed** appears while
+you have sessions set aside. Open **?** for the full list of sections and badges.
 
 <table>
 <tr>

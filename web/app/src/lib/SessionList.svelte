@@ -1,5 +1,6 @@
 <!-- web/app/src/lib/SessionList.svelte -->
 <script>
+  import { allRoutes } from './sessionRoutes.js'
   import { onMount, tick } from 'svelte'
   import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
   import { markPrewarmed, markSwitchStart, pruneComposerSessions } from './stores/sessionUiState.js'
@@ -812,20 +813,6 @@
     manual: { icon: 'bell', color: 'text-amber-300' },
   }
 
-  function allRoutes(session) {
-    const result = {}
-    // Prefer externally reachable tunnel routes. Local Caddy routes are only a
-    // fallback for services without a Cloudflare/external URL.
-    for (const [svc, host] of Object.entries(session.external_routes || {})) {
-      result[svc] = host.startsWith('http') ? host : 'https://' + host
-    }
-    for (const [svc, url] of Object.entries(session.routes || {})) {
-      if (result[svc]) continue
-      result[svc] = url.startsWith('http') ? url : 'https://' + url
-    }
-    return result
-  }
-
   function openExternal(e, url) {
     // In the desktop shell, route through the native host so the link opens in
     // the user's real browser instead of inside the WebView. In a browser,
@@ -1273,6 +1260,7 @@
       <div class="grid grid-cols-1 gap-1.5">
         <div><span class="text-amber-300">Needs you</span> — finished a turn, asked, failed or flagged. A question stays until answered or dismissed.</div>
         <div><span class="text-cyan-300">Working</span> — an agent is running. <span class="text-violet-300">Background</span> — created by an agent. <span class="text-gray-300">Done</span> — filed; work kept.</div>
+        <div><span class="text-gray-300">Snoozed</span> — set aside until the timer expires or you wake the session.</div>
         <div><span class="text-cyan-500">new ◆</span> — unseen artifacts</div>
         <div><span class="text-red-500">⚠ repair</span> — missing/inaccessible worktree or unknown git state</div>
         <div><span class="text-yellow-500">± dirty</span> — uncommitted, untracked, or unpushed work</div>
@@ -1282,10 +1270,6 @@
       </div>
       <div class="pt-1 border-t border-[#1e2d4a] text-gray-600">
         Target chips show <span class="text-gray-400">host</span>, <span class="text-gray-400">docker</span>, or <span class="text-gray-400">gatepost</span>. Gatepost sessions with logs expose a <span class="text-emerald-500">logs</span> link.
-      </div>
-      <div class="pt-1 border-t border-[#1e2d4a] text-gray-600">
-        <a href="/ui/classic" class="text-cyan-500 hover:text-cyan-300 underline" aria-label="Switch to the classic UI">classic UI</a>
-        — the sidebar from before the inbox, for this browser. Come back with <span class="text-gray-400">/ui/new</span>.
       </div>
     </div>
   {/if}
@@ -1581,7 +1565,7 @@
         >
           <span class="text-gray-700">↗</span>
           <span class="text-gray-500">{svc}</span>
-          <span class="text-gray-700 truncate">{url.replace('https://', '')}</span>
+          <span class="text-gray-700 truncate">{url.replace(/^https?:\/\//i, '')}</span>
         </a>
       {/each}
       <button

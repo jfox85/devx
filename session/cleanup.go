@@ -28,7 +28,7 @@ func prepareCleanupEnvironment(sess *Session) []string {
 	// Add hostname variables from stored routes
 	for serviceName, hostname := range sess.Routes {
 		hostVar := ServiceEnvPrefix(serviceName) + "_HOST"
-		env = append(env, fmt.Sprintf("%s=http://%s", hostVar, hostname))
+		env = append(env, fmt.Sprintf("%s=%s", hostVar, LocalRouteURL(hostname)))
 	}
 
 	// Add worktree path

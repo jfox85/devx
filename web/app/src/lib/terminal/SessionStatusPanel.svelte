@@ -5,6 +5,7 @@
   Shows only fields the API actually returns; the session prop may be a stub.
 -->
 <script>
+  import { allRoutes } from '../sessionRoutes.js'
   import { onMount } from 'svelte'
   import { relativeActivity } from '../sessionOrdering.js'
   import { openExternal as openExternalDesktop } from '../desktopBridge.js'
@@ -29,18 +30,6 @@
     if (s.target_type === 'docker') return 'docker'
     if (s.target_type === 'gatepost') return 'gatepost'
     return 'host'
-  }
-
-  function allRoutes(s) {
-    const result = {}
-    for (const [svc, host] of Object.entries(s.external_routes || {})) {
-      result[svc] = host.startsWith('http') ? host : 'https://' + host
-    }
-    for (const [svc, url] of Object.entries(s.routes || {})) {
-      if (result[svc]) continue
-      result[svc] = url.startsWith('http') ? url : 'https://' + url
-    }
-    return result
   }
 
   function openExternal(e, url) {
@@ -119,7 +108,7 @@
             class="flex items-center gap-2 min-h-11 lg:min-h-9 text-[11px] font-mono text-cyan-500 hover:text-cyan-300 truncate"
           >
             <span class="text-gray-500 w-14 shrink-0">{svc}</span>
-            <span class="truncate">{url.replace(/^https?:\/\//, '')}</span>
+            <span class="truncate">{url.replace(/^https?:\/\//i, '')}</span>
             <span aria-hidden="true" class="text-gray-700">↗</span>
           </a>
         {/each}

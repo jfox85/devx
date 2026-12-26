@@ -11,6 +11,7 @@ export default defineConfig({
       'src/api.test.js',
       'src/lib/piChatTransport.test.js',
       'src/lib/sessionOrdering.test.js',
+      'src/lib/sessionRoutes.test.js',
       'src/lib/snooze.test.js',
       'src/lib/undeliveredPrompt.test.js', 'src/lib/firstPromptWatch.test.js', 'src/lib/handoff.test.js', 'src/lib/guessProject.test.js',
       'src/lib/tidySummary.test.js',
