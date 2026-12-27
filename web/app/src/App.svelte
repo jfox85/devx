@@ -20,6 +20,8 @@
   // On desktop, both panels are always visible.
   let view = 'sessions'  // 'sessions' | 'terminal'
   let activeSession = null
+  let workerID = null
+  let directoryEnabled = false
   let terminalComponent
   let interactionEpoch=0,focusRequest=0
   const claimKeyboardFocus=()=>{interactionEpoch++}
@@ -117,6 +119,8 @@
     if (loggedIn) {
       requestNotificationPermission()
       getSettings().then(settings => {
+        workerID = settings.worker_id || ''
+        directoryEnabled = !!settings.directory_enabled
         usageEnabled = !!settings.usage_enabled
         usageDashboardURL = settings.usage_dashboard_url || ''
         if (usageEnabled) loadUsage()
@@ -425,13 +429,13 @@
       {view === 'terminal' ? 'hidden lg:flex lg:w-72 xl:w-80' : 'flex w-full lg:w-72 xl:w-80'}
       border-r border-[#1e2d4a]
     ">
-      <SessionList onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
+      <SessionList {workerID} {directoryEnabled} onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
     </div>
 
     <!-- Terminal / empty state -->
     <div class="flex-1 flex flex-col min-w-0 {view === 'sessions' ? 'hidden lg:flex' : 'flex'}">
       {#if activeSession}
-        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
+        <Terminal {workerID} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
       {:else}
         <!-- Desktop: no session selected yet -->
         <div class="flex-1 flex flex-col items-center justify-center text-gray-700 select-none">

@@ -1,8 +1,6 @@
 package session
 
 import (
-	"github.com/jfox85/devx/internal/tmuxfixture"
-
 	"os"
 	"os/exec"
 	"testing"
@@ -55,64 +53,6 @@ func TestGetEditorCommand(t *testing.T) {
 	result = GetEditorCommand()
 	if result != "cursor" {
 		t.Errorf("Expected 'cursor' from devx config, got '%s'", result)
-	}
-}
-
-func TestIsEditorAvailable(t *testing.T) {
-	// Save original settings
-	originalEditor := viper.GetString("editor")
-	originalVisual := os.Getenv("VISUAL")
-	originalEditorEnv := os.Getenv("EDITOR")
-
-	defer func() {
-		viper.Set("editor", originalEditor)
-		if originalVisual != "" {
-			os.Setenv("VISUAL", originalVisual)
-		} else {
-			os.Unsetenv("VISUAL")
-		}
-		if originalEditorEnv != "" {
-			os.Setenv("EDITOR", originalEditorEnv)
-		} else {
-			os.Unsetenv("EDITOR")
-		}
-	}()
-
-	// Test with a command that should exist (echo)
-	viper.Set("editor", "echo")
-	os.Unsetenv("VISUAL")
-	os.Unsetenv("EDITOR")
-	if !IsEditorAvailable() {
-		t.Error("Expected 'echo' command to be available")
-	}
-
-	// Test with a command that shouldn't exist
-	viper.Set("editor", "nonexistent-editor-command-12345")
-	os.Unsetenv("VISUAL")
-	os.Unsetenv("EDITOR")
-	if IsEditorAvailable() {
-		t.Error("Expected nonexistent command to be unavailable")
-	}
-
-	// Test with no editor configured
-	viper.Set("editor", "")
-	os.Unsetenv("VISUAL")
-	os.Unsetenv("EDITOR")
-	if IsEditorAvailable() {
-		t.Error("Expected no editor available when none configured")
-	}
-}
-
-// TestCursorExec tests if the cursor command is available (as per requirements)
-func TestCursorExec(t *testing.T) {
-	// Under the tmux wrapper HOME is a fake test store; the Cursor CLI can
-	// block indefinitely initializing a new profile there.
-	if w := tmuxfixture.ActiveWrapper(); w != nil && os.Getenv("HOME") == w.Home {
-		t.Skip("cursor probe skipped under isolated fake HOME")
-	}
-	err := exec.Command("cursor", "--version").Run()
-	if err != nil {
-		t.Skipf("cursor command not available: %v", err)
 	}
 }
 

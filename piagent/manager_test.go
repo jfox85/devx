@@ -329,16 +329,24 @@ func TestEventsCursorReplayAndWait(t *testing.T) {
 		t.Fatalf("torn line: %v %d", err, len(evs))
 	}
 	// Wait blocks until an event lands (written by another goroutine).
+	sent := make(chan error, 1)
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		_, _ = m.Send(SendRequest{AgentID: a.ID, Prompt: "late", IdempotencyKey: "late"})
+		_, sendErr := m.Send(SendRequest{AgentID: a.ID, Prompt: "late", IdempotencyKey: "late"})
+		sent <- sendErr
 	}()
 	start := time.Now()
 	evs, _, err := m.Events(a.ID, 5, 0, 5*time.Second)
+	elapsed := time.Since(start)
+	// The event is visible before Send finishes updating the agent. Join the
+	// writer before testing.T removes its temporary directory.
+	if sendErr := <-sent; sendErr != nil {
+		t.Fatal(sendErr)
+	}
 	if err != nil || len(evs) != 1 || evs[0].Type != "task_queued" {
 		t.Fatalf("wait: %v %+v", err, evs)
 	}
-	if time.Since(start) > 4*time.Second {
+	if elapsed > 4*time.Second {
 		t.Fatal("wait did not return promptly")
 	}
 }

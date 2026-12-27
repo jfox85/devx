@@ -1,6 +1,9 @@
 <!-- web/app/src/lib/SessionList.svelte -->
 <script>
-  import { onMount, tick } from 'svelte'
+  import DirectoryRow from './DirectoryRow.svelte'
+  import { readDirectory, linkedSession } from './directory.js'
+  import { onMount, onDestroy, tick } from 'svelte'
+  import { allRoutes } from './sessionRoutes.js'
   import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
   import { markPrewarmed, markSwitchStart, pruneComposerSessions } from './stores/sessionUiState.js'
   import NewSessionModal from './NewSessionModal.svelte'
@@ -13,7 +16,10 @@
   import { followFirstPrompt } from './firstPromptWatch.js'
   import { openExternal as openExternalDesktop } from './desktopBridge.js'
 
-  export let onOpenTerminal
+  export let directoryOnly = false
+  export let directoryEnabled = false
+  export let workerID = null
+  export let onOpenTerminal = null
   export let activeSessionName = null  // set by parent for desktop highlight
   export let onDeleteSession = null    // called when the currently-active session is deleted
   export let refreshTrigger = 0        // bump to force an immediate background reload
@@ -21,6 +27,51 @@
   export let onSessionsLoaded = null   // called with the fresh session list after each load
 
   let sessions = []
+  let remote = []
+  let locationFilter = ''
+  let directoryFailed = false
+  let stopDirectory
+  let link = window.location.hash
+  $: if (!directoryOnly && link.startsWith('#session=') && workerID != null && !loading && !loadFailed) {
+    const target = linkedSession(link, workerID, sessions)
+    history.replaceState(history.state, '', location.pathname + location.search)
+    link = ''
+    if (target) selectSession(target)
+    else error = 'This session is no longer available on this worker.'
+  }
+
+  // Local loading, draft pruning and mutations always use the local array.
+  // An unreachable directory must never delay the normal list.
+  $: if (directoryEnabled && !stopDirectory) stopDirectory = watchDirectory()
+  onDestroy(() => stopDirectory?.())
+
+  function watchDirectory() {
+    let request
+    async function refresh() {
+      if (request || document.hidden) return
+      request = new AbortController()
+      const timeout = setTimeout(() => request.abort(), 15000)
+      try {
+        remote = await readDirectory(workerID, request.signal)
+        directoryFailed = false
+      } catch {
+        directoryFailed = true
+        remote = remote.map(row => ({ ...row, online: false, href: '', working_since: null }))
+      } finally {
+        if (directoryOnly) loading = false
+        clearTimeout(timeout)
+        request = null
+      }
+    }
+    refresh()
+    const timer = setInterval(refresh, 15000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      request?.abort()
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }
   let staleSummary = null
   let staleReviewSummary = null
   let loading = true
@@ -398,6 +449,7 @@
   const POLL_INTERVAL = 5000
 
   onMount(() => {
+    if (directoryOnly) return
     load()
     // Starts that failed before a reload, still waiting for a retry.
     startingSessions = undeliveredPrompts.failures().map(start => ({ ...start, title: start.title || start.name }))
@@ -440,11 +492,18 @@
     searchInputEl?.select()
   }
 
-  $: sidebar = buildSidebar(sessions, searchQuery, sessionView, { activeSessionName })
+  $: locations = [...new Set([workerID, ...remote.map(row => row.worker)].filter(Boolean))].sort()
+  $: if (locationFilter && !locations.includes(locationFilter)) locationFilter = ''
+  $: showLocal = !locationFilter || locationFilter === workerID
+  $: rows = [
+    ...(showLocal ? (workerID ? sessions.map(s => ({ ...s, worker: workerID })) : sessions) : []),
+    ...remote.filter(s => !locationFilter || s.worker === locationFilter),
+  ]
+  $: sidebar = buildSidebar(rows, searchQuery, sessionView, { activeSessionName })
   // A start whose session is already in the list is shown once, as that row.
   // A failed start stays in Starting so its prompt can be retried.
   $: listedNames = new Set(sessions.map(item => item.name))
-  $: visibleStarting = startingSessions.filter(start => start.error || !listedNames.has(start.name))
+  $: visibleStarting = showLocal ? startingSessions.filter(start => start.error || !listedNames.has(start.name)) : []
   $: sections = sidebar.sections
   $: shelves = sidebar.shelves
   $: openShelfSessions = shelves.find(shelf => shelf.kind === openShelf)?.sessions || []
@@ -468,6 +527,10 @@
   $: showKbCursor = searchFocused || searchQuery.length > 0
 
   function selectSession(sess) {
+    if (sess.remote) {
+      if (sess.href) window.location.assign(sess.href)
+      return
+    }
     markSwitchStart(sess.name)
     // Clear the filter so the full list reappears after switching
     searchQuery = ''
@@ -488,11 +551,11 @@
     if (e.key === 'ArrowDown' && !inOtherInput && !inOtherControl) {
       e.preventDefault()
       const next = displayOrdered[Math.min(selectedIndex + 1, displayOrdered.length - 1)]
-      if (next) { selectedSessionName = next.name; schedulePrewarm(next.name) }
+      if (next) { selectedSessionName = next.name; if (!next.remote) schedulePrewarm(next.name) }
     } else if (e.key === 'ArrowUp' && !inOtherInput && !inOtherControl) {
       e.preventDefault()
       const next = displayOrdered[Math.max(selectedIndex - 1, 0)]
-      if (next) { selectedSessionName = next.name; schedulePrewarm(next.name) }
+      if (next) { selectedSessionName = next.name; if (!next.remote) schedulePrewarm(next.name) }
     } else if (e.key === 'Enter' && !inOtherInput && !inOtherControl) {
       // Not on a held key, and not while an input method is composing: a
       // repeat or a candidate-confirming Enter must never open a session.
@@ -500,7 +563,7 @@
       if (displayOrdered[selectedIndex]) selectSession(displayOrdered[selectedIndex])
     } else if (e.shiftKey && (e.key === 'p' || e.key === 'P') && !inOtherInput && !inOtherControl && document.activeElement !== searchInputEl && document.activeElement?.tagName !== 'SELECT') {
       e.preventDefault()
-      if (displayOrdered[selectedIndex]) handlePin(displayOrdered[selectedIndex], true)
+      if (displayOrdered[selectedIndex] && !displayOrdered[selectedIndex].remote) handlePin(displayOrdered[selectedIndex], true)
     } else if ((e.key === 'u' || e.key === 'U') && !e.metaKey && !e.ctrlKey && !e.altKey && !inOtherInput && !inOtherControl && document.activeElement !== searchInputEl) {
       e.preventDefault()
       window.dispatchEvent(new CustomEvent('devx:showUsage'))
@@ -517,7 +580,7 @@
       focusSearch()
     } else if (e.ctrlKey && e.shiftKey && (e.key === 'c' || e.key === 'C')) {
       e.preventDefault()
-      if (!showNewSession) showNewSession = true
+      if (!directoryOnly && !showNewSession) showNewSession = true
     }
   }
 
@@ -812,20 +875,6 @@
     manual: { icon: 'bell', color: 'text-amber-300' },
   }
 
-  function allRoutes(session) {
-    const result = {}
-    // Prefer externally reachable tunnel routes. Local Caddy routes are only a
-    // fallback for services without a Cloudflare/external URL.
-    for (const [svc, host] of Object.entries(session.external_routes || {})) {
-      result[svc] = host.startsWith('http') ? host : 'https://' + host
-    }
-    for (const [svc, url] of Object.entries(session.routes || {})) {
-      if (result[svc]) continue
-      result[svc] = url.startsWith('http') ? url : 'https://' + url
-    }
-    return result
-  }
-
   function openExternal(e, url) {
     // In the desktop shell, route through the native host so the link opens in
     // the user's real browser instead of inside the WebView. In a browser,
@@ -1003,6 +1052,9 @@
   <!-- Header -->
   <div class="flex items-center justify-between px-3.5 h-12 lg:h-11 border-b border-[#233044] shrink-0">
     <span class="text-cyan-300 font-mono font-bold text-sm tracking-widest">devx</span>
+    {#if directoryOnly}
+      <span class="text-xs text-[#9daec5]">Session directory</span>
+    {:else}
     <button
       on:click={() => showNewSession = true}
       aria-label="New session"
@@ -1010,6 +1062,7 @@
     >
       <SidebarIcon name="plus" size={14} /><span class="font-sans">New</span>
     </button>
+    {/if}
   </div>
 
   <!-- Search -->
@@ -1048,8 +1101,20 @@
           {sessionView === value ? 'text-cyan-300 border-cyan-800 bg-cyan-950/30' : 'text-[#8597b2] border-transparent hover:text-gray-200 hover:border-[#233044]'}"
       >{label}</button>
     {/each}
+    {#if locations.length > 1}
+      <select aria-label="Filter by location" bind:value={locationFilter} class="ml-auto min-w-0 max-w-[46%] h-11 lg:h-7 bg-[#0e1522] text-[11px] text-cyan-300">
+        <option value="">All locations</option>
+        {#each locations as host}
+          <option value={host}>{host}</option>
+        {/each}
+      </select>
+    {:else}
     <span class="ml-auto text-[10px] font-mono text-[#8597b2]">{sessionView === 'recent' ? 'by who acts next' : 'grouped'}</span>
+    {/if}
   </div>
+  {#if directoryFailed}
+    <p role="status" class="px-3 py-2 text-xs text-amber-300">Directory unavailable. {remote.length ? 'Showing last known sessions.' : ''}</p>
+  {/if}
 
   <div class="sr-only" aria-live="polite">{liveMessage}</div>
 
@@ -1071,7 +1136,7 @@
   {/if}
 
   <!-- Stale session summary -->
-  {#if hasStaleSessions}
+  {#if showLocal && hasStaleSessions}
     <div class="border-b border-[#1e2d4a] bg-amber-950/15 shrink-0">
       <button
         on:click={toggleStaleReview}
@@ -1115,12 +1180,14 @@
     {#if loading}
       <div class="px-3 py-8 text-gray-700 text-xs font-mono">loading...</div>
 
-    {:else if sessions.length === 0 && startingSessions.length === 0}
+    {:else if rows.length === 0 && visibleStarting.length === 0}
       <div class="px-3 py-8 text-center">
         <!-- error is shown in the banner above; here we only reach this branch  -->
         <!-- when load succeeded but returned zero sessions.                     -->
         {#if error}
           <p class="text-gray-700 text-xs font-mono">could not load sessions</p>
+        {:else if directoryOnly || locationFilter}
+          <p class="text-[#9daec5] text-xs">No sessions to show</p>
         {:else}
           <p class="text-gray-700 text-xs font-mono mb-4">no active sessions</p>
           <button
@@ -1273,6 +1340,7 @@
       <div class="grid grid-cols-1 gap-1.5">
         <div><span class="text-amber-300">Needs you</span> — finished a turn, asked, failed or flagged. A question stays until answered or dismissed.</div>
         <div><span class="text-cyan-300">Working</span> — an agent is running. <span class="text-violet-300">Background</span> — created by an agent. <span class="text-gray-300">Done</span> — filed; work kept.</div>
+        <div><span class="text-gray-300">Snoozed</span> — set aside until the timer expires or you wake the session.</div>
         <div><span class="text-cyan-500">new ◆</span> — unseen artifacts</div>
         <div><span class="text-red-500">⚠ repair</span> — missing/inaccessible worktree or unknown git state</div>
         <div><span class="text-yellow-500">± dirty</span> — uncommitted, untracked, or unpushed work</div>
@@ -1283,13 +1351,10 @@
       <div class="pt-1 border-t border-[#1e2d4a] text-gray-600">
         Target chips show <span class="text-gray-400">host</span>, <span class="text-gray-400">docker</span>, or <span class="text-gray-400">gatepost</span>. Gatepost sessions with logs expose a <span class="text-emerald-500">logs</span> link.
       </div>
-      <div class="pt-1 border-t border-[#1e2d4a] text-gray-600">
-        <a href="/ui/classic" class="text-cyan-500 hover:text-cyan-300 underline" aria-label="Switch to the classic UI">classic UI</a>
-        — the sidebar from before the inbox, for this browser. Come back with <span class="text-gray-400">/ui/new</span>.
-      </div>
     </div>
   {/if}
 
+  {#if !directoryOnly}
   <!-- Key hint bar (desktop only) -->
   <div class="hidden lg:flex items-center gap-4 px-3 h-7 border-t border-[#1e2d4a] text-[10px] font-mono text-gray-700 shrink-0 select-none">
     <button on:click={() => showStatusHelp = !showStatusHelp} aria-expanded={showStatusHelp} aria-label="what the sections and badges mean" class="text-gray-600 hover:text-cyan-400 border border-[#1e2d4a] px-1 leading-none" title="what the sections and badges mean">?</button>
@@ -1301,6 +1366,7 @@
     <span class="ml-auto">^⇧C new</span>
     <span>^⇧S focus</span>
   </div>
+  {/if}
 
 </div>
 
@@ -1320,6 +1386,9 @@
   {@const isActive = session.name === activeSessionName}
   {@const isKbSelected = displayOrdered[selectedIndex]?.name === session.name}
   {@const kbHighlight = showKbCursor && isKbSelected}
+  {#if session.remote}
+    <DirectoryRow {session} highlighted={kbHighlight} now={activityNow} />
+  {:else}
   {@const routes = allRoutes(session)}
   {@const hasRoutes = Object.keys(routes).length > 0}
   {@const snoozed = isSnoozed(session)}
@@ -1377,6 +1446,7 @@
           </button>
         {/if}
         <span class="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-[#8597b2]">
+          {#if workerID}<span class="max-w-20 truncate text-cyan-300" title={workerID}>{workerID}</span>{/if}
           {#if working}<SidebarIcon name="bars" class="text-cyan-300" /><span class="sr-only">Working</span>{/if}
           <!-- A snoozed row says when it comes back in every view; other rows
                show how long ago they were active in the Recent view. -->
@@ -1581,7 +1651,7 @@
         >
           <span class="text-gray-700">↗</span>
           <span class="text-gray-500">{svc}</span>
-          <span class="text-gray-700 truncate">{url.replace('https://', '')}</span>
+          <span class="text-gray-700 truncate">{url.replace(/^https?:\/\//i, '')}</span>
         </a>
       {/each}
       <button
@@ -1589,6 +1659,7 @@
         class="text-[10px] font-mono text-gray-700 hover:text-gray-500 mt-1 transition-colors"
       >close ×</button>
     </div>
+  {/if}
   {/if}
 {/snippet}
 

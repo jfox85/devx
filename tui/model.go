@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1508,7 +1509,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusMsg = msg.message
 			m.debugLogger.Printf("Claude hooks initialized successfully")
 		} else {
-			m.err = fmt.Errorf(msg.message)
+			m.err = errors.New(msg.message)
 			m.debugLogger.Printf("Claude hooks initialization failed: %s", msg.message)
 		}
 		// No need to reload project data - just update the UI
@@ -1968,7 +1969,7 @@ func (m *model) getSessionDetails(sess sessionItem) string {
 		}
 		sort.Strings(routeServices)
 		for _, service := range routeServices {
-			url := fmt.Sprintf("http://%s", sess.routes[service])
+			url := session.LocalRouteURL(sess.routes[service])
 			details += fmt.Sprintf("      %s: %s\n", service, url)
 		}
 	}
@@ -2055,7 +2056,7 @@ func (m *model) getSessionPreview(sess sessionItem, maxWidth int) string {
 			}
 			sort.Strings(routeServices)
 			for _, service := range routeServices {
-				url := fmt.Sprintf("http://%s", sess.routes[service])
+				url := session.LocalRouteURL(sess.routes[service])
 				preview.WriteString(fmt.Sprintf("  %s: %s\n", service, url))
 			}
 		}
@@ -2204,10 +2205,6 @@ func (m *model) getTmuxSessionContent(sessionName string, maxWidth int) string {
 
 	return result
 }
-
-// getGitDiffStats fetches git diff statistics for a session's branch compared to its base branch
-// Deprecated: replaced by computeGitStats; remove unused legacy function
-// getGitDiffStats was replaced by computeGitStats; removed to satisfy linters.
 
 func (m *model) calculateOptimalListWidth() int {
 	if len(m.sessions) == 0 {
@@ -2514,7 +2511,7 @@ func (m *model) hostnamesView() string {
 			cursor = "> "
 		}
 
-		url := fmt.Sprintf("http://%s", hostname)
+		url := session.LocalRouteURL(hostname)
 		b.WriteString(fmt.Sprintf("%s%s\n", cursor, url))
 	}
 
@@ -2777,7 +2774,7 @@ func (m *model) openRoutes(sessionName string) tea.Cmd {
 
 		// Open all routes in the default browser
 		for _, hostname := range sess.Routes {
-			url := fmt.Sprintf("http://%s", hostname)
+			url := session.LocalRouteURL(hostname)
 			if err := openURL(url); err != nil {
 				return errMsg{fmt.Errorf("failed to open %s: %w", url, err)}
 			}
@@ -2894,7 +2891,7 @@ func (m *model) loadHostnames(sessionName string) tea.Cmd {
 
 func (m *model) openHostname(hostname string) tea.Cmd {
 	return func() tea.Msg {
-		url := fmt.Sprintf("http://%s", hostname)
+		url := session.LocalRouteURL(hostname)
 		if err := openURL(url); err != nil {
 			return errMsg{fmt.Errorf("failed to open %s: %w", url, err)}
 		}

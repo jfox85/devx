@@ -10,6 +10,7 @@
   import SidebarIcon from '../SidebarIcon.svelte'
 
   export let session
+  export let workerID = ''
   export let onBack = () => {}
   export let onTogglePin = () => {}
   export let pinPending = false
@@ -110,6 +111,7 @@
         <span class="truncate text-[15px] font-sans font-semibold text-gray-100">{title}</span>
         <SidebarIcon name="pencil" size={13} class="text-[#8597b2]" />
       </button>
+      {#if workerID}<span class="max-w-[30%] truncate text-[11px] text-cyan-300" title={workerID}>{workerID}</span>{/if}
       <button
         type="button"
         on:click={onTogglePin}

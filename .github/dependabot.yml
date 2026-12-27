@@ -1,0 +1,42 @@
+version: 2
+updates:
+  # Keep the CLI and desktop modules independent. Their Go minimums differ.
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    allow:
+      - dependency-type: all
+    groups:
+      go-libraries:
+        patterns: ["golang.org/x/*"]
+      go-libraries-security:
+        applies-to: security-updates
+        patterns: ["golang.org/x/*"]
+
+  - package-ecosystem: gomod
+    directory: "/desktop"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    allow:
+      - dependency-type: all
+    groups:
+      desktop-runtime:
+        patterns: ["github.com/wailsapp/*", "github.com/labstack/*", "golang.org/x/*"]
+      desktop-runtime-security:
+        applies-to: security-updates
+        patterns: ["github.com/wailsapp/*", "github.com/labstack/*", "golang.org/x/*"]
+
+  - package-ecosystem: npm
+    directory: "/web/app"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    groups:
+      web-testing:
+        patterns: ["vite", "vitest", "@vitest/*", "tinypool", "happy-dom", "playwright", "@playwright/*"]
+      web-testing-security:
+        applies-to: security-updates
+        patterns: ["vite", "vitest", "@vitest/*", "tinypool", "happy-dom", "playwright", "@playwright/*"]

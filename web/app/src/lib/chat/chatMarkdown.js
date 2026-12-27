@@ -148,11 +148,6 @@ export function parseUserText(source) {
   }
   return tokens
 }
-export function extractDraftLinks(text) {
-  const links=[],seen=new Set()
-  for(const token of parseUserText(typeof text==='string'?text.slice(0,262144):''))if(token.type==='link'&&!seen.has(token.href)){seen.add(token.href);links.push(token);if(links.length===8)break}
-  return links
-}
 
 function codeEnd(text,start,length) {
   const marker='`'.repeat(length)

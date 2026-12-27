@@ -79,7 +79,10 @@ func isDevxCellarPath(path string) bool {
 
 // CanSelfUpdate returns true if the installation method supports self-update
 func CanSelfUpdate() bool {
-	method := DetectInstallMethod()
+	return DetectInstallMethod().canSelfUpdate()
+}
+
+func (method InstallMethod) canSelfUpdate() bool {
 	// Homebrew installations should use `brew upgrade`
 	return method != InstallMethodHomebrew
 }

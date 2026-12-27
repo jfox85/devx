@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jfox85/devx/internal/reporter"
 	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/target"
@@ -22,6 +23,8 @@ import (
 
 // Server is the devx web HTTP server
 type Server struct {
+	// Worker is optional and must be set before Start.
+	Worker           *reporter.Worker
 	piChatRuntimeDir string
 	token            string
 	port             int
@@ -135,6 +138,11 @@ func (s *Server) Start() error {
 		} else {
 			defer release()
 		}
+	}
+	if s.Worker != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go s.Worker.Run(ctx)
 	}
 	s.startBackground()
 	if s.OnListening != nil {
@@ -375,6 +383,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Settings reports usage_enabled from the server's real configured state —
 	// needs s rather than re-reading viper (see handleSettings).
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
+	if s.Worker != nil && s.Worker.CanView() {
+		mux.HandleFunc("GET /api/directory", s.handleDirectory)
+	}
 	// Remote show — uploads a file and broadcasts to all SSE clients.
 	mux.HandleFunc("POST /api/show", s.handleShow)
 	// Unmatched API paths must 404 rather than fall through to the SPA

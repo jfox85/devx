@@ -1409,14 +1409,13 @@ test('delete is a trash icon that matches the other row actions and turns red wh
   expect(await armed.evaluate(color)).not.toBe(await done.evaluate(color))
 })
 
-test('the help panel links to the classic UI', async ({ page }) => {
+test('the help panel explains grouped sessions', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await mockSessionAPI(page)
   await page.goto('/')
   await page.getByRole('button', { name: 'what the sections and badges mean' }).click()
-  const link = page.getByRole('link', { name: 'Switch to the classic UI' })
-  await expect(link).toHaveAttribute('href', '/ui/classic')
-  await expect(page.getByText('/ui/new', { exact: false })).toBeVisible()
+  await expect(page.getByText('sections and badges', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Snoozed.*set aside until/)).toBeVisible()
 })
 
 test('clicking anywhere in a row opens it, but its own buttons still do their job', async ({ page }) => {
