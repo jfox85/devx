@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, utimesSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpChat, AcpConnection, fileModelMemory, fileQueueMemory } from './acp-bridge.mjs';
@@ -514,7 +514,7 @@ test('the queue survives a restart, paused, and is never sent twice', async () =
     first.cmd('send', { text: 'one', delivery: 'followUp' });
     first.cmd('send', { text: 'two', delivery: 'followUp' });
     const [file] = readdirSync(queues);
-    assert.equal(statSync(join(queues, file)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(statSync(join(queues, file)).mode & 0o777, 0o600);
     await first.prompts.end();
     assert.equal(first.prompts.texts()[1], 'one');
     first.chat.close();
@@ -534,14 +534,21 @@ test('the queue survives a restart, paused, and is never sent twice', async () =
     for (const content of ['{"items":[{}]}', '{"items":', 'null', '{}']) {
       writeFileSync(join(queues, file), content);
       const damaged = await open();
-      if (content !== 'null') assert.match(damaged.chat.snapshot().queue_error, /could not be read/);
+      assert.match(damaged.chat.snapshot().queue_error, /could not be read/);
       assert.equal(damaged.chat.snapshot().state, 'idle', 'the chat still opens');
-      if (content === 'null') continue; // holds nothing to lose
       damaged.cmd('send', { text: 'go' });
       assert.equal(damaged.cmd('send', { text: 'new', delivery: 'followUp' }).state, 'rejected');
       assert.equal(readFileSync(join(queues, file), 'utf8'), content, 'a damaged file is kept');
     }
     rmSync(join(queues, file), { force: true });
+
+    // A lock left by a killed chat is cleared; a fresh one is respected.
+    const lock = join(queues, file.replace('.json', '.lock')), memory = fileQueueMemory(queues, 'run-x');
+    mkdirSync(lock); utimesSync(lock, new Date(0), new Date(0));
+    assert.deepEqual(memory.read(SESSION.sessionId), []);
+    mkdirSync(lock);
+    assert.throws(() => memory.write(SESSION.sessionId, []), /busy/);
+    rmSync(lock, { recursive: true });
 
     // Two chats on one conversation: the newer owns the queue.
     const older = await open();

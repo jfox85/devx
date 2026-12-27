@@ -9,7 +9,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, renameSync, readFileSync, statSync, chmodSync, unlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, renameSync, readFileSync, lstatSync, chmodSync, unlinkSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
@@ -537,24 +537,42 @@ export function fileModelMemory(dir) {
 export function fileQueueMemory(dir, instance) {
   const path = conversation => join(dir, `${conversation}.json`);
   let saved = false; // this chat has messages on disk
+  // Checking the owner and changing the file must be one step across chats.
+  // The lock is held for one small file write, so an old one is a leftover.
+  const locked = (conversation, work) => {
+    const lock = join(dir, `${conversation}.lock`);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (let tries = 0; ; tries++) {
+      try { mkdirSync(lock); break; } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        try { if (Date.now() - lstatSync(lock).mtimeMs > 10000) { rmdirSync(lock); continue; } } catch {}
+        if (tries >= 50) throw new Error('the saved queue is busy; try again');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+    try { return work(); } finally { try { rmdirSync(lock); } catch {} }
+  };
   const load = conversation => {
     try {
-      if (statSync(path(conversation)).size > MAX_QUEUE_BYTES + 1024) throw new Error('too large');
-      return JSON.parse(readFileSync(path(conversation), 'utf8'));
+      const stat = lstatSync(path(conversation));
+      if (!stat.isFile() || stat.size > MAX_QUEUE_BYTES + 1024) throw new Error('not a queue file');
+      const doc = JSON.parse(readFileSync(path(conversation), 'utf8'));
+      if (!doc || typeof doc !== 'object') throw new Error('not a queue');
+      return doc;
     } catch (error) { if (error.code === 'ENOENT') return null; throw new Error(`${path(conversation)} is damaged; move it away to use the queue here`); }
   };
   const store = (conversation, items) => {
-    if (items.length) { mkdirSync(dir, { recursive: true, mode: 0o700 }); atomic(path(conversation), { instance, items }); }
+    if (items.length) atomic(path(conversation), { instance, items });
     else { try { unlinkSync(path(conversation)); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
     saved = items.length > 0;
   };
   return {
-    read(conversation) {
+    read: conversation => locked(conversation, () => {
       const doc = load(conversation);
       if (!doc) return [];
       try {
         for (const item of doc.items) {
-          if (!/^[a-zA-Z0-9_-]{8,80}$/.test(item.id) || !Number.isSafeInteger(item.version) || item.version < 1 || !Array.isArray(item.command.images) || !Array.isArray(item.command.attachments) || item.text.trimStart().startsWith('/')) throw new Error('invalid item');
+          if (typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(item.id) || !Number.isSafeInteger(item.version) || item.version < 1 || !Array.isArray(item.command.images) || !Array.isArray(item.command.attachments) || item.text.trimStart().startsWith('/')) throw new Error('invalid item');
           promptContent({ ...item.command, text: item.text }, true);
         }
         if (new Set(doc.items.map(item => item.id)).size !== doc.items.length) throw new Error('repeated id');
@@ -562,12 +580,12 @@ export function fileQueueMemory(dir, instance) {
       } catch { throw new Error(`${path(conversation)} is damaged; move it away to use the queue here`); }
       store(conversation, doc.items);
       return doc.items;
-    },
-    write(conversation, items) {
+    }),
+    write: (conversation, items) => locked(conversation, () => {
       const doc = load(conversation);
       if (doc ? doc.instance !== instance : saved) throw new Error('another chat has this conversation open, or its saved queue is damaged');
       store(conversation, items);
-    },
+    }),
   };
 }
 
