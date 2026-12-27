@@ -9,7 +9,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, renameSync, readFileSync, lstatSync, chmodSync, unlinkSync, rmdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, renameSync, readFileSync, readdirSync, lstatSync, chmodSync, unlinkSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
@@ -445,6 +445,7 @@ export class AcpChat {
         // Also queue behind messages held by a turn that just failed or stopped.
         if (c.delivery === 'followUp' && (!idle || this.followups.length)) {
           this.saveQueue([...this.followups, { id: c.request_id, version: 1, text: c.text, command: { images: c.images ?? [], attachments: c.attachments ?? [] } }]);
+          if (stopping) this.queuePaused = true; // Stop had nothing to pause yet
         } else {
           if (this.waiting) return reject('Answer the question first, then send your message.');
           if (stopping) return reject('Antigravity is stopping. Try again in a moment.');
@@ -529,6 +530,11 @@ export function fileModelMemory(dir) {
   };
 }
 
+function processAlive(pid) {
+  if (!(pid > 0)) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
+}
+
 // Keeps each conversation's queued messages in a private file named after it,
 // so a restart or a trip to the agy terminal UI does not lose them. The newest
 // chat to open a conversation owns its file; an older one that is still running
@@ -538,19 +544,28 @@ export function fileQueueMemory(dir, instance) {
   const path = conversation => join(dir, `${conversation}.json`);
   let saved = false; // this chat has messages on disk
   // Checking the owner and changing the file must be one step across chats.
-  // The lock is held for one small file write, so an old one is a leftover.
+  // The lock is a folder holding one file named after its owner's process. It
+  // is moved into place whole, and a folder that is not empty can be neither
+  // replaced nor removed, so nobody can take or drop a lock they don't hold.
   const locked = (conversation, work) => {
-    const lock = join(dir, `${conversation}.lock`);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    for (let tries = 0; ; tries++) {
-      try { mkdirSync(lock); break; } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-        try { if (Date.now() - lstatSync(lock).mtimeMs > 10000) { rmdirSync(lock); continue; } } catch {}
-        if (tries >= 50) throw new Error('the saved queue is busy; try again');
+    const lock = join(dir, `${conversation}.lock`), token = `${process.pid}-${randomUUID()}`, stage = join(dir, `${token}.tmp`);
+    const drop = (folder, name) => { try { unlinkSync(join(folder, name)); } catch {} try { rmdirSync(folder); } catch {} };
+    mkdirSync(stage, { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(join(stage, token), '', { mode: 0o600 });
+      for (let tries = 0; ; tries++) {
+        try { renameSync(stage, lock); break; } catch (error) {
+          if (!['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+          if (tries >= 50) throw new Error('the saved queue is busy; try again');
+        }
+        // Clear a lock whose process is gone.
+        let names = []; try { names = readdirSync(lock); } catch {}
+        for (const name of names) if (!processAlive(Number.parseInt(name, 10))) drop(lock, name);
+        if (!names.length) try { rmdirSync(lock); } catch {}
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
       }
-    }
-    try { return work(); } finally { try { rmdirSync(lock); } catch {} }
+    } catch (error) { drop(stage, token); throw error; }
+    try { return work(); } finally { drop(lock, token); }
   };
   const load = conversation => {
     try {

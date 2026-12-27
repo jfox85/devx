@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readdirSync, utimesSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpChat, AcpConnection, fileModelMemory, fileQueueMemory } from './acp-bridge.mjs';
@@ -544,9 +545,11 @@ test('the queue survives a restart, paused, and is never sent twice', async () =
 
     // A lock left by a killed chat is cleared; a fresh one is respected.
     const lock = join(queues, file.replace('.json', '.lock')), memory = fileQueueMemory(queues, 'run-x');
-    mkdirSync(lock); utimesSync(lock, new Date(0), new Date(0));
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    mkdirSync(lock); writeFileSync(join(lock, `${dead}-x`), '');
     assert.deepEqual(memory.read(SESSION.sessionId), []);
-    mkdirSync(lock);
+    assert.deepEqual(readdirSync(queues), []);
+    mkdirSync(lock); writeFileSync(join(lock, `${process.pid}-x`), '');
     assert.throws(() => memory.write(SESSION.sessionId, []), /busy/);
     rmSync(lock, { recursive: true });
 
@@ -562,6 +565,32 @@ test('the queue survives a restart, paused, and is never sent twice', async () =
     assert.deepEqual(newer.prompts.texts(), ['shared']);
     assert.equal(older.cmd('queue_resume').state, 'accepted');
     assert.deepEqual(older.prompts.texts(), ['go'], 'nor after the newer one sent it');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('chats in several processes never send the same saved message', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-race-'));
+  try {
+    const ids = Array.from({ length: 40 }, (_, i) => uuid(5000 + i));
+    fileQueueMemory(dir, 'seed').write('conv', ids.map(id => ({ id, version: 1, text: 'x', command: { images: [], attachments: [] } })));
+    // A lock left by a killed process, which all of them find at once.
+    mkdirSync(join(dir, 'conv.lock')); writeFileSync(join(dir, 'conv.lock', `${spawnSync(process.execPath, ['-e', '']).pid}-x`), '');
+    // Each repeatedly takes the queue over and sends until it is taken away.
+    const worker = `import { fileQueueMemory } from ${JSON.stringify(new URL('./acp-bridge.mjs', import.meta.url).href)};
+      for (let n = 0; n < 400; n++) {
+        const memory = fileQueueMemory(${JSON.stringify(dir)}, process.pid + '-' + n);
+        try { let items = memory.read('conv'); if (!items.length) break;
+          while (items.length) { const [item, ...rest] = items; memory.write('conv', rest); console.log(item.id); items = rest; if (Math.random() < 0.3) break; }
+        } catch (error) { if (!/busy|another chat/.test(error.message)) throw error; }
+      }`;
+    const runs = await Promise.all(Array.from({ length: 4 }, () => new Promise(resolve => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', worker]); let out = '', err = '';
+      child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { err += d; });
+      child.on('close', code => resolve({ code, out, err }));
+    })));
+    for (const run of runs) assert.equal(run.code, 0, run.err);
+    assert.deepEqual(runs.flatMap(run => run.out.split('\n').filter(Boolean)).sort(), ids, 'each message exactly once');
+    assert.deepEqual(readdirSync(dir), [], 'nothing is left behind');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -583,6 +612,17 @@ test('a late follow-up waits behind a held queue, and resume waits for stop and 
   cmd('queue_resume');
   await prompts.end();
   assert.deepEqual(prompts.texts(), ['first', 'one', 'two']);
+});
+
+test('a message queued after Stop stays paused even if the turn ends normally', async () => {
+  const { chat, acp, cmd } = await started();
+  const prompts = holdPrompts(acp);
+  cmd('send', { text: 'first' });
+  cmd('stop', { run_id: chat.snapshot().run_id });
+  assert.equal(cmd('send', { text: 'later', delivery: 'followUp' }).state, 'accepted');
+  await prompts.end('end_turn');
+  assert.deepEqual(prompts.texts(), ['first']);
+  assert.equal(chat.snapshot().queue_paused, true);
 });
 
 test('a queue that cannot be saved refuses the message', async () => {
