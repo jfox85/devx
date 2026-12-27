@@ -15,12 +15,12 @@ func TestAgyChatArgs(t *testing.T) {
 	if err != nil || !o.continueLatest || !o.yolo {
 		t.Fatalf("parse = %+v, %v", o, err)
 	}
-	got := strings.Join(agyChatBridgeArgs("/b.mjs", "agy", "", "/h", "/m", "", o), " ")
-	if got != "/b.mjs --agy agy --handoff-file /h --model-dir /m --devx "+devxExecutable()+" --agy-arg --dangerously-skip-permissions --continue" {
+	got := strings.Join(agyChatBridgeArgs("/b.mjs", "agy", "", "/h", "/m", "/q", "", o), " ")
+	if got != "/b.mjs --agy agy --handoff-file /h --model-dir /m --queue-dir /q --devx "+devxExecutable()+" --agy-arg --dangerously-skip-permissions --continue" {
 		t.Fatalf("args = %s", got)
 	}
 	// After a terminal hand-off the chat resumes that exact conversation.
-	got = strings.Join(agyChatBridgeArgs("/b.mjs", "agy", "conv-1", "/h", "/m", "claude-opus-5-5-low", o), " ")
+	got = strings.Join(agyChatBridgeArgs("/b.mjs", "agy", "conv-1", "/h", "/m", "/q", "claude-opus-5-5-low", o), " ")
 	if !strings.HasSuffix(got, "--model claude-opus-5-5-low --conversation conv-1") || strings.Contains(got, "--continue") {
 		t.Fatalf("args = %s", got)
 	}

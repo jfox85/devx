@@ -982,7 +982,7 @@
     <section aria-label="Queued messages" class="shrink-0 px-4 py-2 border-t border-white/10 text-[13px] max-h-[45vh] overflow-auto">
       <details bind:open={queueOpen}>
         <summary class="min-h-[44px] flex items-center justify-between cursor-pointer"><span>Queued messages ({followups.length})</span><span class="text-gray-400">{snap.queue_paused?'Paused':'After this turn'} ▾</span></summary>
-        <p class="text-gray-400 pb-2">Follow-ups wait here until Pi is ready. You can edit them before they start. Stopping Pi also pauses this queue.</p>
+        <p class="text-gray-400 pb-2">Follow-ups wait here until {agentLabel} is ready. You can edit them before they start. Stopping {agentLabel} also pauses this queue.</p>
         {#if snap.queue_paused}<div class="flex items-center gap-3 mb-2"><span role="status">Queue paused</span><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/15" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.resumeQueue()}>Resume queue</button></div>{/if}
         {#each followups as queued,index (queued.id)}
           <article aria-label={'Queued message '+(index+1)} class="py-3 border-t border-white/10">
@@ -1045,7 +1045,7 @@
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
-  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400">While Pi works</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300" disabled={!s.canStop} on:click={()=>chat.stop()}>Stop</button></div>{/if}
+  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400">While {agentLabel} works</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300" disabled={!s.canStop} on:click={()=>chat.stop()}>Stop</button></div>{/if}
 
   <!-- Composer -->
   <form
