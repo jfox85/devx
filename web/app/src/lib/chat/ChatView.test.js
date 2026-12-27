@@ -109,7 +109,7 @@ describe('expanded ChatView', () => {
 })
 
 describe('Antigravity ChatView', () => {
-  const capabilities={commands:true,questions:true,queue:false,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
+  const capabilities={commands:true,questions:true,queue:true,queue_edit:true,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
   const catalog={...BINDING,agent_version:'Antigravity 1.6.0',commands:[{name:'mode',description:'Switch agent mode',native:true,source:'devx'}],models:[{provider:'agy',id:'gemini-4-neon-high',name:'Gemini 4 Neon (High)'}],thinking_levels:[]}
   it('labels the agent, answers a permission prompt and hides Pi-only controls',async()=>{
     const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
@@ -123,10 +123,43 @@ describe('Antigravity ChatView', () => {
     allow.click();flushSync()
     buttonByText(target,'Choose').click();await flush()
     expect(fetchFn.calls.find(call=>call.method==='POST').body).toMatchObject({action:'answer',prompt_id:'prompt-one',value:'Allow'})
-    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:3,capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}));await flush()
+  })
+  it('queues or redirects a message while agy works',async()=>{
+    const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    const running={agent:'agy',capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}
+    const sends=()=>fetchFn.calls.filter(call=>call.method==='POST').map(call=>[call.body.text,call.body.delivery])
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:3}));await flush()
     type(byLabel(target,'Message Antigravity'),'follow up')
-    // No follow-up queue for agy: a busy agent offers Stop, never Queue.
-    expect(buttonByText(target,'Queue')).toBeFalsy()
+    const delivery=byLabel(target,'Message delivery')
+    expect(delivery.closest('div').textContent).toContain('While working')
+    buttonByText(target,'Queue').click();await flush()
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:4,queued_followups:[{id:'queued-1',version:1,text:'follow up',status:'queued',image_count:0,text_attachment_count:0}]}));await flush()
+    expect(byLabel(target,'Queued messages').textContent).toContain('until Antigravity is ready')
+    type(byLabel(target,'Message Antigravity'),'change of plan')
+    const select=byLabel(target,'Message delivery')
+    select.value='steer';select.dispatchEvent(new Event('change',{bubbles:true}));flushSync()
+    buttonByText(target,'Redirect').click();await flush()
+    expect(sends()).toEqual([['follow up','followUp'],['change of plan','steer']])
+  })
+  it('offers only what Antigravity accepts while it works, and keeps Resume in view',async()=>{
+    const {target,ES}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    const running={agent:'agy',capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:3}));await flush()
+    type(byLabel(target,'Message Antigravity'),'/mode plan')
+    expect(target.querySelector('button.composer-send').disabled).toBe(true)
+    expect(target.textContent).toContain('Commands are available when Antigravity is idle')
+    type(byLabel(target,'Message Antigravity'),'change of plan')
+    const select=byLabel(target,'Message delivery')
+    select.value='steer';select.dispatchEvent(new Event('change',{bubbles:true}));flushSync()
+    expect(target.querySelector('button.composer-send').disabled).toBe(false)
+    buttonByText(target,'Stop').click();await flush()
+    expect(target.querySelector('button.composer-send').disabled).toBe(true)
+    const queued=[{id:'queued-1',version:1,text:'later',status:'queued',image_count:0,text_attachment_count:0}]
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:4,capabilities,state:'idle',queued_followups:queued,queue_paused:true,queue_error:'It was not sent.'}));await flush()
+    const resume=buttonByText(target,'Resume queue')
+    expect(resume.closest('details')).toBeNull()
+    expect(resume.disabled).toBe(false)
+    expect(target.textContent).not.toContain('Check Terminal before repeating')
   })
   it('turns local file links into previews and never into raw file:// hrefs',async()=>{
     const {target,ES}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))

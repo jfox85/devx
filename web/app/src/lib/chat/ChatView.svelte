@@ -224,9 +224,14 @@
     ? 'Waiting for a live connection'
     : waiting ? (inlineQuestion ? 'Answer the question above to continue' : 'Answer '+agentLabel+' in the terminal first')
     : preparing ? 'Preparing attachments…'
+    : s.pending?.status==='unknown' ? 'Resolve the previous message first'
+    : s.tooLong ? 'Message is over 64 KiB'
+    : s.busyReason==='command' ? 'Commands are available when '+agentLabel+' is idle'
+    : s.busyReason==='stopping' ? agentLabel+' is stopping. Queue the message, or wait a moment.'
+    : s.busyReason==='switching' ? agentLabel+' is applying a change…'
+    : running && !isPi && queueInsteadOfStop && s.delivery==='steer' ? agentLabel+' sees this after its current tool call'
     : running ? (flags.queue ? 'Queue a follow-up or redirect '+agentLabel+' now.' : agentLabel+' is working')
     : s.pending ? 'Resolve the previous message first'
-    : s.tooLong ? 'Message is over 64 KiB'
     : s.promptHistoryIndex>=0 ? 'History '+(s.promptHistoryIndex+1)+' of '+(s.promptHistory?.length || 0)+' · Esc restores your draft' : ''
 
   // Keep the view pinned to the newest message unless the reader scrolled up.
@@ -980,10 +985,10 @@
   {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure {agentLabel} finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
   {#if flags.queue_edit && (followups.length || queueEdit)}
     <section aria-label="Queued messages" class="shrink-0 px-4 py-2 border-t border-white/10 text-[13px] max-h-[45vh] overflow-auto">
+      {#if snap.queue_paused}<div class="flex items-center gap-3"><span role="status" class="text-amber-200">Queue paused</span><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/15 disabled:opacity-40" disabled={!s.connected || !!s.controlPending || (!isPi && running)} on:click={()=>chat.resumeQueue()}>Resume queue</button></div>{/if}
       <details bind:open={queueOpen}>
-        <summary class="min-h-[44px] flex items-center justify-between cursor-pointer"><span>Queued messages ({followups.length})</span><span class="text-gray-400">{snap.queue_paused?'Paused':'After this turn'} ▾</span></summary>
-        <p class="text-gray-400 pb-2">Follow-ups wait here until Pi is ready. You can edit them before they start. Stopping Pi also pauses this queue.</p>
-        {#if snap.queue_paused}<div class="flex items-center gap-3 mb-2"><span role="status">Queue paused</span><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/15" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.resumeQueue()}>Resume queue</button></div>{/if}
+        <summary class="min-h-[44px] flex items-center justify-between cursor-pointer"><span>Queued messages ({followups.length})</span><span class={snap.queue_paused?'text-amber-200':'text-gray-400'}>{snap.queue_paused?'Paused':'After this turn'} ▾</span></summary>
+        <p class="text-gray-400 pb-2">Follow-ups wait here until {agentLabel} is ready. You can edit them before they start. Stopping {agentLabel} also pauses this queue.</p>
         {#each followups as queued,index (queued.id)}
           <article aria-label={'Queued message '+(index+1)} class="py-3 border-t border-white/10">
             <p class="text-gray-400">{index+1} · {queued.status==='queued'?'Queued':queued.status==='dispatching'?'Starting · cannot edit':'Delivery uncertain · check Terminal'}</p>
@@ -1010,7 +1015,7 @@
       {/if}
     </section>
   {/if}
-  {#if snap?.queue_error}<p role="alert" class="shrink-0 px-4 py-2 text-[13px] text-amber-200">{snap.queue_error} Check Terminal before repeating an uncertain message.</p>{/if}
+  {#if snap?.queue_error}<p role="alert" class="shrink-0 px-4 py-2 text-[13px] text-amber-200">{snap.queue_error}{isPi ? ' Check Terminal before repeating an uncertain message.' : ''}</p>{/if}
   {#if snap?.native_pending}<p class="shrink-0 px-4 py-2 text-[13px] text-gray-400">Pi also has pending input. Manage messages queued in Terminal there.</p>{/if}
   {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Redirect delivery ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'}</span><br />{queued.text}</p>{/each}</details>{/if}
   {#if s.attachments.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each s.attachments as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
@@ -1045,7 +1050,7 @@
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
-  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400">While Pi works</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300" disabled={!s.canStop} on:click={()=>chat.stop()}>Stop</button></div>{/if}
+  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400 shrink-0">While working</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300 disabled:opacity-40" disabled={!s.canStop} on:click={()=>chat.stop()}>{s.stopping?'Stopping…':'Stop'}</button></div>{/if}
 
   <!-- Composer -->
   <form

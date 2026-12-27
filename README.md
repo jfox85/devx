@@ -336,8 +336,12 @@ reopens the worktree's latest agy conversation, history included. Only one proce
 owns the conversation at a time: press `t` in the pane to switch to the agy
 terminal UI on the same conversation, and quit it to return to Chat. Press `q` to
 quit. Chat needs Node.js on PATH. It works for host sessions only; container
-sessions run the agy terminal UI instead. Pi-only features (follow-up queue,
-thinking-level picker, subagents panel) are hidden for agy. Choose the model's
+sessions run the agy terminal UI instead. While agy works, pick what a new message
+does: **Queue follow-up** holds it until the turn ends (you can edit or remove it
+under Queued messages), and **Redirect now** hands it to agy mid-turn. A tool
+call already under way still finishes, and agy may start one more before it reacts. Stop, a failed turn or a restart pauses the
+queue; press Resume queue to go on. Pi-only features (thinking-level picker,
+subagents panel) are hidden for agy. Choose the model's
 effort level by picking a High, Medium or Low model. To switch models, click the
 model name at the top of the chat; it lists everything `agy models` does, Claude
 models included. The chat keeps that model when it is reopened.

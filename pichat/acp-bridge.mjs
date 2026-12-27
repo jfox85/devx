@@ -9,13 +9,16 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, renameSync, readFileSync, readdirSync, lstatSync, chmodSync, unlinkSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
 const MAX_TOOL_TEXT = 8192;
 const MAX_MESSAGES = 200;
 const MAX_SNAPSHOT = 3 * 1024 * 1024;
+const MAX_QUEUE_ITEMS = 50;
+const MAX_QUEUE_TEXT = 512 * 1024;
+const MAX_QUEUE_BYTES = 8 * 1024 * 1024;
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 export const HANDOFF_EXIT = 10;
 
@@ -42,8 +45,7 @@ function fitMessages(object, limit = MAX_SNAPSHOT) {
 }
 function atomic(path, value) {
   const temp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
-  try { renameSync(temp, path); } finally { try { unlinkSync(temp); } catch {} }
+  try { writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' }); renameSync(temp, path); } finally { try { unlinkSync(temp); } catch {} }
 }
 const textOfContent = c => c?.type === 'text' ? c.text ?? '' : c?.type === 'resource_link' ? (c.uri ?? '') : c?.type === 'image' ? '[Image]' : '';
 function toolOutput(update) {
@@ -55,7 +57,7 @@ function toolOutput(update) {
   return '';
 }
 function fingerprint(c) {
-  return createHash('sha256').update(JSON.stringify([c.action, c.text ?? '', c.run_id ?? '', c.prompt_id ?? '', c.value ?? null, c.provider ?? '', c.model_id ?? '', (c.images ?? []).map(i => [i?.mimeType, i?.data]), (c.attachments ?? []).map(f => [f?.name, f?.mimeType, f?.text])])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([c.action, c.text ?? '', c.run_id ?? '', c.prompt_id ?? '', c.value ?? null, c.provider ?? '', c.model_id ?? '', c.delivery ?? '', c.queue_id ?? '', c.expected_version ?? null, (c.images ?? []).map(i => [i?.mimeType, i?.data]), (c.attachments ?? []).map(f => [f?.name, f?.mimeType, f?.text])])).digest('hex');
 }
 function promptContent(c, allowImages) {
   if (typeof c.text !== 'string' || Buffer.byteLength(c.text) > 65536) throw new Error('Message text must be at most 64 KiB');
@@ -75,6 +77,10 @@ function promptContent(c, allowImages) {
   }
   if (!text.trim() && !images.length) throw new Error('Add a message or attachment');
   return { prompt: out, display: text };
+}
+
+function checkQueueLimits(items) {
+  if (items.length > MAX_QUEUE_ITEMS || items.reduce((n, item) => n + Buffer.byteLength(item.text), 0) > MAX_QUEUE_TEXT || Buffer.byteLength(JSON.stringify(items)) > MAX_QUEUE_BYTES) throw new Error('The queue is full (50 messages, 512 KiB of text, or 8 MiB with attachments)');
 }
 
 // Newline-delimited JSON-RPC 2.0 peer over a child process's stdio.
@@ -120,8 +126,12 @@ export class AcpConnection {
 }
 
 export class AcpChat {
-  constructor({ instance, onChange = () => {}, log = () => {}, onPermissionChange = () => {}, modelMemory = { read: () => '', write: () => {} } }) {
+  constructor({ instance, onChange = () => {}, log = () => {}, onPermissionChange = () => {}, modelMemory = { read: () => '', write: () => {} }, queueMemory = { read: () => [], write: () => {} } }) {
     this.modelMemory = modelMemory; this.chosenModel = '';
+    // Messages waiting for the current turn to end, oldest first. An item
+    // leaves the saved queue before it is sent, so it is never sent twice.
+    this.queueMemory = queueMemory; this.followups = []; this.queuePaused = false; this.queueError = ''; this.closed = false;
+    this.openPrompts = 0; // session/prompt requests agy has not answered yet
     this.instance = instance; this.onChange = onChange; this.log = log; this.onPermissionChange = onPermissionChange; this.permissionShown = false;
     this.revision = 0; this.historyGeneration = 0; this.messages = []; this.seq = 0;
     this.sessionId = null; this.runId = null; this.activity = null; this.waiting = null; this.permission = null;
@@ -193,8 +203,35 @@ export class AcpChat {
     }
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(this.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
     await this.restoreModel(model);
+    this.restoreQueue();
     this.changed();
   }
+  // Messages left by an earlier run of this chat come back paused: the owner
+  // decides whether they still make sense.
+  restoreQueue() {
+    try { this.followups = this.queueMemory.read(this.sessionId); }
+    catch (error) { this.followups = []; this.queueError = `Saved queued messages could not be read: ${error.message}.`; this.log(this.queueError); }
+    this.queuePaused = this.followups.length > 0;
+  }
+  // Saves the queue, then adopts it; throws and changes nothing if it cannot be saved.
+  saveQueue(items) {
+    checkQueueLimits(items);
+    try { this.queueMemory.write(this.sessionId, items); } catch (error) { throw new Error(`Could not save the queue: ${error.message}`); }
+    this.followups = items; this.queueError = '';
+    if (!items.length) this.queuePaused = false;
+  }
+  pauseQueue() { if (this.followups.length) this.queuePaused = true; }
+  drainQueue() {
+    if (this.closed || this.queuePaused || !this.followups.length || this.runId || this.waiting || this.controlPending) return;
+    const [item, ...rest] = this.followups;
+    try {
+      const content = promptContent({ ...item.command, text: item.text }, this.promptImages);
+      this.saveQueue(rest);
+      this.deliver(item.id, content);
+    } catch (error) { this.queuePaused = true; this.queueError = `The next queued message was not sent: ${error.message}. Edit or remove it, or resume the queue to try again.`; }
+  }
+  // Stops the queue for good: this process is exiting.
+  close() { this.closed = true; }
   message(id) { return this.messages.find(m => m.id === id); }
   push(message) { this.messages.push(message); return message; }
   appendText(role, id, text) {
@@ -279,8 +316,10 @@ export class AcpChat {
       state: this.waiting ? 'waiting' : this.runId || this.controlPending ? 'running' : 'idle', run_id: this.runId ?? undefined,
       model: this.currentModel ? `agy/${this.currentModel}` : '', messages: visible,
       ...(this.waiting ? { waiting: { ...this.waiting } } : {}), ...(truncated ? { truncated: true } : {}),
-      capabilities: { commands: true, questions: true, queue: false, models: this.models.length > 0, thinking: false, history: true, images: this.promptImages, text_attachments: true, queue_edit: false, runtime_updates: false, subagents: false, image_previews: true },
+      capabilities: { commands: true, questions: true, queue: true, models: this.models.length > 0, thinking: false, history: true, images: this.promptImages, text_attachments: true, queue_edit: true, runtime_updates: false, subagents: false, image_previews: true },
       history_generation: this.historyGeneration, catalog_revision: this.catalogRevision,
+      queued_followups: this.followups.map(({ id, version, text, command }) => ({ id, version, text, status: 'queued', image_count: command.images.length, text_attachment_count: command.attachments.length })),
+      queue_paused: this.queuePaused, ...(this.queueError ? { queue_error: this.queueError } : {}),
     };
     if (snapshot.state !== 'idle') snapshot.activity = this.messages.some(m => m.role === 'tool' && m.streaming) ? 'working' : this.activity ?? 'working';
     fitMessages(snapshot);
@@ -316,28 +355,52 @@ export class AcpChat {
     if (!image) throw fail(404, 'Image is unavailable');
     return { instance: this.instance, session_id: this.sessionId, history_generation: this.historyGeneration, message_id: query.message_id, index: query.index, mime_type: image.mimeType, data: image.data };
   }
-  receipt(id) { return this.receipts.get(id)?.receipt; }
+  receipt(id) { return this.receipts.get(id)?.receipt ?? (this.followups.some(i => i.id === id) ? { request_id: id, state: 'accepted' } : undefined); }
   record(c, state, error, result) {
     const receipt = { request_id: c.request_id, state, ...(error ? { error } : {}), ...(result ? { result } : {}) };
     this.receipts.set(c.request_id, { fingerprint: fingerprint(c), receipt });
     if (this.receipts.size > 2000) this.receipts.delete(this.receipts.keys().next().value);
     return receipt;
   }
+  // Shows a user message in the conversation and sends it to agy.
+  deliver(requestId, { prompt, display }) {
+    const images = prompt.filter(part => part.type === 'image');
+    const id = `u:${requestId}`;
+    this.push({ id, role: 'user', text: display, ...(images.length ? { images: images.map((image, index) => ({ index, mime_type: image.mimeType })) } : {}), timestamp: new Date().toISOString() });
+    if (images.length) {
+      this.sentImages.set(id, images);
+      if (this.sentImages.size > 50) this.sentImages.delete(this.sentImages.keys().next().value);
+    }
+    this.runPrompt(prompt);
+  }
+  // A prompt sent while a turn runs steers that turn: agy answers the earlier
+  // request at once with end_turn and carries on under the new one. So the run
+  // keeps its id and ends only when no request is left open.
   runPrompt(prompt) {
-    const runId = randomUUID();
-    this.runId = runId; this.activity = 'working';
-    this.acp.request('session/prompt', { sessionId: this.sessionId, prompt }).then(result => {
-      if (result?.stopReason === 'cancelled') this.push({ id: `a:${++this.seq}`, role: 'assistant', text: '[Stopped]', timestamp: new Date().toISOString() });
-      else if (result?.stopReason && result.stopReason !== 'end_turn') this.push({ id: `a:${++this.seq}`, role: 'assistant', text: `[Turn ended: ${result.stopReason}]`, error: result.stopReason === 'refusal', timestamp: new Date().toISOString() });
-    }, error => {
-      this.push({ id: `a:${++this.seq}`, role: 'assistant', text: `Antigravity error: ${error.message}`, error: true, timestamp: new Date().toISOString() });
-    }).finally(() => {
-      if (this.runId !== runId) return;
+    const runId = this.runId ?? randomUUID();
+    this.runId = runId; this.activity = 'working'; this.openPrompts++;
+    const note = (text, error = false) => this.push({ id: `a:${++this.seq}`, role: 'assistant', text, error, timestamp: new Date().toISOString() });
+    this.acp.request('session/prompt', { sessionId: this.sessionId, prompt }).then(
+      result => this.promptEnded(result?.stopReason ?? 'end_turn', note),
+      error => this.promptEnded('error', () => note(`Antigravity error: ${error.message}`, true)));
+  }
+  // Handles one answered prompt in a single step, so two answered together
+  // cannot both look like the last one.
+  promptEnded(reason, note) {
+    const last = --this.openPrompts === 0;
+    // A turn that did not finish normally holds the queue, so waiting
+    // messages are not spent on the same failure.
+    if (reason !== 'end_turn') this.pauseQueue();
+    if (reason === 'error') note();
+    else if (reason === 'cancelled') { if (last) note('[Stopped]'); } // once per run
+    else if (reason !== 'end_turn') note(`[Turn ended: ${reason}]`, reason === 'refusal');
+    if (last) {
       this.runId = null; this.activity = null;
       for (const m of this.messages) if (m.streaming) m.streaming = false;
       this.settlePermission(null);
-      this.changed();
-    });
+      this.drainQueue();
+    }
+    this.changed();
   }
   async newConversation(cwd) {
     const chosen = this.chosenModel;
@@ -345,7 +408,7 @@ export class AcpChat {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(created?.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
     this.sessionId = created.sessionId; this.applySession(created);
     this.messages = []; this.tools.clear(); this.sentImages.clear(); this.title = ''; this.historyGeneration++; this.catalogRevision++;
-    this.chosenModel = '';
+    this.chosenModel = ''; this.queueError = '';
     this.changed(); // publish the new conversation id before waiting on agy again
     await this.restoreModel(chosen);
   }
@@ -366,26 +429,52 @@ export class AcpChat {
     let fp; try { fp = fingerprint(c); } catch { return reject('Invalid command'); }
     const previous = this.receipts.get(c.request_id);
     if (previous) return previous.fingerprint === fp ? previous.receipt : reject('Request id was already used for a different command');
+    if (this.closed) return reject('Antigravity chat is closing. Nothing was sent.');
+    if (this.followups.some(i => i.id === c.request_id)) return reject('Request id already belongs to a queued message');
     const idle = !this.runId && !this.waiting && !this.controlPending;
+    const stopping = !!this.runId && this.cancelledRun === this.runId;
     try {
       if (c.action === 'send') {
-        if (c.delivery !== undefined) return reject('Antigravity chat cannot queue messages yet. Wait until it finishes, or stop it.');
+        if (c.delivery !== undefined && !['steer', 'followUp'].includes(c.delivery)) return reject('Invalid delivery mode');
         if (c.text.trimStart().startsWith('/')) return reject('Use the command action for slash commands');
-        if (!idle) return reject('Antigravity is busy. Wait until it finishes, or stop it.');
-        const { prompt, display } = promptContent(c, this.promptImages);
-        const images = prompt.filter(part => part.type === 'image');
-        const id = `u:${c.request_id}`;
-        this.push({ id, role: 'user', text: display, ...(images.length ? { images: images.map((image, index) => ({ index, mime_type: image.mimeType })) } : {}), timestamp: new Date().toISOString() });
-        if (images.length) {
-          this.sentImages.set(id, images);
-          if (this.sentImages.size > 50) this.sentImages.delete(this.sentImages.keys().next().value);
+        if (!idle && c.delivery === undefined) return reject('Antigravity is busy. Queue the message, redirect it, or stop it.');
+        // A mode, model or conversation switch takes a moment and may change
+        // which conversation this would reach.
+        if (this.controlPending) return reject('Antigravity is applying a change. Try again in a moment.');
+        const content = promptContent(c, this.promptImages);
+        // Also queue behind messages held by a turn that just failed or stopped.
+        if (c.delivery === 'followUp' && (!idle || this.followups.length)) {
+          this.saveQueue([...this.followups, { id: c.request_id, version: 1, text: c.text, command: { images: c.images ?? [], attachments: c.attachments ?? [] } }]);
+          if (stopping) this.queuePaused = true; // Stop had nothing to pause yet
+        } else {
+          if (this.waiting) return reject('Answer the question first, then send your message.');
+          if (stopping) return reject('Antigravity is stopping. Try again in a moment.');
+          this.deliver(c.request_id, content);
         }
-        this.runPrompt(prompt);
+        const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
+      }
+      if (c.action === 'queue_resume') {
+        if (!this.queuePaused) return reject('The queue is not paused');
+        if (stopping || this.controlPending) return reject('Antigravity is still stopping or applying a change. Try again in a moment.');
+        this.queuePaused = false; this.queueError = '';
+        this.drainQueue();
+        const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
+      }
+      if (c.action === 'queue_update' || c.action === 'queue_remove') {
+        const item = this.followups.find(i => i.id === c.queue_id);
+        if (!item || item.version !== c.expected_version) return reject('The queued message changed or has already left the queue.');
+        if (c.action === 'queue_remove') this.saveQueue(this.followups.filter(i => i !== item));
+        else {
+          promptContent({ ...item.command, text: c.text }, this.promptImages);
+          if (c.text.trimStart().startsWith('/')) return reject('Queued messages cannot be slash commands');
+          this.saveQueue(this.followups.map(i => i === item ? { ...item, text: c.text, version: item.version + 1 } : i));
+        }
         const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
       }
       if (c.action === 'stop') {
         if (!c.run_id || c.run_id !== this.runId) return reject('That run has already ended.');
         this.cancelledRun = this.runId;
+        this.pauseQueue();
         this.settlePermission(null);
         this.acp.notify('session/cancel', { sessionId: this.sessionId });
         const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
@@ -415,6 +504,7 @@ export class AcpChat {
           return this.control(c, () => this.acp.request('session/set_mode', { sessionId: this.sessionId, modeId: mode.id }), receipt => { this.currentMode = mode.id; receipt.result = { text: `Mode: ${mode.name}` }; });
         }
         if (name === 'new') {
+          if (this.followups.length) return reject('Send or remove the queued messages before starting a new conversation.');
           return this.control(c, () => this.newConversation(cwd), receipt => { receipt.result = { text: 'Started a new Antigravity conversation.' }; });
         }
         if (!this.commands.some(x => x.name === name)) return reject('This slash command needs the agy terminal or is unknown');
@@ -423,7 +513,6 @@ export class AcpChat {
         const receipt = this.record(c, 'accepted', undefined, { text: `Sent /${name} to Antigravity.` }); this.changed(); return receipt;
       }
       if (c.action === 'set_thinking') return reject('Pick a model with the effort you want (Low/Medium/High) instead.');
-      if (['queue_update', 'queue_remove', 'queue_resume'].includes(c.action)) return reject('Antigravity chat has no follow-up queue');
       return reject('Unsupported command');
     } catch (error) { return reject(String(error?.message ?? error)); }
   }
@@ -441,8 +530,82 @@ export function fileModelMemory(dir) {
   };
 }
 
+function processAlive(pid) {
+  if (!(pid > 0)) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
+}
+
+// Keeps each conversation's queued messages in a private file named after it,
+// so a restart or a trip to the agy terminal UI does not lose them. The newest
+// chat to open a conversation owns its file; an older one that is still running
+// can no longer change it, so it cannot send or drop the same messages. A file
+// that cannot be read is left alone for recovery.
+export function fileQueueMemory(dir, instance) {
+  const path = conversation => join(dir, `${conversation}.json`);
+  let saved = false; // this chat has messages on disk
+  // Checking the owner and changing the file must be one step across chats.
+  // The lock is a folder holding one file named after its owner's process. It
+  // is moved into place whole, and a folder that is not empty can be neither
+  // replaced nor removed, so nobody can take or drop a lock they don't hold.
+  const locked = (conversation, work) => {
+    const lock = join(dir, `${conversation}.lock`), token = `${process.pid}-${randomUUID()}`, stage = join(dir, `${token}.tmp`);
+    const drop = (folder, name) => { try { unlinkSync(join(folder, name)); } catch {} try { rmdirSync(folder); } catch {} };
+    mkdirSync(stage, { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(join(stage, token), '', { mode: 0o600 });
+      for (let tries = 0; ; tries++) {
+        try { renameSync(stage, lock); break; } catch (error) {
+          if (!['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES'].includes(error.code)) throw error;
+          if (tries >= 50) throw new Error('the saved queue is busy; try again');
+        }
+        // Clear a lock whose process is gone.
+        let names = []; try { names = readdirSync(lock); } catch {}
+        for (const name of names) if (!processAlive(Number.parseInt(name, 10))) drop(lock, name);
+        if (!names.length) try { rmdirSync(lock); } catch {}
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    } catch (error) { drop(stage, token); throw error; }
+    try { return work(); } finally { drop(lock, token); }
+  };
+  const load = conversation => {
+    try {
+      const stat = lstatSync(path(conversation));
+      if (!stat.isFile() || stat.size > MAX_QUEUE_BYTES + 1024) throw new Error('not a queue file');
+      const doc = JSON.parse(readFileSync(path(conversation), 'utf8'));
+      if (!doc || typeof doc !== 'object') throw new Error('not a queue');
+      return doc;
+    } catch (error) { if (error.code === 'ENOENT') return null; throw new Error(`${path(conversation)} is damaged; move it away to use the queue here`); }
+  };
+  const store = (conversation, items) => {
+    if (items.length) atomic(path(conversation), { instance, items });
+    else { try { unlinkSync(path(conversation)); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+    saved = items.length > 0;
+  };
+  return {
+    read: conversation => locked(conversation, () => {
+      const doc = load(conversation);
+      if (!doc) return [];
+      try {
+        for (const item of doc.items) {
+          if (typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(item.id) || !Number.isSafeInteger(item.version) || item.version < 1 || !Array.isArray(item.command.images) || !Array.isArray(item.command.attachments) || item.text.trimStart().startsWith('/')) throw new Error('invalid item');
+          promptContent({ ...item.command, text: item.text }, true);
+        }
+        if (new Set(doc.items.map(item => item.id)).size !== doc.items.length) throw new Error('repeated id');
+        checkQueueLimits(doc.items);
+      } catch { throw new Error(`${path(conversation)} is damaged; move it away to use the queue here`); }
+      store(conversation, doc.items);
+      return doc.items;
+    }),
+    write: (conversation, items) => locked(conversation, () => {
+      const doc = load(conversation);
+      if (doc ? doc.instance !== instance : saved) throw new Error('another chat has this conversation open, or its saved queue is damaged');
+      store(conversation, items);
+    }),
+  };
+}
+
 function parseArgs(argv) {
-  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '', devx: '', model: '', modelDir: '' };
+  const out = { agy: 'agy', agyArgs: [], continueLatest: false, conversation: '', handoffFile: '', devx: '', model: '', modelDir: '', queueDir: '' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--agy') out.agy = argv[++i];
@@ -453,6 +616,7 @@ function parseArgs(argv) {
     else if (a === '--devx') out.devx = argv[++i];
     else if (a === '--model') out.model = argv[++i];
     else if (a === '--model-dir') out.modelDir = argv[++i];
+    else if (a === '--queue-dir') out.queueDir = argv[++i];
     else throw new Error(`unknown argument ${a}`);
   }
   return out;
@@ -488,7 +652,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const event = waiting ? 'DevxPermissionWaiting' : 'DevxPermissionSettled';
     hookChain = hookChain.then(() => runHook(event));
   };
-  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission, ...(options.modelDir ? { modelMemory: fileModelMemory(options.modelDir) } : {}) });
+  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission, ...(options.modelDir ? { modelMemory: fileModelMemory(options.modelDir) } : {}), ...(options.queueDir ? { queueMemory: fileQueueMemory(options.queueDir, instance) } : {}) });
   const child = spawn(options.agy, ['acp', ...options.agyArgs], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
   let stderrTail = '';
   child.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-4000); });
@@ -500,7 +664,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // Wait for agy acp to exit (up to 5s) so it never overlaps the agy TUI that
   // a hand-off starts on the same conversation.
   const finish = code => {
-    if (exiting) return; exiting = true; cleanup();
+    if (exiting) return; exiting = true; chat.close(); cleanup();
     // Tell devx agy chat which model this conversation is on.
     if (options.handoffFile && chat.chosenModel) try { writeFileSync(options.handoffFile, `${chat.sessionId}\n${chat.chosenModel}`, { mode: 0o600 }); } catch {}
     if (process.stdin.isTTY) try { process.stdin.setRawMode(false); } catch {}
