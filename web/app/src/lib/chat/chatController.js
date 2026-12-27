@@ -24,7 +24,7 @@ import { createPromptHistory } from './promptHistory.js'
 import { createDraftStore, createPendingStore, createAttachmentStore } from './chatStorage.js'
 
 import { piChatFetch, PiChatEventSource } from '../piChatTransport.js'
-import { classifySlash } from './chatCommands.js'
+import { classifySlash, slashName } from './chatCommands.js'
 import { attachmentPayload, validateAttachments } from './chatAttachments.js'
 import { createMessageImageCache } from './chatImages.js'
 
@@ -146,11 +146,17 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const pending = s.pending
       ? { ...s.pending, instanceChanged: !!s.binding && s.pending.command.instance !== s.binding.instance }
       : null
+    // What the agy bridge refuses mid-turn: slash commands, a redirect once
+    // Stop was pressed, and anything while it switches model or conversation.
+    const busyAgy = snap?.agent === 'agy' && snap.state === 'running'
+    const stopRequested = s.stopping || (!!snap?.run_id && stopRequestedFor === snap.run_id)
+    const busyReason = !busyAgy ? '' : !snap.run_id ? 'switching' : slashName(s.draft) !== null ? 'command' : stopRequested && s.delivery === 'steer' ? 'stopping' : ''
     return {
       ...s,
       pending,
       tooLong,
-      canSend: live && !snap.waiting && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
+      busyReason,
+      canSend: !busyReason && live && !snap.waiting && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
       canStop: live && snap.state !== 'idle' && typeof snap.run_id === 'string' && snap.run_id !== ''
         && !s.stopping && stopRequestedFor !== snap.run_id,
     }

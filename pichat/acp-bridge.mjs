@@ -9,7 +9,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomUUID, randomBytes, timingSafeEqual, createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync, renameSync, readFileSync, chmodSync, unlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, renameSync, readFileSync, statSync, chmodSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_MESSAGE_TEXT = 64 * 1024;
@@ -45,8 +45,7 @@ function fitMessages(object, limit = MAX_SNAPSHOT) {
 }
 function atomic(path, value) {
   const temp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' });
-  try { renameSync(temp, path); } finally { try { unlinkSync(temp); } catch {} }
+  try { writeFileSync(temp, JSON.stringify(value), { mode: 0o600, flag: 'wx' }); renameSync(temp, path); } finally { try { unlinkSync(temp); } catch {} }
 }
 const textOfContent = c => c?.type === 'text' ? c.text ?? '' : c?.type === 'resource_link' ? (c.uri ?? '') : c?.type === 'image' ? '[Image]' : '';
 function toolOutput(update) {
@@ -78,6 +77,10 @@ function promptContent(c, allowImages) {
   }
   if (!text.trim() && !images.length) throw new Error('Add a message or attachment');
   return { prompt: out, display: text };
+}
+
+function checkQueueLimits(items) {
+  if (items.length > MAX_QUEUE_ITEMS || items.reduce((n, item) => n + Buffer.byteLength(item.text), 0) > MAX_QUEUE_TEXT || Buffer.byteLength(JSON.stringify(items)) > MAX_QUEUE_BYTES) throw new Error('The queue is full (50 messages, 512 KiB of text, or 8 MiB with attachments)');
 }
 
 // Newline-delimited JSON-RPC 2.0 peer over a child process's stdio.
@@ -212,7 +215,7 @@ export class AcpChat {
   }
   // Saves the queue, then adopts it; throws and changes nothing if it cannot be saved.
   saveQueue(items) {
-    if (items.length > MAX_QUEUE_ITEMS || items.reduce((n, item) => n + Buffer.byteLength(item.text), 0) > MAX_QUEUE_TEXT || Buffer.byteLength(JSON.stringify(items)) > MAX_QUEUE_BYTES) throw new Error('The queue is full (50 messages, 512 KiB of text, or 8 MiB with attachments)');
+    checkQueueLimits(items);
     try { this.queueMemory.write(this.sessionId, items); } catch (error) { throw new Error(`Could not save the queue: ${error.message}`); }
     this.followups = items; this.queueError = '';
     if (!items.length) this.queuePaused = false;
@@ -225,7 +228,7 @@ export class AcpChat {
       const content = promptContent({ ...item.command, text: item.text }, this.promptImages);
       this.saveQueue(rest);
       this.deliver(item.id, content);
-    } catch (error) { this.queuePaused = true; this.queueError = `The next queued message was not sent: ${error.message}.`; }
+    } catch (error) { this.queuePaused = true; this.queueError = `The next queued message was not sent: ${error.message}. Edit or remove it, or resume the queue to try again.`; }
   }
   // Stops the queue for good: this process is exiting.
   close() { this.closed = true; }
@@ -352,7 +355,7 @@ export class AcpChat {
     if (!image) throw fail(404, 'Image is unavailable');
     return { instance: this.instance, session_id: this.sessionId, history_generation: this.historyGeneration, message_id: query.message_id, index: query.index, mime_type: image.mimeType, data: image.data };
   }
-  receipt(id) { return this.receipts.get(id)?.receipt; }
+  receipt(id) { return this.receipts.get(id)?.receipt ?? (this.followups.some(i => i.id === id) ? { request_id: id, state: 'accepted' } : undefined); }
   record(c, state, error, result) {
     const receipt = { request_id: c.request_id, state, ...(error ? { error } : {}), ...(result ? { result } : {}) };
     this.receipts.set(c.request_id, { fingerprint: fingerprint(c), receipt });
@@ -405,7 +408,7 @@ export class AcpChat {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(created?.sessionId ?? '')) throw new Error('Antigravity returned an unusable conversation id');
     this.sessionId = created.sessionId; this.applySession(created);
     this.messages = []; this.tools.clear(); this.sentImages.clear(); this.title = ''; this.historyGeneration++; this.catalogRevision++;
-    this.chosenModel = '';
+    this.chosenModel = ''; this.queueError = '';
     this.changed(); // publish the new conversation id before waiting on agy again
     await this.restoreModel(chosen);
   }
@@ -415,7 +418,7 @@ export class AcpChat {
     const receipt = this.record(c, 'unknown');
     this.controlPending = c.request_id;
     work().then(result => { receipt.state = 'accepted'; done?.(receipt, result); }, error => { receipt.state = 'rejected'; receipt.error = String(error?.message ?? error); })
-      .finally(() => { if (this.controlPending === c.request_id) this.controlPending = null; this.drainQueue(); this.changed(); });
+      .finally(() => { if (this.controlPending === c.request_id) this.controlPending = null; this.changed(); });
     this.changed();
     return receipt;
   }
@@ -426,7 +429,10 @@ export class AcpChat {
     let fp; try { fp = fingerprint(c); } catch { return reject('Invalid command'); }
     const previous = this.receipts.get(c.request_id);
     if (previous) return previous.fingerprint === fp ? previous.receipt : reject('Request id was already used for a different command');
+    if (this.closed) return reject('Antigravity chat is closing. Nothing was sent.');
+    if (this.followups.some(i => i.id === c.request_id)) return reject('Request id already belongs to a queued message');
     const idle = !this.runId && !this.waiting && !this.controlPending;
+    const stopping = !!this.runId && this.cancelledRun === this.runId;
     try {
       if (c.action === 'send') {
         if (c.delivery !== undefined && !['steer', 'followUp'].includes(c.delivery)) return reject('Invalid delivery mode');
@@ -436,17 +442,19 @@ export class AcpChat {
         // which conversation this would reach.
         if (this.controlPending) return reject('Antigravity is applying a change. Try again in a moment.');
         const content = promptContent(c, this.promptImages);
-        if (!idle && c.delivery === 'followUp') {
+        // Also queue behind messages held by a turn that just failed or stopped.
+        if (c.delivery === 'followUp' && (!idle || this.followups.length)) {
           this.saveQueue([...this.followups, { id: c.request_id, version: 1, text: c.text, command: { images: c.images ?? [], attachments: c.attachments ?? [] } }]);
         } else {
-          if (this.waiting) return reject('Answer the question first, or queue the message.');
-          if (this.runId && this.cancelledRun === this.runId) return reject('Antigravity is stopping. Try again in a moment.');
+          if (this.waiting) return reject('Answer the question first, then send your message.');
+          if (stopping) return reject('Antigravity is stopping. Try again in a moment.');
           this.deliver(c.request_id, content);
         }
         const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
       }
       if (c.action === 'queue_resume') {
         if (!this.queuePaused) return reject('The queue is not paused');
+        if (stopping || this.controlPending) return reject('Antigravity is still stopping or applying a change. Try again in a moment.');
         this.queuePaused = false; this.queueError = '';
         this.drainQueue();
         const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
@@ -522,21 +530,43 @@ export function fileModelMemory(dir) {
 }
 
 // Keeps each conversation's queued messages in a private file named after it,
-// so a restart or a trip to the agy terminal UI does not lose them.
-export function fileQueueMemory(dir) {
+// so a restart or a trip to the agy terminal UI does not lose them. The newest
+// chat to open a conversation owns its file; an older one that is still running
+// can no longer change it, so it cannot send or drop the same messages. A file
+// that cannot be read is left alone for recovery.
+export function fileQueueMemory(dir, instance) {
   const path = conversation => join(dir, `${conversation}.json`);
+  let saved = false; // this chat has messages on disk
+  const load = conversation => {
+    try {
+      if (statSync(path(conversation)).size > MAX_QUEUE_BYTES + 1024) throw new Error('too large');
+      return JSON.parse(readFileSync(path(conversation), 'utf8'));
+    } catch (error) { if (error.code === 'ENOENT') return null; throw new Error(`${path(conversation)} is damaged; move it away to use the queue here`); }
+  };
+  const store = (conversation, items) => {
+    if (items.length) { mkdirSync(dir, { recursive: true, mode: 0o700 }); atomic(path(conversation), { instance, items }); }
+    else { try { unlinkSync(path(conversation)); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+    saved = items.length > 0;
+  };
   return {
     read(conversation) {
-      let raw;
-      try { raw = readFileSync(path(conversation), 'utf8'); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-      const { items } = JSON.parse(raw);
-      const valid = item => /^[a-zA-Z0-9_-]{8,80}$/.test(item?.id ?? '') && Number.isSafeInteger(item.version) && item.version > 0 && typeof item.text === 'string' && Array.isArray(item.command?.images) && Array.isArray(item.command?.attachments);
-      if (!Array.isArray(items) || !items.every(valid)) throw new Error('the file is damaged');
-      return items;
+      const doc = load(conversation);
+      if (!doc) return [];
+      try {
+        for (const item of doc.items) {
+          if (!/^[a-zA-Z0-9_-]{8,80}$/.test(item.id) || !Number.isSafeInteger(item.version) || item.version < 1 || !Array.isArray(item.command.images) || !Array.isArray(item.command.attachments) || item.text.trimStart().startsWith('/')) throw new Error('invalid item');
+          promptContent({ ...item.command, text: item.text }, true);
+        }
+        if (new Set(doc.items.map(item => item.id)).size !== doc.items.length) throw new Error('repeated id');
+        checkQueueLimits(doc.items);
+      } catch { throw new Error(`${path(conversation)} is damaged; move it away to use the queue here`); }
+      store(conversation, doc.items);
+      return doc.items;
     },
     write(conversation, items) {
-      if (!items.length) { try { unlinkSync(path(conversation)); } catch (error) { if (error.code !== 'ENOENT') throw error; } return; }
-      mkdirSync(dir, { recursive: true, mode: 0o700 }); atomic(path(conversation), { items });
+      const doc = load(conversation);
+      if (doc ? doc.instance !== instance : saved) throw new Error('another chat has this conversation open, or its saved queue is damaged');
+      store(conversation, items);
     },
   };
 }
@@ -589,7 +619,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const event = waiting ? 'DevxPermissionWaiting' : 'DevxPermissionSettled';
     hookChain = hookChain.then(() => runHook(event));
   };
-  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission, ...(options.modelDir ? { modelMemory: fileModelMemory(options.modelDir) } : {}), ...(options.queueDir ? { queueMemory: fileQueueMemory(options.queueDir) } : {}) });
+  const chat = new AcpChat({ instance, log: say, onPermissionChange: reportPermission, ...(options.modelDir ? { modelMemory: fileModelMemory(options.modelDir) } : {}), ...(options.queueDir ? { queueMemory: fileQueueMemory(options.queueDir, instance) } : {}) });
   const child = spawn(options.agy, ['acp', ...options.agyArgs], { cwd, stdio: ['pipe', 'pipe', 'pipe'], env });
   let stderrTail = '';
   child.stderr.on('data', d => { stderrTail = (stderrTail + d).slice(-4000); });

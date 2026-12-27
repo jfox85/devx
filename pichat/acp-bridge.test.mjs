@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpChat, AcpConnection, fileModelMemory, fileQueueMemory } from './acp-bridge.mjs';
@@ -500,8 +500,9 @@ test('the queue survives a restart, paused, and is never sent twice', async () =
   const dir = mkdtempSync(join(tmpdir(), 'agy-queue-'));
   try {
     const queues = join(dir, 'queues');
+    let runs = 0;
     const open = async () => {
-      const chat = new AcpChat({ instance: 'inst-1', queueMemory: fileQueueMemory(queues) });
+      const chat = new AcpChat({ instance: 'inst-1', queueMemory: fileQueueMemory(queues, `run-${++runs}`) });
       const acp = fakeAcp({ 'session/load': () => SESSION });
       chat.attach(acp);
       const prompts = holdPrompts(acp);
@@ -519,6 +520,7 @@ test('the queue survives a restart, paused, and is never sent twice', async () =
     first.chat.close();
     await first.prompts.end();
     assert.equal(first.prompts.texts().length, 2, 'a closing chat sends nothing more');
+    assert.match(first.cmd('send', { text: 'too late' }).error, /closing/);
 
     const second = await open();
     const snap = second.chat.snapshot();
@@ -529,11 +531,51 @@ test('the queue survives a restart, paused, and is never sent twice', async () =
     assert.deepEqual(second.prompts.texts(), ['two']);
     assert.deepEqual(readdirSync(queues), [], 'an empty queue leaves no file');
 
-    writeFileSync(join(queues, file), '{"items":[{}]}');
-    const damaged = await open();
-    assert.match(damaged.chat.snapshot().queue_error, /could not be read/);
-    assert.equal(damaged.chat.snapshot().state, 'idle', 'the chat still opens');
+    for (const content of ['{"items":[{}]}', '{"items":', 'null', '{}']) {
+      writeFileSync(join(queues, file), content);
+      const damaged = await open();
+      if (content !== 'null') assert.match(damaged.chat.snapshot().queue_error, /could not be read/);
+      assert.equal(damaged.chat.snapshot().state, 'idle', 'the chat still opens');
+      if (content === 'null') continue; // holds nothing to lose
+      damaged.cmd('send', { text: 'go' });
+      assert.equal(damaged.cmd('send', { text: 'new', delivery: 'followUp' }).state, 'rejected');
+      assert.equal(readFileSync(join(queues, file), 'utf8'), content, 'a damaged file is kept');
+    }
+    rmSync(join(queues, file), { force: true });
+
+    // Two chats on one conversation: the newer owns the queue.
+    const older = await open();
+    older.cmd('send', { text: 'go' });
+    older.cmd('send', { text: 'shared', delivery: 'followUp' });
+    const newer = await open();
+    await older.prompts.end();
+    assert.deepEqual(older.prompts.texts(), ['go'], 'the older chat no longer sends it');
+    assert.match(older.chat.snapshot().queue_error, /another chat/);
+    newer.cmd('queue_resume');
+    assert.deepEqual(newer.prompts.texts(), ['shared']);
+    assert.equal(older.cmd('queue_resume').state, 'accepted');
+    assert.deepEqual(older.prompts.texts(), ['go'], 'nor after the newer one sent it');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a late follow-up waits behind a held queue, and resume waits for stop and switches', async () => {
+  const { chat, acp, cmd } = await started();
+  const prompts = holdPrompts(acp);
+  cmd('send', { text: 'first' });
+  cmd('send', { text: 'one', delivery: 'followUp' });
+  cmd('stop', { run_id: chat.snapshot().run_id });
+  assert.match(cmd('queue_resume').error, /still stopping/);
+  await prompts.end('cancelled');
+  assert.equal(cmd('send', { text: 'two', delivery: 'followUp' }).state, 'accepted');
+  assert.deepEqual(chat.snapshot().queued_followups.map(q => q.text), ['one', 'two']);
+  assert.deepEqual(prompts.texts(), ['first']);
+  cmd('command', { text: '/mode plan' });
+  assert.equal(cmd('queue_resume').state, 'rejected');
+  await tick(); await tick();
+  assert.deepEqual(prompts.texts(), ['first'], 'a finished switch does not start a paused queue');
+  cmd('queue_resume');
+  await prompts.end();
+  assert.deepEqual(prompts.texts(), ['first', 'one', 'two']);
 });
 
 test('a queue that cannot be saved refuses the message', async () => {
