@@ -43,7 +43,7 @@ func artifactSessionFromRequest(w http.ResponseWriter, r *http.Request) (*sessio
 		return nil, false
 	}
 	sess, ok := store.GetSession(name)
-	if !ok {
+	if !ok || !permitted(r.Context(), sess) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 		return nil, false
 	}

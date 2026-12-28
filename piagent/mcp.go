@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jfox85/devx/agy"
 )
 
 // MCP over stdio (newline-delimited JSON-RPC 2.0). No network listener is
@@ -81,11 +83,18 @@ var (
 	intProp   = func(d string) map[string]any { return map[string]any{"type": "integer", "description": d} }
 	modelProp = func(d string) map[string]any {
 		return map[string]any{"type": "string", "maxLength": MaxModelRefBytes,
-			"description": d + `, as "provider/model-id" (e.g. "anthropic/claude-sonnet-4-5"), or a model id offered by only one provider. Must be one of the models Pi lists as available (pi --list-models). Not a slash command.`}
+			"description": d + `, as "provider/model-id" (e.g. "anthropic/claude-sonnet-4-5"), or a model id offered by only one provider. Gemini models run in Antigravity as "agy/<id>" (e.g. "agy/gemini-4-neon-high"). pi_list_models lists every valid value. Not a slash command.`}
 	}
 )
 
 const modelFieldDoc = `the "provider/model-id" the agent's Pi reports it is running on now (absent until the bridge reports after a launch, or for bridges older than protocol 4); launch_model is the --model DevX passed at the current launch ("" = none passed; Pi chose from its own config), so use model to confirm what is running`
+
+// boatTools are listed only when the owner configured a Boat manager.
+func boatTools() []tool {
+	return []tool{{Name: "pi_finish_host", Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": true},
+		Description: "Snapshot and stop the Boat VM a job runs on, ending every session on it. Have the agent push its work first. VMs cost money and otherwise run for up to four hours. The owner can resume the snapshot for 14 days.",
+		InputSchema: obj(map[string]any{"task_id": strProp("Boat job id (boat_...)")}, "task_id")}}
+}
 
 func toolList() []tool {
 	ro := map[string]any{"readOnlyHint": true, "openWorldHint": false}
@@ -96,14 +105,19 @@ func toolList() []tool {
 				"limit":  map[string]any{"type": "integer", "description": "Maximum combined agent and project entries (default 20, max 100); byte budget may shorten a page", "minimum": 1, "maximum": 100},
 				"cursor": map[string]any{"type": "string", "description": "Opaque next_cursor from the previous page; omit to start", "maxLength": 512},
 			})},
+		{Name: "pi_list_models", Annotations: ro,
+			Description: "List the agent harnesses pi_start_task can use and the models each offers right now. Call it before choosing a model. hosts says where a task can run and, for Boat VMs, which models work there. Gemini models run only in agy-chat (Antigravity); most others run in pi. If a harness could not list its models it carries error and an empty list.",
+			InputSchema: obj(map[string]any{})},
 		{Name: "pi_start_task", Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
-			Description: "Start a DevX coding agent on a task: create a NEW local-only DevX session (git worktree + tmux; no service ports, routes or project services) in an allowlisted project, launch an interactive Pi coding agent there, and queue the task as its first prompt. The session starts from the latest default branch on origin unless the owner turned that off; warnings, when present, say if the code may be out of date or leaves out local commits. Idempotent on idempotency_key: retrying after a timeout or dropped response returns the same agent_id/task_id and never starts a second session. The human can attach and take control at any time. To choose the model, pass model (e.g. \"anthropic/claude-sonnet-4-5\"); it is validated before anything is created, and an unknown or unavailable model fails with error=invalid_model and valid_models, starting nothing. Omit model for Pi's default. Never put \"/model ...\" in the prompt: prompts are plain chat messages, not slash commands.",
+			Description: "Start a DevX coding agent on a task: create a NEW local-only DevX session (git worktree + tmux; no service ports, routes or project services) in an allowlisted project, launch an interactive coding agent there (Pi, or Antigravity for Gemini models), and queue the task as its first prompt. The session starts from the latest default branch on origin unless the owner turned that off; warnings, when present, say if the code may be out of date or leaves out local commits. Idempotent on idempotency_key: retrying after a timeout or dropped response returns the same agent_id/task_id and never starts a second session. The human can attach and take control at any time. To choose the model, pass model (e.g. \"anthropic/claude-sonnet-4-5\"); it is validated before anything is created, and an unknown or unavailable model fails with error=invalid_model and valid_models, starting nothing. The harness follows from the model: Gemini models start Antigravity (agy-chat), all others Pi, so agent can normally be omitted; a mismatched agent fails with error=wrong_agent and use_agent. Omit model for the harness's default. Never put \"/model ...\" in the prompt: prompts are plain chat messages, not slash commands.",
 			InputSchema: obj(map[string]any{
 				"project":         strProp("Allowlisted DevX project alias"),
 				"prompt":          strProp("Task for Pi (max 64 KiB)"),
 				"idempotency_key": strProp("Caller-chosen unique key for this start; reuse it on retry"),
 				"session_name":    strProp("Optional name for the new DevX session; must not already exist"),
-				"model":           modelProp("Optional model to launch Pi on"),
+				"model":           modelProp("Optional model to launch on"),
+				"agent":           map[string]any{"type": "string", "enum": []string{HarnessPi, HarnessAgy}, "description": "Optional harness. Omit it to have it chosen from model (Pi when model is omitted too)"},
+				"host":            strProp("Optional. Where to run: \"local\" (default, this machine), \"boat\" (a new paid boat.dev VM, Pi only, limited models) or a \"Boat-...\" VM from pi_list_models to reuse it. Use a VM only when the user asked for one or the work should not depend on this machine. Its ids start with boat_ and work with pi_status, pi_result, pi_send and pi_cancel only"),
 			}, "project", "prompt", "idempotency_key")},
 		{Name: "pi_send", Annotations: map[string]any{"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
 			Description: "Send a follow-up message (prompt) to a DevX coding agent started with pi_start_task. The message is QUEUED: it never steers or interrupts a running turn: the prompt waits in the DevX queue and is delivered as a new turn, one at a time, only when Pi is idle, its editor is empty and DevX holds control (while a human has control it waits with waiting_reason=human_control). The response reports delivery=queued; follow phase queued -> delivered -> accepted -> finished with pi_status/pi_queue/pi_events. Until delivered it can be edited (pi_update_pending), replaced (pi_supersede_pending) or cancelled (pi_cancel). Idempotent on idempotency_key. To change the model, pass model with the prompt: right before delivering this prompt the session switches to that model (and stays on it); if the switch fails the task fails without running. An unknown model fails with error=invalid_model and valid_models, queuing nothing. The prompt is always plain chat: \"/model ...\" or any other slash command in it is NOT executed.",
@@ -216,7 +230,7 @@ func (s *MCPServer) Serve(in io.Reader, out io.Writer) error {
 func (s *MCPServer) handle(req rpcRequest) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
-		instructions := "Manage Pi coding agents in DevX sessions. Every agent stays visible in DevX; a human can attach and take control at any time, which pauses delivery of your queued prompts until they release. pi_send only queues: it never steers a running turn, and queued is not delivered, accepted or completed — check phase/state before relying on a result. Use idempotency keys, compare-and-swap revisions for pending edits, and resume pi_events from your last seq. Choose models with the model argument of pi_start_task or pi_send, never by sending \"/model\" as a prompt (prompts are chat, not commands); confirm with model in pi_status, pi_list_sessions or pi_result."
+		instructions := "Manage coding agents (Pi, or Antigravity for Gemini models) in DevX sessions. The pi_ tools work the same for both. Call pi_list_models before choosing a model; the harness follows from it. If an agent reports needs_human, it is stopped at a question (such as a permission prompt) that only a person at its pane can answer. Every agent stays visible in DevX; a human can attach and take control at any time, which pauses delivery of your queued prompts until they release. pi_send only queues: it never steers a running turn, and queued is not delivered, accepted or completed — check phase/state before relying on a result. Use idempotency keys, compare-and-swap revisions for pending edits, and resume pi_events from your last seq. Choose models with the model argument of pi_start_task or pi_send, never by sending \"/model\" as a prompt (prompts are chat, not commands); confirm with model in pi_status, pi_list_sessions or pi_result."
 		if s.Extra != nil {
 			if extra := s.Extra.Instructions(); extra != "" {
 				instructions += " " + extra
@@ -232,6 +246,9 @@ func (s *MCPServer) handle(req rpcRequest) (any, *rpcError) {
 		return map[string]any{}, nil
 	case "tools/list":
 		tools := toolList()
+		if s.M != nil && s.M.boatEnabled() {
+			tools = append(tools, boatTools()...)
+		}
 		if s.Extra != nil {
 			tools = append(tools, s.Extra.Tools()...)
 		}
@@ -281,6 +298,19 @@ func (s *MCPServer) handle(req rpcRequest) (any, *rpcError) {
 				}
 				d["valid_models"] = valid
 				data = d
+			} else if ho := (*HostError)(nil); errors.As(err, &ho) {
+				data = map[string]any{"error": "host_unavailable", "message": Redact(msg), "uncertain": ho.Uncertain}
+			} else if he := (*HarnessError)(nil); errors.As(err, &he) {
+				d := map[string]any{"error": "wrong_agent", "message": msg, "reason": he.Reason, "requested_agent": he.Agent, "started": false, "queued": false}
+				if he.UseAgent != "" {
+					d["use_agent"] = he.UseAgent
+				}
+				if len(he.UseModels) > 0 {
+					d["use_models"] = he.UseModels
+				}
+				data = d
+			} else if ae := (*agy.ModelsError)(nil); errors.As(err, &ae) {
+				data = map[string]any{"error": "model_catalog_unavailable", "message": Redact(msg), "started": false, "queued": false}
 			} else if ce := (*ModelCatalogError)(nil); errors.As(err, &ce) {
 				data = map[string]any{"error": "model_catalog_unavailable", "message": Redact(msg), "started": false, "queued": false}
 			} else if se := (*ModelSwitchUnsupportedError)(nil); errors.As(err, &se) {
@@ -343,8 +373,16 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 	case "pi_list_sessions":
 		return s.listSessions(raw)
 
+	case "pi_list_models":
+		if err := decodeArgs(raw, &struct{}{}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"agents": s.M.Harnesses(), "default_agent": HarnessPi, "hosts": s.M.Hosts()}, nil
+
 	case "pi_start_task":
 		var w struct {
+			Agent          string `json:"agent"`
+			Host           string `json:"host"`
 			Project        string `json:"project"`
 			Prompt         string `json:"prompt"`
 			IdempotencyKey string `json:"idempotency_key"`
@@ -354,14 +392,24 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 		if err := decodeArgs(raw, &w); err != nil {
 			return nil, err
 		}
-		r, err := s.M.Start(StartRequest{Project: w.Project, SessionName: w.SessionName, Prompt: w.Prompt, IdempotencyKey: w.IdempotencyKey, By: s.Client, Model: w.Model})
+		start := StartRequest{Project: w.Project, SessionName: w.SessionName, Prompt: w.Prompt, IdempotencyKey: w.IdempotencyKey, By: s.Client, Model: w.Model, Agent: w.Agent}
+		if w.Host == HostBoat || boatVMPattern.MatchString(w.Host) {
+			return s.M.StartBoat(start, w.Host)
+		}
+		if w.Host != "" && w.Host != HostLocal {
+			return nil, &HostError{Message: "unknown host; pi_list_models lists the hosts. Nothing was started"}
+		}
+		r, err := s.M.Start(start)
 		if err != nil {
 			return nil, err
 		}
 		// launch_model is what Pi was started with; pi_status/pi_list_sessions
 		// report model once Pi confirms it.
 		out := map[string]any{"agent_id": r.AgentID, "task_id": r.TaskID, "session": r.Session, "pi_session_id": r.PiSessionID, "replayed": r.Replayed,
-			"delivery": "queued", "attach": "devx session attach " + r.Session, "launch_model": r.Model}
+			"delivery": "queued", "attach": "devx session attach " + r.Session, "launch_model": r.Model, "agent": r.Agent}
+		if r.Note != "" {
+			out["note"] = r.Note
+		}
 		if len(r.Warnings) > 0 {
 			out["warnings"] = r.Warnings
 		}
@@ -376,6 +424,9 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 		}
 		if err := decodeArgs(raw, &w); err != nil {
 			return nil, err
+		}
+		if IsBoatJob(w.AgentID) {
+			return s.M.SendBoat(SendRequest{AgentID: w.AgentID, Prompt: w.Prompt, IdempotencyKey: w.IdempotencyKey, Model: w.Model})
 		}
 		r, err := s.M.Send(SendRequest{AgentID: w.AgentID, Prompt: w.Prompt, IdempotencyKey: w.IdempotencyKey, Model: w.Model})
 		if err != nil {
@@ -393,6 +444,9 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 		}
 		if err := decodeArgs(raw, &w); err != nil {
 			return nil, err
+		}
+		if IsBoatJob(w.TaskID) {
+			return s.M.BoatStatus(w.TaskID)
 		}
 		tv, av, err := s.M.TaskStatus(w.TaskID)
 		if err != nil {
@@ -414,6 +468,9 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 		}
 		if err := decodeArgs(raw, &w); err != nil {
 			return nil, err
+		}
+		if IsBoatJob(w.TaskID) {
+			return s.M.BoatResult(w.TaskID, w.Offset, w.MaxBytes)
 		}
 		return s.M.Result(w.TaskID, w.Offset, w.MaxBytes)
 
@@ -442,6 +499,9 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 		if err := decodeArgs(raw, &w); err != nil {
 			return nil, err
 		}
+		if IsBoatJob(w.TaskID) {
+			return s.M.CancelBoat(w.TaskID)
+		}
 		if _, err := s.M.CancelTask(CancelRequest{AgentID: w.AgentID, TaskID: w.TaskID, ExpectedRevision: w.ExpectedRevision}); err != nil {
 			return nil, err
 		}
@@ -450,6 +510,18 @@ func (s *MCPServer) call(name string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"task": tv, "cancel_outcome": tv.CancelOutcome, "agent": agentSummary(av)}, nil
+
+	case "pi_finish_host":
+		var w struct {
+			TaskID string `json:"task_id"`
+		}
+		if err := decodeArgs(raw, &w); err != nil {
+			return nil, err
+		}
+		if !IsBoatJob(w.TaskID) {
+			return nil, &HostError{Message: "task_id must be a Boat job id (boat_...)"}
+		}
+		return s.M.FinishBoat(w.TaskID)
 
 	case "pi_queue":
 		var w struct {
@@ -506,6 +578,7 @@ func agentSummary(v *AgentView) map[string]any {
 	a := v.Agent
 	out := map[string]any{
 		"agent_id":       a.ID,
+		"agent":          a.HarnessName(),
 		"session":        a.DevxSession,
 		"project":        a.Project,
 		"pi_session_id":  a.PiSessionID,
@@ -527,6 +600,10 @@ func agentSummary(v *AgentView) map[string]any {
 	}
 	if v.Model != "" {
 		out["model"] = v.Model
+	}
+	// The agent is stuck until a person answers this at its pane.
+	if v.BridgeOnline && v.Bridge.NeedsHuman != "" {
+		out["needs_human"] = Redact(v.Bridge.NeedsHuman)
 	}
 	// Newest mid-task progress of current_task (redacted, at most
 	// MaxProgressExcerptBytes); absent when none was reported.

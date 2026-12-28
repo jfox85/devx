@@ -6,6 +6,17 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Managed agents over MCP
+- `pi_start_task` can start Antigravity as well as Pi. The harness follows
+  from the model: Gemini models run in Antigravity, others in Pi.
+- **Changed:** a Gemini model from a Pi provider now starts Antigravity
+  instead of Pi, and `pi_send` refuses to switch a Pi agent to Gemini.
+- New `pi_list_models` tool lists each harness and its models.
+- `host: "boat"` starts Pi on a boat.dev VM when `pi_mcp.boat` names a DevX
+  manager with agent access. `pi_finish_host` stops the VM.
+- Agents stopped at an Antigravity permission prompt report `needs_human`.
+  `pi_mcp.agy_args` sets extra `agy acp` arguments.
+
 ### Go package cleanup
 
 - **Breaking for Go importers.** Removed unused helpers from the CLI's

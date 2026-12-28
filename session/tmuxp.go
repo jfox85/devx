@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -184,7 +185,13 @@ func launchTmuxDetached(worktreePath, sessionName string) error {
 
 	_ = exec.Command("tmux", "set-option", "-g", "default-size", "120x40").Run()
 
-	cmd := exec.Command("tmuxp", "load", "-d", tmuxpConfigPath, "-s", sessionName)
+	return LoadDetachedLayout(context.Background(), "tmuxp", tmuxpConfigPath, worktreePath, sessionName)
+}
+
+// LoadDetachedLayout loads an already selected configuration. The managed
+// worker passes a private snapshot of the layout approved by the owner.
+func LoadDetachedLayout(ctx context.Context, tmuxp, tmuxpConfigPath, worktreePath, sessionName string) error {
+	cmd := exec.CommandContext(ctx, tmuxp, "load", "-d", tmuxpConfigPath, "-s", sessionName)
 	cmd.Dir = worktreePath
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to load tmuxp session: %w\n%s", err, output)

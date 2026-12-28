@@ -26,6 +26,7 @@ func main() {
 	dir := flag.String("dir", "", "private directory containing access.json and registry.db (required)")
 	ui := flag.String("ui-dir", "", "optional DevX web/dist directory for the read-only session list")
 	port := flag.Int("port", 7788, "loopback HTTP port")
+	pilot := flag.String("pilot-dir", "", "optional owner UI behind Tailscale Serve")
 	flag.Parse()
 	if *dir == "" || *port < 1 || *port > 65535 || flag.NArg() != 0 {
 		flag.Usage()
@@ -33,7 +34,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *dir, *port, *ui); err != nil {
+	if err := run(ctx, *dir, *port, *ui, *pilot); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -66,7 +67,7 @@ func loadAccess(dir string) (fleet.Access, error) {
 	return access, nil
 }
 
-func run(ctx context.Context, dir string, port int, uiDir string) error {
+func run(ctx context.Context, dir string, port int, uiDir string, pilot ...string) error {
 	access, err := loadAccess(dir)
 	if err != nil {
 		return err
@@ -87,6 +88,20 @@ func run(ctx context.Context, dir string, port int, uiDir string) error {
 		}
 		defer func() { _ = root.Close() }()
 		handler, err = withUI(handler, root.FS(), access.ViewerToken)
+		if err != nil {
+			return err
+		}
+	}
+	if len(pilot) > 0 && pilot[0] != "" {
+		if access.ViewerToken == "" {
+			return errors.New("pilot requires viewer")
+		}
+		root, err := os.OpenRoot(pilot[0])
+		if err != nil {
+			return err
+		}
+		defer func() { _ = root.Close() }()
+		handler, err = withPilot(handler, access, dir, root.FS(), reg)
 		if err != nil {
 			return err
 		}

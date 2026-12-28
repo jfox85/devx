@@ -1,0 +1,109 @@
+<script>
+  import {onMount, tick} from 'svelte'
+  import {managedQueue, nextWaiting, afterSend} from '../lib/sessionNavigation.js'
+  import BoatLeases from './BoatLeases.svelte'
+  import Workspace from '../lib/Workspace.svelte'
+  import SessionList from '../lib/SessionList.svelte'
+  import Session from './Session.svelte'
+  import {sidebarActions} from './sidebar.js'
+  import {managedStart} from './start.js'
+  import Probe from './Probe.svelte'
+  import {owner} from './worker.js'
+  let loggedIn=false, pending=true, error='', hash=location.hash
+  let accepted=null, follow=''
+  function queued({detail:{job,open}}){
+    accepted=job
+    setTimeout(()=>{if(accepted===job)accepted=null},12000)
+    follow=open?job.Request:''
+    if(open)location.hash='#boats'
+  }
+  function onReady(job){
+    if(hash==='#boats' && job.Request===follow && job.Session){
+      follow=''
+      accepted=null
+      location.hash='#session='+job.Session
+    }
+  }
+  let directoryRows=[], locationFilter=''
+  let queue=[], answered={}, notice=''
+  function loaded(rows){queue=managedQueue(rows)}
+  $: active=id?'~'+id:null
+  $: nextSession=nextWaiting(queue,answered,active)
+  function sendNext(from) {
+    if(location.hash!==hash)return
+    const result=afterSend(queue,answered,active,from)
+    if(!result)return
+    answered=result.answered
+    notice=''
+    tick().then(()=>notice=result.message)
+    if(result.next)location.hash=result.next.href
+  }
+  const route=()=>{hash=location.hash;if(hash!=='#boats')follow=''}
+  const signedOut=()=>{loggedIn=false;queue=[];answered={};notice=''}
+  async function login(path){
+    pending=true;error=''
+    try{await owner(path,path==='login'?{}:null); loggedIn=true}
+    catch(e){if(path==='login') error=e.message}
+    finally{pending=false}
+  }
+  async function logout(){
+    try{await owner('logout',{});signedOut();location.hash=''}
+    catch(e){error='Could not sign out. Check your connection.'}
+  }
+  onMount(()=>{
+    window.addEventListener('devx-signout',signedOut)
+    login('me')
+    return ()=>window.removeEventListener('devx-signout',signedOut)
+  })
+  $: id=/^#session=([a-zA-Z0-9_-]+~si_[a-f0-9]{24})$/.exec(hash)?.[1]
+</script>
+<svelte:window on:hashchange={route} on:devx:queued={queued}/>
+<main class="flex flex-col h-full text-gray-200 font-sans">
+{#if !loggedIn}
+  <div class="m-auto p-7 max-w-sm">
+    <div class="text-cyan-300 font-mono tracking-widest">devx / pilot</div>
+    <h1 class="text-2xl font-semibold my-3">Managed sessions</h1>
+    <p class="text-sm text-slate-400 mb-5">Connect with your Tailscale identity to open chat, terminals and files on your workers.</p>
+    <button disabled={pending} class="bg-cyan-300 text-slate-950 w-full p-3 font-semibold rounded-lg" on:click={()=>login('login')}>{pending?'Connecting…':'Continue with Tailscale'}</button>
+    {#if error}<p class="mt-4 text-amber-300">{error}</p>{/if}
+  </div>
+{:else}
+  <div class="sr-only" aria-live="polite">{notice}</div>
+  <Workspace detailOpen={!!id || hash==='#check' || hash==='#boats'}>
+    <svelte:fragment slot="sidebar">
+      <div class="flex-1 min-h-0">
+        <SessionList bind:directoryRows bind:locationFilter onSessionsLoaded={loaded} {sidebarActions} onDeleteSession={()=>location.hash='#sessions'} {managedStart} pilot directoryOnly directoryEnabled activeSessionName={id ? '~'+id : null}/>
+      </div>
+      {#if error}<p class="text-amber-300 p-2">{error}</p>{/if}
+      <div class="max-h-36 overflow-auto"><BoatLeases primary {directoryRows} onSelect={worker=>{locationFilter=worker}}/></div>
+      <nav class="flex items-center justify-between px-3 min-h-11 border-t border-[#233044] text-xs text-slate-400 bg-[#0e1522]">
+        <a class="py-3 text-cyan-300 font-semibold" href="#boats">Boat VMs</a>
+        <a class="py-3 hover:text-cyan-300" href="#check">Connection test</a>
+        <button class="py-3 hover:text-cyan-300" on:click={logout}>Sign out</button>
+      </nav>
+    </svelte:fragment>
+    <svelte:fragment slot="detail">
+      {#if hash==='#boats'}
+        <section class="flex-1 overflow-y-auto p-4 lg:p-7">
+          <div class="max-w-3xl mx-auto">
+            <a href="#sessions" class="text-cyan-300 text-sm inline-block py-3">← Sessions</a>
+            <h1 class="text-xl font-semibold mb-4">Boat VMs</h1>
+            <BoatLeases overview {directoryRows} {onReady}/>
+          </div>
+        </section>
+      {:else if hash==='#check'}<Probe/>
+      {:else if id}
+        {#if /^Boat-[a-f0-9]{24}~/.test(id)}<div class="lg:hidden"><BoatLeases active={id.split('~')[0]}/></div>{/if}
+        {#key id}<Session {directoryRows} {id} {nextSession} onSendNext={sendNext}/>{/key}
+      {/if}
+    </svelte:fragment>
+
+      {#if accepted}
+        <div role="status" class="fixed bottom-14 inset-x-3 mx-auto max-w-md z-50 rounded-lg bg-slate-800 p-3 text-sm border border-cyan-700 flex items-center gap-2">
+          <a href="#boats" class="flex-1">Hermes accepted the launch. You can close this tab. <span class="text-cyan-300">View Boat VMs →</span></a>
+          <button class="p-2" aria-label="Dismiss launch notice" on:click={()=>accepted=null}>✕</button>
+        </div>
+      {/if}
+  </Workspace>
+{/if}
+</main>

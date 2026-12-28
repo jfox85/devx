@@ -47,6 +47,10 @@ func Snooze(sessionName string, until time.Time) error {
 // SnoozeUndoable snoozes like Snooze and returns what it replaced: an earlier
 // snooze and a Done filing.
 func SnoozeUndoable(sessionName string, until time.Time) (UndoState, error) {
+	return SessionRef{Name: sessionName}.SnoozeUndoable(until)
+}
+
+func (ref SessionRef) SnoozeUndoable(until time.Time) (UndoState, error) {
 	now := time.Now()
 	if !until.After(now) {
 		return UndoState{}, fmt.Errorf("%w: it must be in the future", ErrInvalidSnooze)
@@ -55,7 +59,7 @@ func SnoozeUndoable(sessionName string, until time.Time) (UndoState, error) {
 		return UndoState{}, fmt.Errorf("%w: it must be within a year", ErrInvalidSnooze)
 	}
 	var undo UndoState
-	err := updateSessionQuietly(sessionName, func(s *Session) {
+	err := ref.update(func(s *Session) {
 		undo = UndoState{DoneAt: s.DoneAt, SnoozedUntil: s.SnoozedUntil, SnoozedSince: s.SnoozedSince, LastTurnAt: s.LastTurnAt, Changed: true}
 		s.SnoozedUntil = until
 		s.SnoozedSince = now
@@ -69,8 +73,12 @@ func SnoozeUndoable(sessionName string, until time.Time) (UndoState, error) {
 // snooze and a Done filing. It does nothing, and reports false, when the
 // session was woken, snoozed again, filed or prompted in the meantime.
 func UndoSnooze(sessionName string, undo UndoState) (bool, error) {
+	return SessionRef{Name: sessionName}.UndoSnooze(undo)
+}
+
+func (ref SessionRef) UndoSnooze(undo UndoState) (bool, error) {
 	restored := false
-	err := updateSessionQuietlyIf(sessionName, func(s *Session) bool {
+	err := ref.updateIf(func(s *Session) bool {
 		if !undo.Changed || !s.SnoozedUntil.Equal(undo.snoozedTo) || !s.SnoozedSince.Equal(undo.snoozedAt) ||
 			!s.DoneAt.IsZero() || s.LastTurnAt.After(undo.LastTurnAt) {
 			return false
@@ -89,7 +97,11 @@ func UndoSnooze(sessionName string, undo UndoState) (bool, error) {
 
 // Wake ends a session's snooze.
 func Wake(sessionName string) error {
-	return updateSessionQuietlyIf(sessionName, func(s *Session) bool {
+	return SessionRef{Name: sessionName}.Wake()
+}
+
+func (ref SessionRef) Wake() error {
+	return ref.updateIf(func(s *Session) bool {
 		if s.SnoozedUntil.IsZero() {
 			return false
 		}

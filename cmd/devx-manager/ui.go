@@ -33,7 +33,12 @@ func withUI(api http.Handler, assets fs.FS, viewer string) (http.Handler, error)
 		w.Header().Set("X-Frame-Options", "DENY")
 		user, password, ok := r.BasicAuth()
 		if !ok || user != "devx" || subtle.ConstantTimeCompare([]byte(password), []byte(viewer)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="DevX sessions"`)
+			// Only a visit to the legacy dashboard should open a native
+			// password dialog. A subresource challenge blocks all tab input,
+			// including the independently authenticated pilot on this origin.
+			if r.URL.Path == "/" && (r.Header.Get("Sec-Fetch-Dest") == "document" || r.Header.Get("Sec-Fetch-Dest") == "") {
+				w.Header().Set("WWW-Authenticate", `Basic realm="DevX sessions"`)
+			}
 			http.Error(w, "unauthorized", 401)
 			return
 		}

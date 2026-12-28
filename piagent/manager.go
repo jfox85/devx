@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/pichat"
 )
 
@@ -99,6 +100,15 @@ type Config struct {
 	// PiArgs are extra arguments appended to the Pi command line. They come
 	// from human-owned configuration, never from MCP callers.
 	PiArgs []string
+	// AgyCommand is the Antigravity executable; "" uses the owner's
+	// agy.command. AgyArgs are extra `agy acp` arguments. Both are
+	// human-owned configuration, never from MCP callers.
+	AgyCommand string
+	AgyArgs    []string
+	// BoatManager is the origin of the DevX manager that runs Boat VMs, and
+	// BoatTokenFile holds its agent token. Empty = no Boat host.
+	BoatManager   string
+	BoatTokenFile string
 	// PassEnv names environment variables copied into the launch script.
 	PassEnv []string
 	// AllowedProjects is the allowlist for start. "*" allows every project,
@@ -128,7 +138,9 @@ type Manager struct {
 	bridgeSrc []byte
 	// listModels overrides `pi --list-models` (tests only).
 	listModels func() ([]string, error)
-	models     modelCatalog
+	// listAgyModels overrides `agy models` (tests only).
+	listAgyModels func() ([]agy.Model, error)
+	models        modelCatalog
 }
 
 func NewManager(store *Store, tmux Tmux, creator SessionCreator, cfg Config) *Manager {
@@ -197,6 +209,8 @@ type StartRequest struct {
 	// Model optionally selects the model ("provider/model-id", or a model
 	// id only one provider offers). "" launches Pi on its default model.
 	Model string
+	// Agent optionally names the harness; "" chooses it from Model.
+	Agent string
 }
 
 // StartResult identifies what was (or had already been) started.
@@ -208,6 +222,9 @@ type StartResult struct {
 	Replayed    bool   `json:"replayed"`
 	// Model is the validated model Pi is launched with ("" = Pi's default).
 	Model string `json:"model"`
+	// Agent is the harness it runs in; Note says when Model was renamed.
+	Agent string `json:"agent"`
+	Note  string `json:"note,omitempty"`
 	// Warnings say what the caller should know about the new session, such as
 	// that its code may be out of date. A replay repeats them.
 	Warnings []string `json:"warnings,omitempty"`
@@ -233,32 +250,42 @@ func (m *Manager) Start(req StartRequest) (*StartResult, error) {
 	if err := checkModelSyntax(req.Model); err != nil {
 		return nil, err
 	}
+	wantHarness, err := normalizeHarness(req.Agent)
+	if err != nil {
+		return nil, err
+	}
 	keyHash := hashKey("start", req.IdempotencyKey)
 	reqHash := hashKey(req.Project, req.SessionName, req.Prompt)
 	var result *StartResult
-	err := m.Store.withIdemLock(keyHash, func() error {
+	err = m.Store.withIdemLock(keyHash, func() error {
 		rec, err := m.Store.loadIdem(keyHash)
 		switch {
 		case err == nil:
 			// A replay is judged against the recorded request only: the
 			// model catalog may have changed (or be unreadable) since, and
 			// that must never make an already started task look unstarted.
-			if rec.RequestHash != reqHash || !sameModelRequest(req.Model, rec.Model) {
+			harness := harnessOrPi(rec.Harness)
+			if rec.RequestHash != reqHash || !rec.sameModel(req.Model) || (wantHarness != "" && wantHarness != harness) {
 				return fmt.Errorf("idempotency_key was already used for a different start request")
 			}
-			req.Model = rec.Model
-			result = &StartResult{AgentID: rec.AgentID, TaskID: rec.TaskID, Session: rec.SessionName, PiSessionID: rec.PiSessionID, Replayed: true, Model: rec.Model}
+			req.Model, req.Agent = rec.Model, harness
+			result = &StartResult{AgentID: rec.AgentID, TaskID: rec.TaskID, Session: rec.SessionName, PiSessionID: rec.PiSessionID, Replayed: true, Model: rec.Model, Agent: harness, Note: rec.Note}
 		case errors.Is(err, ErrNotFound):
 			// Validate before anything is created or recorded.
-			model, err := m.ResolveModel(req.Model)
+			route, err := m.RouteModel(wantHarness, req.Model)
 			if err != nil {
 				return err
 			}
-			req.Model = model
+			requested, model := strings.TrimSpace(req.Model), route.Model
+			req.Model, req.Agent = model, route.Agent
 			name := req.SessionName
 			agentID := newAgentID()
 			if name == "" {
-				name = "pi-" + strings.TrimPrefix(agentID, "pa_")
+				prefix := "pi-"
+				if route.Agent == HarnessAgy {
+					prefix = "agy-"
+				}
+				name = prefix + strings.TrimPrefix(agentID, "pa_")
 			}
 			exists, err := m.Creator.Exists(name)
 			if err != nil {
@@ -268,13 +295,19 @@ func (m *Manager) Start(req StartRequest) (*StartResult, error) {
 				return denied("session %q already exists; MCP may only start agents in new sessions", name)
 			}
 			rec = &idemRecord{Kind: "start", KeyHash: keyHash, RequestHash: reqHash, AgentID: agentID, TaskID: newTaskID(),
-				PiSessionID: newPiSessionID(time.Now()), SessionName: name, CreatingSession: true, CreatedAt: m.Store.now(), Model: model}
+				PiSessionID: newPiSessionID(time.Now()), SessionName: name, CreatingSession: true, CreatedAt: m.Store.now(), Model: model, Note: route.Note}
+			if route.Agent != HarnessPi {
+				rec.Harness = route.Agent
+			}
+			if !strings.EqualFold(requested, model) {
+				rec.RequestedModel = requested
+			}
 			// Persist the IDs before any side effect so a crash can resume
 			// with the same identities.
 			if err := m.Store.saveIdem(rec); err != nil {
 				return err
 			}
-			result = &StartResult{AgentID: rec.AgentID, TaskID: rec.TaskID, Session: rec.SessionName, PiSessionID: rec.PiSessionID, Model: model}
+			result = &StartResult{AgentID: rec.AgentID, TaskID: rec.TaskID, Session: rec.SessionName, PiSessionID: rec.PiSessionID, Model: model, Agent: route.Agent, Note: route.Note}
 		default:
 			return err
 		}
@@ -313,7 +346,7 @@ func (m *Manager) completeStart(rec *idemRecord, req StartRequest) error {
 			PiSessionID: rec.PiSessionID, Binding: Binding{TmuxSession: created.TmuxName},
 			Lease:     Lease{Holder: LeaseManaged, Generation: 1, Since: now, Reason: "created"},
 			CreatedAt: now, CreatedBy: req.By, StartTaskID: rec.TaskID, StartIdemHash: rec.KeyHash,
-			Model: req.Model,
+			Model: req.Model, Harness: rec.Harness,
 		}
 		if err := m.Store.ensureAgentDirs(agent.ID); err != nil {
 			return err
@@ -544,7 +577,7 @@ func (m *Manager) launchLocked(agentID string, relaunch bool) error {
 		return err
 	}
 	chatPath := ""
-	if m.Config.ChatReadOnly {
+	if m.Config.ChatReadOnly && agent.HarnessName() == HarnessPi {
 		var chatErr error
 		chatErr = pichat.IgnoreRuntimeFiles(agent.Worktree)
 		if chatErr == nil {
@@ -558,9 +591,15 @@ func (m *Manager) launchLocked(agentID string, relaunch bool) error {
 			fmt.Fprintln(os.Stderr, "devx: optional managed Pi Chat unavailable")
 		}
 	}
+	var agyArgv []string
+	if agent.HarnessName() == HarnessAgy {
+		if agyArgv, err = m.agyArgv(agent, bridgePath); err != nil {
+			return err
+		}
+	}
 	scriptPath := filepath.Join(m.Store.AgentDir(agent.ID), "launch.sh")
 	writeScript := func(a *Agent) error {
-		if err := writeFileAtomic(scriptPath, []byte(m.launchScript(a, nonce, bridgePath, chatPath))); err != nil {
+		if err := writeFileAtomic(scriptPath, []byte(m.harnessScript(a, nonce, bridgePath, chatPath, agyArgv))); err != nil {
 			return err
 		}
 		return os.Chmod(scriptPath, 0o700)
@@ -658,8 +697,17 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'"'"
 
 func (m *Manager) launchScript(a *Agent, nonce, bridgePath string, chatExtensions ...string) string {
 	chatPath := ""
-	if m.Config.ChatReadOnly && len(chatExtensions) > 0 {
+	if len(chatExtensions) > 0 {
 		chatPath = chatExtensions[0]
+	}
+	return m.harnessScript(a, nonce, bridgePath, chatPath, nil)
+}
+
+// harnessScript is the pane's launch script. agyArgv, when set, runs
+// Antigravity's chat bridge instead of Pi.
+func (m *Manager) harnessScript(a *Agent, nonce, bridgePath, chatPath string, agyArgv []string) string {
+	if !m.Config.ChatReadOnly {
+		chatPath = ""
 	}
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n# Generated by devx for managed Pi agent " + a.ID + ". Do not edit.\n")
@@ -669,7 +717,10 @@ func (m *Manager) launchScript(a *Agent, nonce, bridgePath string, chatExtension
 		"DEVX_PI_LAUNCH_NONCE": nonce,
 		"DEVX_PI_DEVX_SESSION": a.DevxSession,
 	}
-	if chatPath != "" {
+	if agyArgv != nil {
+		env["SESSION_NAME"] = a.DevxSession // for the permission flag
+	}
+	if chatPath != "" || agyArgv != nil {
 		env["DEVX_PI_CHAT_DIR"] = filepath.Join(a.Worktree, ".devx", "pi-chat")
 		env["DEVX_PI_CHAT_WORKTREE"] = a.Worktree
 		env["DEVX_PI_CHAT_SESSION_INSTANCE"] = a.SessionInstanceID
@@ -711,13 +762,20 @@ func (m *Manager) launchScript(a *Agent, nonce, bridgePath string, chatExtension
 		// keeps a.Model in step with model changes.
 		args = append(args, "--model", a.Model)
 	}
+	label := "Pi"
+	if agyArgv != nil {
+		label, args = "Antigravity", agyArgv
+		if id := agy.ModelID(a.Model); id != "" {
+			args = append(append([]string{}, args...), "--model", id)
+		}
+	}
 	quoted := make([]string, len(args))
 	for i, s := range args {
 		quoted[i] = shellQuote(s)
 	}
 	b.WriteString(strings.Join(quoted, " ") + "\n")
 	b.WriteString("status=$?\n")
-	fmt.Fprintf(&b, "echo\necho \"=== Pi exited (status $status). Managed agent %s is offline. ===\"\n", a.ID)
+	fmt.Fprintf(&b, "echo\necho \"=== %s exited (status $status). Managed agent %s is offline. ===\"\n", label, a.ID)
 	fmt.Fprintf(&b, "echo \"Relaunch it with: devx agent relaunch %s\"\n", a.ID)
 	// Hold the pane without a shell so nothing typed here can execute and
 	// devx never has a shell it could mistake for Pi.
@@ -757,10 +815,12 @@ func (m *Manager) Send(req SendRequest) (*SendResult, error) {
 	if err := validatePrompt(req.Prompt); err != nil {
 		return nil, err
 	}
-	if a, err := m.Store.LoadAgent(req.AgentID); err != nil {
+	agent, err := m.Store.LoadAgent(req.AgentID)
+	if err != nil {
 		return nil, err
-	} else if a.RetiredAt != nil {
-		return nil, denied("agent %s is retired: its session %q was removed", a.ID, a.DevxSession)
+	}
+	if agent.RetiredAt != nil {
+		return nil, denied("agent %s is retired: its session %q was removed", agent.ID, agent.DevxSession)
 	}
 	if err := checkModelSyntax(req.Model); err != nil {
 		return nil, err
@@ -768,11 +828,11 @@ func (m *Manager) Send(req SendRequest) (*SendResult, error) {
 	keyHash := hashKey("send", req.AgentID, req.IdempotencyKey)
 	reqHash := hashKey(req.Prompt)
 	var out *SendResult
-	err := m.Store.withIdemLock(keyHash, func() error {
+	err = m.Store.withIdemLock(keyHash, func() error {
 		rec, err := m.Store.loadIdem(keyHash)
 		if err == nil {
 			// Judged against the record only (see Start).
-			if rec.RequestHash != reqHash || !sameModelRequest(req.Model, rec.Model) {
+			if rec.RequestHash != reqHash || !rec.sameModel(req.Model) {
 				return fmt.Errorf("idempotency_key was already used for a different prompt")
 			}
 			out = &SendResult{TaskID: rec.TaskID, Replayed: true, Model: rec.Model}
@@ -787,10 +847,13 @@ func (m *Manager) Send(req SendRequest) (*SendResult, error) {
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		model, err := m.ResolveModel(req.Model)
+		// A session stays in its harness: a model that needs the other one
+		// is refused, naming where to start it.
+		route, err := m.RouteModel(agent.HarnessName(), req.Model)
 		if err != nil {
 			return err
 		}
+		model := route.Model
 		if model != "" {
 			// Refuse before recording anything: a bridge that cannot switch
 			// models would deliver the prompt on the wrong model.
@@ -805,6 +868,9 @@ func (m *Manager) Send(req SendRequest) (*SendResult, error) {
 			}
 		}
 		rec = &idemRecord{Kind: "send", KeyHash: keyHash, RequestHash: reqHash, AgentID: req.AgentID, TaskID: newTaskID(), CreatedAt: m.Store.now(), Model: model}
+		if requested := strings.TrimSpace(req.Model); !strings.EqualFold(requested, model) {
+			rec.RequestedModel = requested
+		}
 		if err := m.Store.saveIdem(rec); err != nil {
 			return err
 		}

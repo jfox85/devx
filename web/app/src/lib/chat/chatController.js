@@ -500,7 +500,14 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     receiptTimer = setTimeout(() => { receiptTimer = null; checkPending() }, wait)
   }
 
-  async function send() {
+  function waitForReceipt(command) {
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{completionWaiters.delete(command.request_id);resolve(false)},30000)
+      completionWaiters.set(command.request_id,{resolve,timer})
+    })
+  }
+
+  async function send({waitForAcceptance = false} = {}) {
     if (destroyed || !state.canSend) return false
     const text = state.draft
     const binding = state.binding
@@ -526,6 +533,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if(!pendingStore.save(sessionName,windowIndex,record)) {
       set({error:'Could not save this send safely. Nothing was sent. Free browser storage or reload and try again.'});return false
     }
+    // Send + next also needs the eventual receipt when the POST is ambiguous.
+    // Never repeat the send. A session switch or timeout cancels navigation.
+    const completion = waitForAcceptance ? waitForReceipt(command) : null
     echoBaseline = new Set(state.messages.filter(m => m?.role === 'user').map(m => m.id))
     drafts.clear(binding.session_id)
     resetPromptNavigation()
@@ -538,7 +548,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       outcome = { state: 'unknown', error: '' }
     }
     settle(record, outcome)
-    return outcome.state === 'accepted'
+    return completion ?? (outcome.state === 'accepted')
   }
 
   async function stop() {
@@ -632,10 +642,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const command={instance:state.binding.instance,session_id:state.binding.session_id,request_id:uuid(),...fields}
     const record={command,draft:'',createdAt:now(),channel:'control'}
     if(!pendingStore.save(sessionName,controlKey,record)) {set({error:'Could not save this request safely. Nothing was sent. Free browser storage or reload and try again.'});return false}
-    const completion=new Promise(resolve=>{
-      const timer=setTimeout(()=>{completionWaiters.delete(command.request_id);resolve(false)},30000)
-      completionWaiters.set(command.request_id,{resolve,timer})
-    })
+    const completion = waitForReceipt(command)
     set({controlPending:{...record,status:'sending'},error:''})
     let outcome
     try{outcome=await postCommand(command)}catch{outcome={state:'unknown'}}

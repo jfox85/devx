@@ -10,7 +10,7 @@
   import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
   import LibraryGallery from '../artifacts/LibraryGallery.svelte'
   import TableScroll from './TableScroll.svelte'
-  import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
+  import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
@@ -47,7 +47,7 @@
   // Local files linked from a reply (file:///…), previewed through the chat
   // file endpoint. localViewer = {items, id} while that viewer is open.
   let localViewer = null
-  $: localFileQuery = s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
+  $: localFileQuery = !deps.managed && s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
   function replyFiles(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
   function openLocalFile(items,id){if(!items.length)return;localViewer={items,id};onViewerOpened()}
   // An inline chip opens the reply's whole file set, so prev/next work as in
@@ -61,11 +61,11 @@
   function closeLocalFile(){if(!localViewer)return;localViewer=null;onViewerClosed()}
   let artifactOrigin = '', artifactTimer
   async function refreshArtifacts() {
-    if (artifactsLoading || disposed || document.visibilityState === 'hidden') return
+    if ((deps.managed && (!deps.listArtifacts || artifactViewerID)) || artifactsLoading || disposed || document.visibilityState === 'hidden') return
     artifactsLoading = true
     try {
-      const listed = await listArtifacts(sessionName)
-      if (!disposed) artifacts = listed
+      const listed = await (deps.listArtifacts || listArtifacts)(sessionName)
+      if (!disposed && !(deps.managed && artifactViewerID)) artifacts = listed
     } catch { /* Keep the last gallery available during reconnect. */ }
     finally { artifactsLoading = false }
   }
@@ -92,7 +92,7 @@
   function openChatArtifact(artifact) {
     artifactViewerID = artifact.id
     onViewerOpened()
-    markArtifactsSeen(sessionName).catch(() => {})
+    if (!deps.managed) markArtifactsSeen(sessionName).catch(() => {})
   }
   export function closeViewer() { artifactViewerID = null; localViewer = null; libraryCloseNonce++ }
   function closeChatArtifact() {
@@ -143,7 +143,12 @@
     if(next.size>256)next.delete(next.values().next().value)
     if(failed)failedLinkIcons=next;else loadedLinkIcons=next
   }
-  function presentedLink(token){return linkPresentation(token)||{href:safeHref(token.href),label:token.text}}
+  function presentedLink(token) {
+    const link = linkPresentation(token) || {href:safeHref(token.href),label:token.text}
+    if (!deps.managed) return link
+    // Keep the pilot on its own asset prefix and avoid third-party icon requests.
+    return {...link, iconURL:link.iconURL?.startsWith('/service-icons/') ? '/pilot'+link.iconURL : null}
+  }
   let historyNotice=''
   let promptHistoryOpen=false, promptHistoryElement, promptHistoryFilter='', promptHistoryClearArmed=false, historyCaret=null
   $: promptHistoryEntries=(s.promptHistory || []).map((entry,index)=>({...entry,index,time:promptTime(entry.at)})).filter(entry=>entry.text.toLowerCase().includes(promptHistoryFilter.toLowerCase()))
@@ -301,8 +306,10 @@
     stickToBottom = true
     const sending = $chat.draft
     const from = sessionName
-    const accepted = await chat.send()
-    if (accepted) undeliveredPrompts.sent(from, sending)
+    const key = promptKey()
+    const store = promptStore()
+    const accepted = next === true ? await chat.send({waitForAcceptance:true}) : await chat.send()
+    if (accepted && key) store.sent(key, sending)
     // Move on only once Pi has taken the message; if it did not, stay here so
     // the owner sees why.
     if (next === true && accepted && !disposed) { onSendNext(from); return }
@@ -395,25 +402,35 @@
   // A handed-back prompt DevX could not confirm may already be in Pi's queue
   // or conversation: say so before the owner sends it again.
   let undeliveredWarning = false
+  const promptKey = () => deps.managed ? deps.promptKey : sessionName
+  const promptStore = () => deps.managed ? managedPrompts : undeliveredPrompts
   function takeUndelivered() {
-    if ($chat.binding && undeliveredPrompts.takeBack(sessionName, $chat.draft)) {
+    const key = promptKey()
+    const store = promptStore()
+    if (!key) return
+    if ($chat.binding && store.takeBack(key, $chat.draft)) {
       chat.setDraft('')
       undeliveredWarning = false
       tick().then(autoGrow)
       return
     }
-    const waiting = undeliveredPrompts.get(sessionName)
-    if (!waiting || !$chat.binding || $chat.draft) return
-    undeliveredWarning = undeliveredPrompts.unconfirmed(sessionName)
-    chat.setDraft(waiting)
-    undeliveredPrompts.clear(sessionName)
+    const waiting = store.get(key)
+    if (!waiting || !$chat.binding || $chat.pending) return
+    if ($chat.draft && $chat.draft !== waiting) return
+    undeliveredWarning = store.unconfirmed(key)
+    if (!$chat.draft) chat.setDraft(waiting)
+    store.clear(key)
     tick().then(autoGrow)
   }
-  const handleUndelivered = event => { if (event.detail?.name === sessionName) takeUndelivered() }
+  const handleUndelivered = event => { if (event.detail?.name === promptKey()) takeUndelivered() }
   // Once when the chat is first ready, then only on the event: re-running on
   // every change would refill the box the moment the owner sends or clears it.
   let tookOnBinding = false
-  $: if ($chat.binding && !tookOnBinding) { tookOnBinding = true; takeUndelivered() }
+  $: if ($chat.binding && !tookOnBinding) {
+    tookOnBinding = true
+    // Wait for the editor to mount before writing to its controller.
+    tick().then(() => { if (!disposed) takeUndelivered() })
+  }
   function chooseFiles(event){const files=Array.from(event.currentTarget.files || []);event.currentTarget.value='';actionsOpen=false;addFiles(files)}
   function handlePaste(event){
     const files=Array.from(event.clipboardData?.files || [])
@@ -566,14 +583,14 @@
 <svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
 {#snippet artifactCard(artifact)}
-  <button type="button" class="chat-artifact-card" title={new URL(artifact.url,artifactOrigin).href} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
+  <button type="button" class="chat-artifact-card" title={new URL(artifact.linkURL || artifact.url,artifactOrigin).href} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
     <ArtifactThumbnail {artifact} compact />
     <span class="chat-artifact-caption"><span class="truncate font-medium">{artifact.title}</span><span class="text-[11px] text-gray-400 truncate">{artifact.file?.split('/').pop() || artifact.type}</span></span>
   </button>
 {/snippet}
 
 {#snippet messageArtifactCards(text,user=false,streaming=false)}
-  {#if !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
+  {#if !deps.managed && !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
   {@const files=!user && !streaming ? replyFiles(text) : []}
@@ -597,6 +614,8 @@
   {@const artifact=artifactForHref(token.href,artifacts,artifactOrigin)}
   {#if artifact}
     <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title={new URL(token.href,artifactOrigin).href} on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
+  {:else if deps.managed && link.href?.startsWith('/sessions/')}
+    <button type="button" class="chat-link" on:click={deps.openFiles}>{link.label} · Files</button>
   {:else if link.href}
     <a href={link.href} title={link.href} target="_blank" rel="noopener noreferrer nofollow" class="chat-link">
       <span class="chat-link-icon" aria-hidden="true">

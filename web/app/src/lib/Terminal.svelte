@@ -7,6 +7,7 @@
   import ImageToast from './ImageToast.svelte'
   import ArtifactPane from './artifacts/ArtifactPane.svelte'
   import MobileActionsMenu from './terminal/MobileActionsMenu.svelte'
+  import WindowTabs from './terminal/WindowTabs.svelte'
   import SessionTopbar from './terminal/SessionTopbar.svelte'
   import MobileSessionHeader from './terminal/MobileSessionHeader.svelte'
   import SessionStatusPanel from './terminal/SessionStatusPanel.svelte'
@@ -1554,6 +1555,7 @@
 
   <!-- Session header: crumbs + title + status pill + facts (desktop) + Status toggle -->
   <SessionTopbar
+    {workerID}
     {session}
     {usage}
     {usageEnabled}
@@ -1574,21 +1576,7 @@
   <!-- Window bar: tmux window tabs + labeled workspace actions -->
   <div class="flex items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-9">
     {#if windows.length > 0}
-      <div role="tablist" aria-label="tmux windows" class="flex items-center gap-1 px-2 overflow-x-auto flex-1 min-w-0">
-        {#each windows as win}
-          <button
-            role="tab"
-            aria-selected={win.active}
-            on:click={() => switchWindow(win.index)}
-            class="
-              {chatActive ? 'text-[13px] font-sans' : 'text-[11px] font-mono'} py-1 px-2.5 shrink-0 whitespace-nowrap transition-colors
-              {win.active
-                ? 'text-cyan-300 bg-cyan-950/50 border-b-2 border-cyan-500'
-                : 'text-gray-600 hover:text-gray-300 border-b-2 border-transparent'}
-            "
-          >{win.index}:{win.name}</button>
-        {/each}
-      </div>
+      <WindowTabs {windows} {chatActive} {switchWindow} />
     {:else}
       <button
         on:click={scheduleRefresh}

@@ -486,7 +486,7 @@ func TestMCPToolsAndPermissionDenial(t *testing.T) {
 		names[tl.(map[string]any)["name"].(string)] = true
 	}
 	for _, want := range []string{"pi_list_sessions", "pi_start_task", "pi_send", "pi_status", "pi_result", "pi_events", "pi_cancel",
-		"pi_queue", "pi_update_pending", "pi_supersede_pending"} {
+		"pi_queue", "pi_update_pending", "pi_supersede_pending", "pi_list_models"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}
@@ -496,7 +496,7 @@ func TestMCPToolsAndPermissionDenial(t *testing.T) {
 			t.Errorf("tool %s must not be exposed", forbidden)
 		}
 	}
-	if len(names) != 10 {
+	if len(names) != 11 {
 		t.Errorf("unexpected tool count %d", len(names))
 	}
 	errKind := func(id float64) string {
