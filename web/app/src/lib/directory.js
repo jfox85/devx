@@ -32,17 +32,40 @@ function remoteSession(row) {
   }
 }
 
-export async function readDirectory(worker, signal) {
+export async function readDirectory(worker, signal, pilot = false) {
   let cursor = ''
   const rows = new Map()
   do {
     const query = new URLSearchParams({ limit: '100' })
     if (cursor) query.set('cursor', cursor)
-    const response = await fetch('/api/directory?' + query, { signal, cache: 'no-store' })
+    const response = await fetch((pilot ? '/pilot/api/directory?' : '/api/directory?') + query, { signal, cache: 'no-store' })
+    if (pilot && response.status === 401) window.dispatchEvent(new Event('devx-signout'))
     if (!response.ok) throw new Error('Directory unavailable')
     const page = await response.json()
     for (const row of page.sessions) {
-      if (row.worker !== worker) rows.set(row.id, remoteSession(row))
+      if (row.worker === worker) continue
+      // The pre-lease pilot has no wake endpoint. Retain its history on
+      // Hermes, but don't offer dead rows as the main Boat destination.
+      if (pilot && row.worker === 'Boat' && !row.online) continue
+      const session = remoteSession(row)
+      if (pilot && (session.href || /^Boat-[a-f0-9]{24}~si_[a-f0-9]{24}$/.test(row.id))) {
+        session.href = '#session=' + row.id
+        session.availability = page.availability?.[row.id] || 'unknown'
+        const hints = page.sidebar?.[row.id]
+        session.pinned = !!hints?.pinned
+        session.editable = !!hints?.editable
+        session.deletable = !!hints?.deletable
+        session.hasRoutes = !!hints?.has_routes
+        if (hints?.display_name) session.display_name = hints.display_name
+        if (session.editable) session.done_at = hints.done ? (session.done_at || row.last_seen) : null
+        session.attention_kind = hints?.attention_kind
+        session.attention_at = hints?.attention_at
+        session.attention_seen = !!hints?.attention_seen
+        if (session.editable) session.attention_flag = !!hints.attention_kind
+        if (Date.parse(hints?.snoozed_until) > Date.now()) session.snoozed_until = hints.snoozed_until
+        if (session.availability === 'stopped') session.working_since = null
+      }
+      rows.set(row.id, session)
     }
     const next = page.next_cursor || ''
     if (next && next <= cursor) throw new Error('Invalid directory cursor')
@@ -58,4 +81,11 @@ export function linkedSession(hash, worker, sessions) {
   if (match && match[1] === worker) {
     return sessions.find(s => !s.local_only && s.instance_id === match[2])
   }
+}
+
+// Synthetic filter only. Never use this value as a worker ID in grants.
+export const boatGroup = '@boat'
+export const managedBoat = worker => /^Boat-[a-f0-9]{24}$/.test(worker)
+export function locationMatches(filter, worker) {
+  return !filter || (filter === boatGroup ? managedBoat(worker) : worker === filter)
 }

@@ -11,11 +11,11 @@ const KEY = 'devx_undelivered_prompts_v1'
 // How long a held prompt is kept for a start nobody is following any more.
 const HELD_FOR_MS = 30 * 60_000
 
-export function createUndeliveredPrompts(storage, announce = () => {}, now = () => Date.now()) {
+export function createUndeliveredPrompts(storage, announce = () => {}, now = () => Date.now(), key = KEY) {
   // name -> { prompt, held?, at?, unconfirmed? }. Older pages stored a bare string.
   let entries = {}
   try {
-    const parsed = JSON.parse(storage?.getItem(KEY) || '{}')
+    const parsed = JSON.parse(storage?.getItem(key) || '{}')
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       for (const [name, value] of Object.entries(parsed)) {
         if (typeof value === 'string') entries[name] = { prompt: value }
@@ -26,8 +26,8 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
 
   function save() {
     try {
-      if (Object.keys(entries).length) storage?.setItem(KEY, JSON.stringify(entries))
-      else storage?.removeItem(KEY)
+      if (Object.keys(entries).length) storage?.setItem(key, JSON.stringify(entries))
+      else storage?.removeItem(key)
     } catch { /* still held in memory for this page */ }
   }
 
@@ -124,6 +124,10 @@ function browserStorage() {
   try { return globalThis.sessionStorage } catch { return null }
 }
 
-export const undeliveredPrompts = createUndeliveredPrompts(browserStorage(), name => {
+function announce(name) {
   globalThis.window?.dispatchEvent?.(new CustomEvent(UNDELIVERED_PROMPT_EVENT, { detail: { name } }))
-})
+}
+
+// Local list pruning and status requests must never see worker drafts.
+export const undeliveredPrompts = createUndeliveredPrompts(browserStorage(), announce)
+export const managedPrompts = createUndeliveredPrompts(browserStorage(), announce, Date.now, 'devx_managed_prompts_v1')

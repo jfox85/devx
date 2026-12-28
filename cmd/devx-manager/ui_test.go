@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -54,5 +55,26 @@ func TestReadOnlyUI(t *testing.T) {
 	handler.ServeHTTP(res, req)
 	if res.Code != 403 {
 		t.Fatalf("viewer write: %d", res.Code)
+	}
+}
+
+func TestLegacyChallengeOnlyForDashboard(t *testing.T) {
+	h, err := withUI(http.NotFoundHandler(), fstest.MapFS{"index.html": {Data: []byte("<html lang=en>")}}, "viewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, dest string
+		prompt     bool
+	}{
+		{"/", "document", true}, {"/", "empty", false}, {"/favicon.ico", "image", false}, {"/api/directory", "empty", false},
+	} {
+		r := httptest.NewRequest("GET", tc.path, nil)
+		r.Header.Set("Sec-Fetch-Dest", tc.dest)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 401 || (w.Header().Get("WWW-Authenticate") != "") != tc.prompt {
+			t.Errorf("unexpected challenge for %s %s", tc.path, tc.dest)
+		}
 	}
 }

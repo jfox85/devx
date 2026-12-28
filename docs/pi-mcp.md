@@ -202,6 +202,59 @@ DevX session "<name>"  tmux window "pi-agent"                      │
   Results, errors and event strings pass through credential redaction. This
   is defense in depth, not a guarantee.
 
+## Harnesses: Pi and Antigravity
+
+`pi_list_models` lists the harnesses and the models each offers now. The
+harness follows from the model, so callers can normally omit `agent`:
+
+| Request | Runs in |
+|---|---|
+| no `model`, no `agent` | `pi`, on its default model |
+| any Gemini model, or `agy/<id>` | `agy-chat` (Antigravity) |
+| any other model | `pi` |
+| `agent: "agy-chat"` | Antigravity, if it offers the model |
+
+- **Gemini never runs through a Pi provider over MCP.** Another provider's
+  name for it, such as `google-ai-ultra/gemini-4-neon`, is mapped to
+  Antigravity's. A name without an effort level gets high, then medium, low
+  and xhigh, whichever exists first. The reply's `note` says so.
+- **A mismatch starts nothing.** `agent: "pi"` with a Gemini model fails with
+  `error: "wrong_agent"`, `use_agent` and `use_models`. `pi_send` cannot move
+  a session to the other harness and fails the same way.
+- **Same tools and rules.** Antigravity runs `agy acp` behind DevX's chat
+  bridge, which hosts the same `devx-bridge.ts` that Pi loads. Queueing,
+  leases, results, progress, cancellation and relaunch share that code.
+  `pi_session_id` in the agent record is unused; the bridge heartbeat holds
+  the Antigravity conversation id, which a relaunch reopens.
+- **The pane** shows the conversation. Typing a message takes control.
+  `/devx-release` returns it and `/stop` stops the turn. DevX Web shows the
+  chat read-only.
+- **Permission prompts.** Antigravity asks before running tools. The agent
+  then reports `needs_human` and flags the session. A person answers by typing
+  the option's number in the pane. MCP callers cannot answer. To run without
+  prompts, the owner can set `agy_args: ["--dangerously-skip-permissions"]`.
+- **Requirements:** `agy` signed in, and Node 22.6 or later.
+
+## Boat VMs
+
+With `pi_mcp.boat` set, `pi_start_task` accepts `host: "boat"` for a new
+boat.dev VM, or the name of a VM an agent already started. `pi_list_models`
+returns `hosts` with the models, projects and running VMs.
+
+- VMs run Pi with the manager's CLIProxyAPI models only. Gemini, Antigravity
+  and models the VM lacks are refused before anything starts. The same model
+  under another provider's name is mapped, and `note` says so.
+- One id (`boat_...`) serves as `agent_id` and `task_id`. `pi_status`,
+  `pi_result`, `pi_send`, `pi_cancel` and `pi_finish_host` accept it.
+  `pi_events`, the queue tools and artifacts do not. The model is fixed.
+- Status and result cover the latest message in the conversation. A message
+  still queued on the VM is not reflected until Pi starts it.
+- `state: unknown` means the VM or its Pi cannot be reached. It does not mean
+  the work failed.
+- `pi_cancel` stops the current turn; messages queued behind it still run.
+- The manager limits how many VMs agents hold and start per day, and stops
+  each after four hours. Agents cannot stop a VM the owner has worked on.
+
 ## Queue controls
 
 `pi_send` only **queues**. It never steers or interrupts a running turn. A
@@ -413,7 +466,7 @@ above. A future steer would need all of these:
 ## Safety boundaries
 
 - **Transport:** stdio only, with no network listener.
-- **Tools:** a fixed allowlist of `pi_list_sessions`, `pi_start_task`,
+- **Tools:** a fixed allowlist of `pi_list_sessions`, `pi_list_models`, `pi_start_task`,
   `pi_send`, `pi_status`, `pi_result`, `pi_events`, `pi_cancel`,
   `pi_queue`, `pi_update_pending` and `pi_supersede_pending`. Unknown tool
   names and unknown arguments are rejected. There is no shell/exec tool,
@@ -466,6 +519,10 @@ pi_mcp:
   allowed_projects: [devx]        # required; empty denies every start
   pi_command: pi                  # optional
   pi_args: []                     # optional, e.g. ["--model", "..."]
+  agy_args: []                    # optional `agy acp` arguments for Antigravity agents
+  boat:                           # optional: allow host: "boat"
+    manager: https://...          # DevX manager origin
+    token_file: /abs/path         # its AgentToken, mode 0600
   pass_env: []                    # optional env var names copied into the launch script
 ```
 

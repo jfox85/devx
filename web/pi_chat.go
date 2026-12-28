@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jfox85/devx/internal/managed"
 	"github.com/jfox85/devx/session"
 )
 
@@ -238,7 +239,7 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 		return nil, errPiChatUnavailable
 	}
 	sess := store.Sessions[name]
-	if sess == nil || sess.Path == "" || sess.CreatedAt.IsZero() {
+	if sess == nil || !permitted(ctx, sess) || sess.Path == "" || sess.CreatedAt.IsZero() {
 		return nil, errPiChatUnavailable
 	}
 	out, err := execTmuxOutput("display-message", "-p", "-t", exactTmuxWindowTarget(name, window), "#{pane_id}\t#{window_id}\t#{pane_dead}")
@@ -259,12 +260,18 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 	if sess.Target.Type != "" && sess.Target.Type != "host" {
 		return nil, errPiChatUnavailable
 	}
-	data, err := readPiChatRegistry(sess.Path, strings.TrimPrefix(fields[0], "%")+".json")
+	return hostPiChat(sess, fields[0], fields[1])
+}
+
+// hostPiChat validates the worker-owned registry and socket for one pane.
+// Directory hints must apply the same instance checks as live discovery.
+func hostPiChat(sess *session.Session, paneID, windowID string) (*piChatConnection, error) {
+	data, err := readPiChatRegistry(sess.Path, strings.TrimPrefix(paneID, "%")+".json")
 	if err != nil {
 		return nil, errPiChatUnavailable
 	}
 	var registry piChatRegistry
-	if json.Unmarshal(data, &registry) != nil || !validPiChatAgent(registry.Agent) || registry.Protocol != 1 || registry.PID <= 0 || registry.PaneID != fields[0] || !piChatStableID.MatchString(registry.Instance) || !piChatStableID.MatchString(registry.SessionID) || len(registry.Token) < 24 || len(registry.Token) > 256 || !piChatSocket.MatchString(registry.Socket) || filepath.Clean(registry.Worktree) != filepath.Clean(sess.Path) || registry.SessionInstance != sess.InstanceID {
+	if json.Unmarshal(data, &registry) != nil || !validPiChatAgent(registry.Agent) || registry.Protocol != 1 || registry.PID <= 0 || registry.PaneID != paneID || !piChatStableID.MatchString(registry.Instance) || !piChatStableID.MatchString(registry.SessionID) || len(registry.Token) < 24 || len(registry.Token) > 256 || !piChatSocket.MatchString(registry.Socket) || filepath.Clean(registry.Worktree) != filepath.Clean(sess.Path) || registry.SessionInstance != sess.InstanceID {
 		return nil, errPiChatUnavailable
 	}
 	if !validPiChatManagedBinding(sess, registry) {
@@ -274,7 +281,7 @@ func connectPiChat(ctx context.Context, name, window string) (*piChatConnection,
 	if err != nil || !created.Equal(sess.CreatedAt) || !validPiChatSocket(registry.Socket) {
 		return nil, errPiChatUnavailable
 	}
-	conn := &piChatConnection{registry: registry, workDir: sess.WorkDir, binding: piChatBinding{Instance: registry.Instance, SessionID: registry.SessionID, PaneID: fields[0], WindowID: fields[1]}}
+	conn := &piChatConnection{registry: registry, workDir: sess.WorkDir, binding: piChatBinding{Instance: registry.Instance, SessionID: registry.SessionID, PaneID: paneID, WindowID: windowID}}
 	return conn, nil
 }
 
@@ -353,7 +360,7 @@ func handlePiChatDiscovery(w http.ResponseWriter, r *http.Request) {
 }
 func handlePiChatCommand(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !sameOriginRequest(r) {
+	if _, managedRequest := r.Context().Value(managedKey{}).(managed.Grant); !managedRequest && !sameOriginRequest(r) {
 		writeJSON(w, 403, map[string]string{"error": "same-origin request required"})
 		return
 	}

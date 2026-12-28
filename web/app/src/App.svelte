@@ -4,11 +4,12 @@
   import { isLoggedIn, subscribeToEvents, markSessionSeen, getUsage, getSettings, pinSession, unpinSession } from './api.js'
   import { requestNotificationPermission, notifyFlag } from './lib/notifications.js'
   import Login from './lib/Login.svelte'
+  import Workspace from './lib/Workspace.svelte'
   import SessionList from './lib/SessionList.svelte'
   import Terminal from './lib/Terminal.svelte'
   import QuickSwitcher from './lib/QuickSwitcher.svelte'
   import { markSwitchStart } from './lib/stores/sessionUiState.js'
-  import { nextNeedingYou, topNeedingYou } from './lib/sessionOrdering.js'
+  import { nextWaiting, afterSend, afterClose } from './lib/sessionNavigation.js'
   import ImageToast from './lib/ImageToast.svelte'
   import FlagToast from './lib/FlagToast.svelte'
   import ShareTarget from './lib/ShareTarget.svelte'
@@ -201,11 +202,7 @@
   // working, so without this "next" could lead straight back to them. A
   // newer flag on the same session brings it back.
   let answered = {}
-  // The session being left stays in the list: its row is where "next" starts.
-  const stillWaiting = (sessions, done, from) => sessions.filter(item => item.name === from || !(item.name in done) || (item.attention_at || '') !== done[item.name])
-  // The session to open after answering the one that is open: the next row of
-  // Needs you. null when nothing else is waiting.
-  $: nextSession = nextNeedingYou(stillWaiting(allSessions, answered, activeSession?.name), activeSession?.name || null)
+  $: nextSession = nextWaiting(allSessions, answered, activeSession?.name)
 
   // Opens the next session that needs you, after a composer in `from` had its
   // prompt accepted. Nothing happens if the owner has meanwhile gone to
@@ -217,17 +214,13 @@
     tick().then(() => { nextNotice = message })
   }
   function openNextSession(from) {
-    if (!from || activeSession?.name !== from) return false
-    const current = allSessions.find(item => item.name === from)
-    answered = { ...answered, [from]: current?.attention_at || '' }
-    const next = nextNeedingYou(stillWaiting(allSessions, answered, from), from)
-    if (!next) {
-      say('Sent. Nothing else needs you.')
-      return false
-    }
-    markSwitchStart(next.name)
-    openTerminal(next)
-    say(`Sent. Opened ${next.display_name || next.name}.`)
+    const result = afterSend(allSessions, answered, activeSession?.name, from)
+    if (!result) return false
+    answered = result.answered
+    say(result.message)
+    if (!result.next) return false
+    markSwitchStart(result.next.name)
+    openTerminal(result.next)
     return true
   }
 
@@ -237,7 +230,7 @@
   let closedNoticeTimer
   function handleActiveSessionGone() {
     const { name, display_name } = activeSession
-    const next = topNeedingYou(stillWaiting(allSessions, answered, null))
+    const next = afterClose(allSessions, answered)
     if (next) {
       markSwitchStart(next.name)
       openTerminal(next)
@@ -416,34 +409,9 @@
 {#if !loggedIn}
   <Login />
 {:else}
-  <!--
-    Two-column layout:
-    - Mobile: show sidebar OR terminal (toggled via `view`)
-    - Desktop (lg+): both panels always visible side by side
-  -->
-  <div class="relative flex h-dvh overflow-hidden bg-[#0a0e1a]">
-
-    <!-- Session list sidebar -->
-    <div class="
-      flex flex-col shrink-0
-      {view === 'terminal' ? 'hidden lg:flex lg:w-72 xl:w-80' : 'flex w-full lg:w-72 xl:w-80'}
-      border-r border-[#1e2d4a]
-    ">
-      <SessionList {workerID} {directoryEnabled} onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
-    </div>
-
-    <!-- Terminal / empty state -->
-    <div class="flex-1 flex flex-col min-w-0 {view === 'sessions' ? 'hidden lg:flex' : 'flex'}">
-      {#if activeSession}
-        <Terminal {workerID} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
-      {:else}
-        <!-- Desktop: no session selected yet -->
-        <div class="flex-1 flex flex-col items-center justify-center text-gray-700 select-none">
-          <div class="text-5xl mb-4 opacity-10">⌨</div>
-          <p class="text-xs font-mono tracking-widest uppercase opacity-50">select a session</p>
-        </div>
-      {/if}
-    </div>
+  <Workspace detailOpen={view === 'terminal' && !!activeSession}>
+    <SessionList slot="sidebar" {workerID} {directoryEnabled} onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
+    <Terminal slot="detail" {workerID} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession?.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
 
     <!-- Remote show toast: triggered by devx show <path> from the CLI -->
     {#if remoteShow}
@@ -481,5 +449,5 @@
       <QuickSwitcher onSelect={handleSwitcherSelect} onClose={() => switcherOpen = false} />
     {/if}
 
-  </div>
+  </Workspace>
 {/if}

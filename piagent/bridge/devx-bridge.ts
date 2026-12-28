@@ -850,6 +850,7 @@ export default function devxBridge(pi: ExtensionAPI) {
 			mode,
 			protocol: PROTOCOL,
 			model: modelRef(ctx.model),
+			...(ctx.needsHuman ? { needs_human: String(ctx.needsHuman).slice(0, 300) } : {}),
 			...(receipt ? { result_pending: receipt.task_id, publish_attempts: publishAttempts, publish_error: publishError } : {}),
 			...(humanClaimPending ? { human_claim_pending: true } : {}),
 		});

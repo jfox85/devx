@@ -13,6 +13,7 @@ import (
 	"github.com/jfox85/devx/agy"
 	artifactpkg "github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/config"
+	"github.com/jfox85/devx/internal/managed"
 	"github.com/jfox85/devx/piagent"
 	"github.com/jfox85/devx/session"
 )
@@ -119,7 +120,10 @@ func projectAgent(project string) string {
 // ?agent=agy (or agy-chat) it lists the agy account's models instead, with
 // agy's own names for them, and an error if agy could not list them.
 func handleListModels(w http.ResponseWriter, r *http.Request) {
-	if agy.IsAgent(r.URL.Query().Get("agent")) {
+	writeJSON(w, http.StatusOK, sessionModels(r.URL.Query().Get("agent")))
+}
+func sessionModels(agent string) managed.Models {
+	if agy.IsAgent(agent) {
 		refs, names := []string{}, map[string]string{}
 		models, err := listAgyModels()
 		failed := ""
@@ -131,20 +135,18 @@ func handleListModels(w http.ResponseWriter, r *http.Request) {
 			refs = append(refs, m.Ref())
 			names[m.Ref()] = m.Name
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"models": refs, "names": names, "default": "", "error": failed})
-		return
+		return managed.Models{Models: refs, Names: names, Error: failed}
 	}
 	models, err := listPiModels()
 	if err != nil {
 		log.Printf("models: %v", err)
-		writeJSON(w, http.StatusOK, map[string]any{"models": []string{}, "default": ""})
-		return
+		return managed.Models{Models: []string{}}
 	}
 	enabled, def := piModelSettings()
 	if picked := matchModels(models, enabled); len(picked) > 0 {
 		models = picked
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": models, "default": def})
+	return managed.Models{Models: models, Default: def}
 }
 
 // matchModels keeps the models that match any pattern. Like Pi, "*" stops at

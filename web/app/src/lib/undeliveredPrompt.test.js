@@ -131,3 +131,20 @@ test('the prompt of a failed start is kept with its settings until it is retried
   later.clear('s')
   assert.deepEqual(createUndeliveredPrompts(storage).failures(), [])
 })
+
+test('worker drafts survive local pruning and never follow a replaced session or another worker', () => {
+  const storage = fakeStorage()
+  const workerStore = () => createUndeliveredPrompts(storage, undefined, Date.now, 'worker')
+  const key = '~Boat~si_one'
+  workerStore().hold(key, 'task')
+  const local = createUndeliveredPrompts(storage)
+  assert.deepEqual(local.pending(), [])
+  local.prune([])
+  const reloaded = workerStore()
+  const [held] = reloaded.pending()
+  reloaded.set(held.name, held.prompt, {unconfirmed:true})
+  assert.equal(reloaded.unconfirmed(key), true)
+  assert.equal(reloaded.get('~Boat~si_two'), '')
+  assert.equal(reloaded.get('~mac~si_one'), '')
+  assert.equal(reloaded.get(key), 'task')
+})

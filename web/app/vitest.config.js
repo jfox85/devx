@@ -9,6 +9,9 @@ export default defineConfig({
     include: ['src/**/*.test.js'],
     exclude: [
       'src/api.test.js',
+      'src/pilot/*.test.js',
+      'src/lib/sessionNavigation.test.js',
+      'src/lib/directory.test.js',
       'src/lib/piChatTransport.test.js',
       'src/lib/sessionOrdering.test.js',
       'src/lib/sessionRoutes.test.js',

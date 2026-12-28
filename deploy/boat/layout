@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+"""Prepare a reviewed host layout without executing repository tmux commands."""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+name = sys.argv[1]
+if not re.fullmatch(r'[a-zA-Z0-9_-]+', name):
+    raise SystemExit(1)
+root = Path.home() / 'project' / '.worktrees' / name
+if root.resolve() != root:
+    raise SystemExit(1)
+# devx pi uses the model stored with this instance on first launch.
+windows = [
+    dict(window_name='pi', panes=['devx pi -c']),
+    dict(window_name='shell', panes=['exec bash -i']),
+]
+if json.loads((Path.home() / '.devx-worker/repo.json').read_text())['repo'] == 'jfox85/devx':
+    windows.append(dict(window_name='services', panes=['devx web --config "$HOME/.devx-worker/preview.yaml"']))
+for window in windows:
+    window['shell_command_before'] = ['export SESSION_NAME=' + name]
+with tempfile.NamedTemporaryFile(dir=root, delete=False, mode='w') as f:
+    json.dump(dict(session_name=name, start_directory=str(root), windows=windows), f)
+os.replace(f.name, root / '.tmuxp.yaml')
