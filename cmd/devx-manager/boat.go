@@ -153,6 +153,11 @@ func (p *pilotServer) relay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "worker offline", 503)
 		return
 	}
+	// Only the owner's browser comes through here; agent jobs do not.
+	if r.Method == "POST" && !p.markOwnerUse(id) {
+		http.Error(w, "could not record use of this VM", 503)
+		return
+	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	target := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(l.Port)}
 	proxy := httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {

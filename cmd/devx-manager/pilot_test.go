@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -19,6 +20,9 @@ import (
 )
 
 func TestPilotIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("pilot.json must have private POSIX file modes")
+	}
 	const origin = "https://manager.example:8444"
 	const owner = "owner@example.org"
 	dir := t.TempDir()

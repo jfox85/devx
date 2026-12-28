@@ -265,9 +265,10 @@ func (p *pilotServer) agentStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nothing is running", 409)
 		return
 	}
-	if a.command(w, c, map[string]string{"action": "stop", "run_id": c.Snapshot.Run, "request_id": uuid.NewString()}) && len(c.Snapshot.Followups) > 0 {
+	if a.command(w, c, map[string]string{"action": "stop", "run_id": c.Snapshot.Run, "request_id": uuid.NewString()}) && len(c.Snapshot.Followups) > 0 && !c.Snapshot.QueuePaused {
 		// Stop holds the messages queued behind the turn. Only the turn was
-		// cancelled, so let them run once Pi is idle.
+		// cancelled, so let them run once Pi is idle,
+		// unless someone had already paused them.
 		a.call(a.chatGrant(), "pi-chat/commands"+a.Query, map[string]string{"action": "queue_resume", "instance": c.Binding.Instance, "session_id": c.Binding.Session, "request_id": uuid.NewString()}, nil)
 	}
 }
@@ -277,7 +278,7 @@ func (q *launchQueue) ownerMark(worker string) string { return filepath.Join(q.d
 // noteOwnerUse records, before it happens, that the owner is about to work on
 // a VM an agent started. Agents can then no longer stop it, even if the work
 // leaves no session to find, such as a terminal. Just reading a chat does not
-// count. It answers the request and returns false if this cannot be saved.
+// count; messages sent to one are recorded by the relay. It answers the request and returns false if this cannot be saved.
 func (p *pilotServer) noteOwnerUse(w http.ResponseWriter, r *http.Request) bool {
 	if p.launches == nil || r.Method != http.MethodPost {
 		return true
@@ -299,7 +300,17 @@ func (p *pilotServer) noteOwnerUse(w http.ResponseWriter, r *http.Request) bool 
 	if worker == "" {
 		worker, _, _ = strings.Cut(in.ID, "~")
 	}
-	if !boatID.MatchString(worker) {
+	if !p.markOwnerUse(worker) {
+		http.Error(w, "could not record use of this VM", 503)
+		return false
+	}
+	return true
+}
+
+// markOwnerUse makes worker the owner's if an agent started it. It returns
+// false if that could not be saved.
+func (p *pilotServer) markOwnerUse(worker string) bool {
+	if p.launches == nil || !boatID.MatchString(worker) {
 		return true
 	}
 	p.launches.mu.Lock()
@@ -309,11 +320,7 @@ func (p *pilotServer) noteOwnerUse(w http.ResponseWriter, r *http.Request) bool 
 			continue
 		}
 		if j, ok := p.launches.load(id); !ok || j.Agent {
-			if err := os.WriteFile(p.launches.ownerMark(worker), nil, 0600); err != nil {
-				http.Error(w, "could not record use of this VM", 503)
-				return false
-			}
-			return true
+			return os.WriteFile(p.launches.ownerMark(worker), nil, 0600) == nil
 		}
 	}
 	return true

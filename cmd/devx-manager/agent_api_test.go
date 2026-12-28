@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,9 @@ type agentFixture struct {
 
 func newAgentFixture(t *testing.T, max int) *agentFixture {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the manager's owner UI needs POSIX file modes and Unix sockets")
+	}
 	f := &agentFixture{t: t, token: managed.Random()}
 	for port := 18900; port < 19900 && f.port == 0; port++ {
 		if ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
@@ -324,6 +328,12 @@ func TestAgentStatusHidesAnswerWhileMessagesWait(t *testing.T) {
 	if !slices.Equal(f.actions, []string{"send", "stop", "queue_resume"}) {
 		t.Fatal(f.actions)
 	}
+	// A queue somebody paused stays paused.
+	set(map[string]any{"state": "running", "run_id": "r2", "queue_paused": true, "queued_followups": []any{map[string]string{"id": "x"}}})
+	f.call("POST", "jobs/"+id+"/stop", f.token, "")
+	if f.actions[len(f.actions)-1] != "stop" {
+		t.Fatal("cancelling released a paused queue")
+	}
 }
 
 func TestOwnerUseKeepsAgentsFromStoppingVM(t *testing.T) {
@@ -353,6 +363,21 @@ func TestOwnerUseKeepsAgentsFromStoppingVM(t *testing.T) {
 	}
 	if _, err := os.Stat(mark); err == nil {
 		t.Fatal("reading a chat must not claim the VM")
+	}
+	// Sending a message through the relay claims it.
+	relay := func(method, path string) {
+		r := httptest.NewRequest(method, "/pilot/relay/"+job.Worker+"/api/"+path, strings.NewReader("{}"))
+		r.Header.Set("Tailscale-User-Login", "o@example.org")
+		r.Header.Set("Authorization", "Bearer grant")
+		f.h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+	relay("GET", "pi-chat")
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("reading through the relay must not claim the VM")
+	}
+	relay("POST", "pi-chat/commands")
+	if err := os.Remove(mark); err != nil {
+		t.Fatal("an owner message must claim the VM")
 	}
 	// The body must still reach the handler, and the session is not yet
 	// reported: only the mark protects it.

@@ -1,12 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +36,9 @@ func TestBoatLeaseBoundaries(t *testing.T) {
 	}
 }
 func TestBoatStateDoesNotDiscloseSecretOrPort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Boat broker needs Unix sockets")
+	}
 	dir, err := os.MkdirTemp("/tmp", "boat-test-")
 	if err != nil {
 		t.Fatal(err)
@@ -48,9 +51,10 @@ func TestBoatStateDoesNotDiscloseSecretOrPort(t *testing.T) {
 	}
 	defer ln.Close()
 	key := strings.Repeat("s", 64)
-	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(boatState{Leases: []boatLease{{Worker: "Boat-0123456789abcdef12345678", Token: key, Port: 18000, Project: "devx", State: "creating"}}})
-	}))
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		result(w, boatState{Leases: []boatLease{{Worker: "Boat-0123456789abcdef12345678", Token: key, Port: 18000, Project: "devx", State: "creating"}}})
+	})
+	go func() { _ = http.Serve(ln, handler) }()
 	p := &pilotServer{pilotConfig: pilotConfig{BoatSocket: path, Owner: "me"}}
 	w := httptest.NewRecorder()
 	p.boats(w, httptest.NewRequest("GET", "/pilot/api/boat/state", nil))

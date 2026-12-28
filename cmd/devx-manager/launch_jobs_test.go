@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ func TestBoatLaunchReceiptAndRedaction(t *testing.T) {
 		t.Fatal("save")
 	}
 	path := filepath.Join(dir, "boat-launches", v.Request+".json")
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+	if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0600) {
 		t.Fatal("not private")
 	}
 	w := httptest.NewRecorder()

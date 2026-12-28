@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -108,6 +109,9 @@ func TestBoatJobsOverMCP(t *testing.T) {
 	}
 	if out := call("pi_finish_host", map[string]any{"task_id": id}); out["stopping"] != true {
 		t.Fatalf("finish: %v", out)
+	}
+	if runtime.GOOS == "windows" {
+		return // no POSIX file modes to check
 	}
 	if err := os.Chmod(token, 0o644); err != nil {
 		t.Fatal(err)

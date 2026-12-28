@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,9 @@ func TestManagedSidebarChecksInstanceAndReplay(t *testing.T) {
 }
 
 func TestManagedServiceLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the preview file must have private POSIX file modes")
+	}
 	s := setupArtifactAPITest(t)
 	s.InstanceID = "si_0123456789abcdef01234567"
 	f := filepath.Join(t.TempDir(), "routes.json")

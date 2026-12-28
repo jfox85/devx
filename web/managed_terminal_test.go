@@ -46,7 +46,7 @@ func TestManagedTerminal(t *testing.T) {
 		return strings.TrimSpace(string(data))
 	}
 	tmux("new-session", "-d", "-s", s.Name, "/bin/cat")
-	defer exec.Command("tmux", "kill-session", "-t", "="+s.Name).Run()
+	defer func() { _ = exec.Command("tmux", "kill-session", "-t", "="+s.Name).Run() }()
 	tmux("new-window", "-d", "-t", "="+s.Name+":", "/bin/cat")
 	wins, err := terminalWindows(t.Context(), s.Name)
 	if err != nil || len(wins) != 2 {
