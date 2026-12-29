@@ -278,6 +278,15 @@ func TestSavedFilePathsAreOnesTheAgentCanRead(t *testing.T) {
 	}
 }
 
+// Without the session record DevX cannot tell which path the agent can read.
+func TestFilesAreNotSavedForASessionThatCannotBeRead(t *testing.T) {
+	setupStart(t, nil)
+	files := startFiles{Attachments: []piChatTextAttachment{{Name: "a.md", MIMEType: "text/markdown", Text: "x"}}}
+	if paths, err := files.save("no-such-session"); err == nil || len(paths) != 0 {
+		t.Fatalf("paths=%v err=%v", paths, err)
+	}
+}
+
 func TestStartSessionRefusesBadAttachmentsBeforeCreating(t *testing.T) {
 	f := setupStart(t, nil)
 	for _, bad := range []string{

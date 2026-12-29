@@ -19,7 +19,7 @@
   import { getSessionChrome, setSessionChrome, markIframeLoad, markTerminalReady } from './stores/sessionUiState.js'
   import { createTerminalAttempt, terminalFramePath } from './terminalActivity.js'
   import { isImageFile } from './imagePolicy.js'
-  import { isDesktop, desktopConfig, clipboardImage, fileFromBase64 as decodeFile, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
+  import { isDesktop, desktopConfig, clipboardImage, fileFromBase64 as decodeFile, filesClaimed, DESKTOP_EVENTS, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
   import { createKeyboardProxyQueue } from './terminal/keyboardProxyQueue.js'
   import { attachFrameInputListeners as attachListeners } from './terminal/frameInputListeners.js'
 
@@ -523,13 +523,17 @@
       const comma = data.dataURL.indexOf(',')
       const base64 = comma >= 0 ? data.dataURL.slice(comma + 1) : ''
       if (!base64) return
-      processImageFile(fileFromBase64({
+      const image = {
         name: typeof data.name === 'string' ? data.name : 'clipboard.png',
         type: typeof data.mime === 'string' ? data.mime : 'image/png',
         data: base64,
-      }))
+      }
+      // The frame can keep focus after a dialog that takes files has opened.
+      if (filesClaimed()) window.dispatchEvent(new CustomEvent(DESKTOP_EVENTS.fileDrop, { detail: [image] }))
+      else processImageFile(fileFromBase64(image))
     } else if (data.type === 'devx:terminal-clipboard-image' && isDesktop()) {
-      handleDesktopClipboardPaste()
+      if (filesClaimed()) window.dispatchEvent(new CustomEvent('devx:pasteImage'))
+      else handleDesktopClipboardPaste()
     } else if (data.type === 'devx:openExternal' && typeof data.url === 'string') {
       // The ttyd page's injected window.open override forwards clicked terminal
       // URLs here so the desktop shell opens them in the user's real browser.
@@ -643,6 +647,7 @@
   }
 
   function handleKeyboardProxyPaste(e) {
+    if (filesClaimed()) return // a dialog that takes files gets it on window
     if (chatActive || piDiscoveryPending) return
     if (composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
     const items = e.clipboardData?.items || []

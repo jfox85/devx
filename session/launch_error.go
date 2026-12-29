@@ -39,7 +39,7 @@ func tmuxError(command string, err error, output []byte) error {
 
 // addedToOwnSession matches a tmuxp traceback that failed adding a window or
 // pane, which means that load had already made the session itself.
-var addedToOwnSession = regexp.MustCompile(`\bin (new_window|split\w*)\b`)
+var addedToOwnSession = regexp.MustCompile(`(?m)^\s*File ".*", line \d+, in (new_window|split\w*)\s*$`)
 
 var ansiSequence = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 

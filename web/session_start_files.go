@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,14 +32,20 @@ func (f startFiles) save(name string) ([]string, error) {
 		return nil, nil
 	}
 	agentDir := ""
-	if store, err := session.LoadSessions(); err == nil {
-		if sess := store.Sessions[name]; sess != nil && sess.Target.Gatepost.Enabled {
-			agentDir = "/root/.devx/uploads" // where Gatepost mounts the folder
-		} else if sess != nil && sess.IsContainerized() {
-			// Docker sessions mount no uploads folder, so there is no path to
-			// give. The page then asks for the files to be added again.
-			return nil, nil
-		}
+	store, err := session.LoadSessions()
+	if err != nil {
+		return nil, err
+	}
+	sess := store.Sessions[name]
+	if sess == nil {
+		return nil, fmt.Errorf("session %q not found", name)
+	}
+	if sess.Target.Gatepost.Enabled {
+		agentDir = "/root/.devx/uploads" // where Gatepost mounts the folder
+	} else if sess.IsContainerized() {
+		// Docker sessions mount no uploads folder, so there is no path to
+		// give. The page then asks for the files to be added again.
+		return nil, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

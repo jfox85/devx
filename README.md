@@ -625,7 +625,8 @@ permission prompts are under **advanced**. The model applies to the first
 launch; after that the conversation keeps whatever model it is on.
 
 Paste or drop images and text files in the start box, or add them with **+**,
-to send them with the first prompt. The limits are those of an open Pi chat: up to four images
+to send them with the first prompt. (In the desktop app only images can be
+dropped; add text files with **+**.) The limits are those of an open Pi chat: up to four images
 (PNG, JPEG, GIF, WebP; 1 MiB each, 2 MiB in total) and four text files (64 KiB
 each, 128 KiB in total). If DevX can't send the prompt itself (Claude or Codex,
 for example), the prompt waiting in the composer lists the paths of the saved

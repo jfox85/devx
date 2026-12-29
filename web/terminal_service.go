@@ -324,7 +324,7 @@ func writeTerminalError(w http.ResponseWriter, err error) {
 var terminalErrorPage = template.Must(template.New("terminal-error").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terminal did not open</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0e1a;color:#c2d0e6;font:14px/1.6 system-ui,sans-serif}
-main{max-width:32rem;padding:20px}h1{font-size:16px;color:#e9eff9;margin:0 0 8px}p{overflow-wrap:anywhere;margin:0 0 16px}
+main{max-width:32rem;max-height:100vh;box-sizing:border-box;overflow:auto;padding:20px}h1{font-size:16px;color:#e9eff9;margin:0 0 8px}p{overflow-wrap:anywhere;margin:0 0 16px}
 a{display:inline-block;padding:10px 16px;border-radius:6px;background:#22d3ee;color:#06222b;font-weight:600;text-decoration:none}</style></head>
 <body><main role="alert"><h1>This session's terminal did not open</h1><p>{{.}}</p><a href="">Try again</a></main></body></html>
 `))

@@ -70,6 +70,19 @@ func TestEnsureTmuxSessionLeavesASessionMadeAfterItsOwnFailed(t *testing.T) {
 	}
 }
 
+// tmuxp prints the worktree path too; its words are not traceback frames.
+func TestAddedToOwnSessionReadsOnlyTracebackFrames(t *testing.T) {
+	inNewSession := "[Loading] /w/in split view/in new_window/.tmuxp.yaml\n  File \"/w/in split/server.py\", line 574, in new_session\n"
+	if addedToOwnSession.MatchString(inNewSession) {
+		t.Error("a path was taken for a frame")
+	}
+	for _, frame := range []string{"new_window", "split", "split_window"} {
+		if !addedToOwnSession.MatchString("Traceback\n  File \"/lib/x.py\", line 9, in " + frame + "\n    raise\n") {
+			t.Errorf("missed frame %s", frame)
+		}
+	}
+}
+
 func TestContainerSessionRunningOutOfTerminalsIsCleanedUp(t *testing.T) {
 	worktree, alive := stubTmux(t, "")
 	t.Setenv("HOME", t.TempDir())

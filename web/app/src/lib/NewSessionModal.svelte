@@ -213,9 +213,13 @@
 
   // A start on a managed worker sends text only. Say so rather than drop files.
   const NO_MANAGED_FILES = 'Files cannot be sent with a new session on a managed worker yet. Add them in the session once it is open.'
+  // Files are not taken while a start is under way or waiting to be confirmed,
+  // or behind a dialog opened from this box. An error set then would also take
+  // away the button that confirms a managed start.
+  const filesPaused = () => loading || !!prepared || !!createdID || !!submission || tidyOpen || modelPickerOpen
   async function addFiles(list) {
     const chosen = Array.from(list || [])
-    if (!chosen.length || loading) return
+    if (!chosen.length || filesPaused()) return
     if (managedStart) { error = NO_MANAGED_FILES; return }
     error = ''
     preparing += chosen.length
@@ -259,7 +263,7 @@
   // WKWebView leaves images out of the paste event, so ask the host. It counts
   // as a file being read, so a start waits for it.
   async function pasteFromDesktop() {
-    if (loading) return
+    if (filesPaused()) return
     if (managedStart) { error = NO_MANAGED_FILES; return }
     preparing++
     try {
@@ -293,6 +297,7 @@
   // The desktop app reports file drops and its Paste Image menu item on
   // window. The claim keeps them from the session behind this box.
   function handleDesktopDrop(e) {
+    if (filesPaused()) return
     const dropped = []
     let unreadable = false
     for (const payload of Array.isArray(e.detail) ? e.detail : []) {
@@ -302,7 +307,9 @@
     if (unreadable) error = 'Could not read a dropped file.'
   }
   function handleDesktopDropRejected() {
-    error = "Couldn't add a dropped file: unsupported, too large, or unreadable"
+    if (filesPaused()) return
+    // The desktop app hands over dropped images only.
+    error = managedStart ? NO_MANAGED_FILES : "Couldn't add a dropped file. Only images can be dropped in the desktop app; add text files with the plus button."
   }
   function handleDesktopPasteImage() {
     pasteFromDesktop()
@@ -658,7 +665,7 @@
               <li class="flex items-center gap-2 max-w-full rounded-lg bg-[#141b2b] pl-2 text-[12px] font-sans text-gray-300">
                 {#if file.kind === 'image'}<img src={`data:${file.mimeType};base64,${file.data}`} alt="" class="w-9 h-9 my-1 rounded object-cover" />{/if}
                 <span class="min-w-0 max-w-[11rem] truncate" title={file.name}>{file.name}</span>
-                <button type="button" aria-label={`Remove ${file.name}`} on:click={() => removeFile(file.id)} class="shrink-0 min-w-11 min-h-11 text-gray-500 hover:text-gray-200">×</button>
+                <button type="button" aria-label={`Remove ${file.name}`} disabled={loading} on:click={() => removeFile(file.id)} class="shrink-0 min-w-11 min-h-11 text-gray-500 hover:text-gray-200">×</button>
               </li>
             {/each}
           </ul>

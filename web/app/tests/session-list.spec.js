@@ -585,7 +585,7 @@ test('files added at the same moment are all kept', async ({ page }) => {
 // uploads() counts images that reached the session behind the box.
 async function openDesktopStartBox(page) {
   await openNewSession(page)
-  await mockStartAPI(page)
+  const api = await mockStartAPI(page)
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: /^Newer beta/ }).click()
   await expect(page.locator('iframe').first()).toBeAttached()
@@ -606,7 +606,7 @@ async function openDesktopStartBox(page) {
   await page.getByRole('button', { name: 'New session', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'New session' })
   await expect(dialog.locator('#session-prompt')).toBeFocused()
-  return { dialog, drop, uploads, items: dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem') }
+  return { dialog, drop, uploads, api, items: dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem') }
 }
 
 test('desktop drops and pastes go to the start box, never the session behind it', async ({ page }) => {
@@ -630,24 +630,62 @@ test('a paste with no text field focused still goes to the start box', async ({ 
   expect(await uploads()).toBe(1)
 })
 
+test('an image pasted while the terminal still has focus goes to the open start box', async ({ page }) => {
+  const { uploads, items } = await openDesktopStartBox(page)
+  // What the terminal frame posts when it, not the box, gets the paste.
+  await page.locator('iframe').first().evaluate(frame => {
+    const send = frame.contentWindow.eval('(m) => parent.postMessage(m, "*")')
+    send({ type: 'devx:terminal-clipboard-image' })
+  })
+  await expect(items).toHaveCount(1)
+  expect(await uploads()).toBe(1)
+})
+
+test('a stray paste or drop cannot block a managed start that is ready to confirm', async ({ page }) => {
+  await openNewSession(page)
+  await page.keyboard.press('Escape')
+  await page.evaluate(async () => (await import('/tests/fixtures/managedStartBox.js')).openManagedStartBox())
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  const prompt = dialog.locator('#session-prompt')
+  await prompt.fill('Fix this layout')
+  // Files do not go to a managed worker, and the box says so.
+  await expect(dialog.locator('#session-attach')).toHaveCount(0)
+  await giveFiles(prompt, 'paste', [shot])
+  await expect(dialog.getByRole('alert')).toContainText('managed worker')
+  await dialog.locator('button[type=submit]').click()
+  const confirm = dialog.getByRole('button', { name: 'confirm start' })
+  await expect(confirm).toBeVisible()
+  await giveFiles(page.locator('body'), 'paste', [shot])
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('devx:desktop:filedrop-rejected', { detail: ['b.zip'] })))
+  await expect(confirm).toBeVisible()
+  await confirm.click()
+  await expect.poll(() => page.evaluate(() => window.__managedStarted)).toBe('Fix this layout')
+})
+
 test('a start waits for a desktop paste, and sends the image as what it is', async ({ page }) => {
-  const { dialog, items } = await openDesktopStartBox(page)
+  const { dialog, items, api } = await openDesktopStartBox(page)
   await page.evaluate(() => { window.__clipboard = btoa('GIF89a----') })
   await dialog.locator('#session-prompt').fill('Fix this layout')
   await giveFiles(dialog.locator('#session-prompt'), 'paste', [])
   await expect(dialog.getByRole('button', { name: 'start', exact: true })).toBeDisabled()
+  await page.keyboard.press('Enter') // too early: must not start without the image
   await expect(items).toHaveCount(1)
   await expect(items.locator('img')).toHaveAttribute('src', /^data:image\/gif;/)
+  expect(api.posted).toEqual([])
+  await page.keyboard.press('Enter')
+  await expect.poll(() => api.posted.length).toBe(1)
+  expect(api.posted[0].images).toEqual([{ type: 'image', mimeType: 'image/gif', data: Buffer.from('GIF89a----').toString('base64') }])
 })
 
 test('a rejected drop still says so after the accepted files are read', async ({ page }) => {
   const { dialog, items } = await openDesktopStartBox(page)
   await page.evaluate(data => {
-    window.dispatchEvent(new CustomEvent('devx:desktop:filedrop', { detail: [{ name: 'a.png', type: 'image/png', data }] }))
+    window.dispatchEvent(new CustomEvent('devx:desktop:filedrop', { detail: [{ name: 'a.png', type: 'image/png', data }, { name: 'c.bin', type: 'application/x-c', data }] }))
     window.dispatchEvent(new CustomEvent('devx:desktop:filedrop-rejected', { detail: ['b.zip'] }))
   }, PNG)
   await expect(items).toHaveCount(1)
   await expect(dialog.getByRole('alert')).toContainText("Couldn't add")
+  await expect(dialog.getByRole('alert')).toContainText('PNG, JPEG')
 })
 
 test('Enter in the prompt starts; Shift+Enter adds a line; an empty box explains itself', async ({ page }) => {
