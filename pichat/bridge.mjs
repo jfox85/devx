@@ -791,13 +791,15 @@ export default async function(pi) {
         if(!/^\d+$/.test(sinceRaw??'')||(timeoutRaw!==null&&!/^\d+$/.test(timeoutRaw)))return reply(400,{error:'Invalid wait query'});
         const since=Number(sinceRaw);
         const timeoutMs=timeoutRaw===null?10000:Math.max(100,Math.min(15000,Number(timeoutRaw)));
-        if(activeChat.revision!==since){try{return reply(200,activeChat.snapshot())}catch{return reply(409,{error:'Pi session changed'})}}
+        let snap;try{snap=activeChat.snapshot()}catch{return reply(409,{error:'Pi session changed'})}
+        if(snap.revision!==since)return reply(200,snap);
         await activeChat.waitForChange(since,timeoutMs,req);
         if(current!==generation||chat!==activeChat)return reply(409,{error:'Connection changed'});
         if(req.destroyed||res.writableEnded)return;
         if(activeChat.readOnly){const state=await readManaged(activeChat.ctx);if(!state)return reply(409,{error:'Managed Pi identity changed'});activeChat.managedState=state;if(current!==generation||chat!==activeChat)return reply(409,{error:'Connection changed'});}
-        if(activeChat.revision===since){res.writeHead(204,{'Cache-Control':'no-store'});res.end();return;}
-        try{return reply(200,activeChat.snapshot())}catch{return reply(409,{error:'Pi session changed'})}
+        try{snap=activeChat.snapshot()}catch{return reply(409,{error:'Pi session changed'})}
+        if(snap.revision===since){res.writeHead(204,{'Cache-Control':'no-store'});res.end();return;}
+        return reply(200,snap);
       }
       if(req.method==='GET'&&url.pathname==='/capabilities'){try{return reply(200,activeChat.capabilities())}catch{return reply(409,{error:'Pi session changed'})}}
       if(req.method==='GET'&&url.pathname==='/image'){const keys=['instance','session_id','history_generation','message_id','index'];if(keys.some(key=>url.searchParams.getAll(key).length!==1)||[...url.searchParams.keys()].some(key=>!keys.includes(key))||!/^\d+$/.test(url.searchParams.get('history_generation'))||! /^[0-7]$/.test(url.searchParams.get('index')))return reply(400,{error:'Invalid image target'});try{return reply(200,activeChat.image({instance:url.searchParams.get('instance'),session_id:url.searchParams.get('session_id'),history_generation:Number(url.searchParams.get('history_generation')),message_id:url.searchParams.get('message_id'),index:Number(url.searchParams.get('index'))}));}catch(error){return reply(error.status??409,{error:error.message})}}

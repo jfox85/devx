@@ -755,23 +755,29 @@ test('waitForChange returns immediately when stale, wakes on revision bump, time
  const rev=f.chat.revision;
  // Already stale -> resolves immediately.
  await f.chat.waitForChange(rev-1,500);
- // Wakes immediately on revision increment.
- const start=Date.now();
- const waiting=f.chat.waitForChange(rev,2000);
- setTimeout(()=>{f.chat.revision++;},20);
- await waiting;
- assert.ok(Date.now()-start<500,'expected immediate wake on revision bump');
- assert.equal(f.chat._waiters.size,0);
- // Timeout resolves without leaking waiters.
- const tStart=Date.now();
- await f.chat.waitForChange(f.chat.revision,100);
- assert.ok(Date.now()-tStart>=80);
- assert.equal(f.chat._waiters.size,0);
- // Dispose wakes pending waiter cleanly.
- const disposeWait=f.chat.waitForChange(f.chat.revision,5000);
- const dStart=Date.now();
- f.chat.dispose();
- await disposeWait;
- assert.ok(Date.now()-dStart<500,'expected immediate wake on dispose');
- assert.equal(f.chat._waiters.size,0);
+ // Keep Node's event loop alive during assertions (waitForChange unrefs its timer).
+ const keepAlive=setTimeout(()=>{},2000);
+ try{
+  // Wakes immediately on revision increment.
+  const start=Date.now();
+  const waiting=f.chat.waitForChange(rev,2000);
+  setTimeout(()=>{f.chat.revision++;},20);
+  await waiting;
+  assert.ok(Date.now()-start<500,'expected immediate wake on revision bump');
+  assert.equal(f.chat._waiters.size,0);
+  // Timeout resolves without leaking waiters.
+  const tStart=Date.now();
+  await f.chat.waitForChange(f.chat.revision,100);
+  assert.ok(Date.now()-tStart>=80);
+  assert.equal(f.chat._waiters.size,0);
+  // Dispose wakes pending waiter cleanly.
+  const disposeWait=f.chat.waitForChange(f.chat.revision,5000);
+  const dStart=Date.now();
+  f.chat.dispose();
+  await disposeWait;
+  assert.ok(Date.now()-dStart<500,'expected immediate wake on dispose');
+  assert.equal(f.chat._waiters.size,0);
+ }finally{
+  clearTimeout(keepAlive);
+ }
 });

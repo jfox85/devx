@@ -609,6 +609,7 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 	waitSupported := true
 	sentInitial := false
 	lastWrite := time.Now()
+	lastValidate := time.Now()
 	emitSnapshot := func(snapshot piChatSnapshot) bool {
 		if maxMessages > 0 {
 			snapshot = trimSnapshotMessages(snapshot, maxMessages)
@@ -681,6 +682,15 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			if supported {
 				if waitErr == nil && changed {
+					if time.Since(lastValidate) >= time.Second {
+						conn, connErr := connectPiChat(r.Context(), name, window)
+						if connErr != nil || conn.registry.Instance != instance {
+							sendOffline()
+							return
+						}
+						lastConn = conn
+						lastValidate = time.Now()
+					}
 					if !emitSnapshot(snap) {
 						return
 					}
@@ -693,6 +703,7 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 					lastConn = conn
+					lastValidate = time.Now()
 					if !sendKeepalive() {
 						return
 					}
@@ -725,6 +736,7 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			if err == nil {
 				lastConn = conn
+				lastValidate = time.Now()
 				if !emitSnapshot(snapshot) {
 					return
 				}
