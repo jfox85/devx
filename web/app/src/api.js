@@ -85,6 +85,7 @@ export async function createSession(name, project, options = {}) {
   if (options.agent) body.agent = options.agent
   if (options.yolo) body.yolo = true
   if (options.model) body.model = options.model
+  if (options.effort) body.effort = options.effort
   const res = await apiFetch('/sessions', {
     method: 'POST',
     body: JSON.stringify(body),
@@ -110,6 +111,7 @@ export async function startSession(prompt, project, options = {}) {
   if (options.agent) body.agent = options.agent
   if (options.yolo) body.yolo = true
   if (options.model) body.model = options.model
+  if (options.effort) body.effort = options.effort
   if (options.title) body.title = options.title
   if (options.handoff) body.handoff = options.handoff
   if (options.images) body.images = options.images

@@ -371,6 +371,17 @@ test('native model/thinking/name controls never become LLM messages',async t=>{
  assert.equal(f.name,'New title');
  assert.ok(!f.calls.some(x=>typeof x.content==='string'&&(/^\/model|^\/thinking|^\/name/).test(x.content)));
 });
+test('effort levels are reported per model and a level the model lacks is refused',async t=>{
+ const f=richFixture(t);
+ assert.ok(!('thinking_levels' in f.chat.capabilities().models[0]),'unknown levels are left out');
+ f.chat.supportedThinkingLevels=model=>model.reasoning?['low','high']:['off'];
+ assert.deepEqual(f.chat.capabilities().models.map(m=>m.thinking_levels),[['low','high'],['off']]);
+ const bad=action('set_thinking',{level:'max'});
+ f.chat.command(bad);await turn();
+ assert.equal(f.chat.receipt(bad.request_id).state,'rejected');
+ assert.match(f.chat.receipt(bad.request_id).error,/low, high/);
+ assert.equal(f.ctx.thinkingLevel,undefined);
+});
 test('inline question answers arbitrate with the terminal and stale answers cannot run twice',async t=>{
  const f=richFixture(t);let terminalResolve,aborted=false;
  f.ctx.ui.confirm=(title,message,opts)=>new Promise(resolve=>{terminalResolve=resolve;opts.signal.addEventListener('abort',()=>{aborted=true;resolve(false)})});
@@ -582,11 +593,16 @@ test('factory reports the actual CLI public package version over a competing run
  writeFileSync(join(runtime,'bridge.mjs'),readFileSync(new URL('./bridge.mjs',import.meta.url)));writeFileSync(join(runtime,'subagents.mjs'),readFileSync(new URL('./subagents.mjs',import.meta.url)));
  const argv=process.argv[1],env={};for(const key of ['DEVX_PI_CHAT_DIR','TMUX_PANE','DEVX_PI_AGENT_ID','DEVX_PI_CHAT_CONTAINER_ID'])env[key]=process.env[key];
  t.after(()=>{process.argv[1]=argv;for(const[key,value]of Object.entries(env)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
+ const writeAI=(root,levels)=>{const dir=join(root,'node_modules','@earendil-works','pi-ai');mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'package.json'),JSON.stringify({name:'@earendil-works/pi-ai',type:'module',exports:{'.':{import:'./index.mjs'}}}));writeFileSync(join(dir,'index.mjs'),`export const getSupportedThinkingLevels=()=>${JSON.stringify(levels)};`)};
+ writeAI(join(f.dir,'host'),['low','max']);writeAI(runtime,['off']);
+ f.ctx.model={provider:'faux',id:'one',reasoning:true};f.ctx.modelRegistry={getAvailable:()=>[f.ctx.model]};
  process.argv[1]=join(host,'cli.mjs');process.env.DEVX_PI_CHAT_DIR=join(f.dir,'registry');process.env.TMUX_PANE='%999';delete process.env.DEVX_PI_AGENT_ID;delete process.env.DEVX_PI_CHAT_CONTAINER_ID;
  const {default:init}=await import(pathToFileURL(join(runtime,'bridge.mjs')).href);const lifecycle=await init({on(){return()=>{}},registerCommand(){}});t.after(()=>lifecycle.shutdown());f.ctx.mode='tui';await lifecycle.start(f.ctx);
  const registry=JSON.parse(readFileSync(join(f.dir,'registry','999.json'),'utf8'));
  const catalog=await new Promise((resolve,reject)=>{const req=httpRequest({socketPath:registry.socket,path:'/capabilities',headers:{Authorization:'Bearer '+registry.token}},res=>{let data='';res.on('data',chunk=>data+=chunk);res.on('end',()=>resolve(JSON.parse(data)))});req.on('error',reject);req.end()});
  assert.equal(catalog.agent_version,'9.8.7-host');
+ assert.deepEqual(catalog.thinking_levels,['low','max'],'levels come from the running Pi, not a package near the bridge');
+ assert.deepEqual(catalog.models[0].thinking_levels,['low','max']);
 });
 const previewPng={type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='};
 const imageQuery=(f,id,index=0)=>({instance:'launch-one',session_id:'pi-one',history_generation:f.chat.historyGeneration,message_id:id,index});

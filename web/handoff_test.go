@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -105,6 +107,66 @@ func TestStartRefusesAModelItCannotUse(t *testing.T) {
 	}
 	if f.creates.Load() != 0 {
 		t.Fatal("a session was created")
+	}
+}
+
+func TestEffortIsListedPerModelAndStarted(t *testing.T) {
+	stubModels(t)
+	oldList, oldEfforts, oldResolve := listPiModels, listPiEfforts, resolvePiEffort
+	t.Cleanup(func() { listPiModels, listPiEfforts, resolvePiEffort = oldList, oldEfforts, oldResolve })
+	listPiModels = func() ([]string, error) { return []string{"a/opus", "a/own", "cli/opus", "ext/new"}, nil }
+	listPiEfforts = func() (map[string][]string, error) {
+		return map[string][]string{"a/opus": {"low", "high"}, "a/own": {"low", "max"}, "cli/opus": {"off"}, "a/hidden": {"off"}}, nil
+	}
+	dir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"defaultThinkingLevel":"medium","modelThinkingLevels":{"a/own":"low"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handleListModels(w, httptest.NewRequest("GET", "/api/models", nil))
+	var got struct {
+		Efforts        map[string][]string `json:"efforts"`
+		DefaultEfforts map[string]string   `json:"default_efforts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Efforts) != 3 || strings.Join(got.Efforts["a/opus"], " ") != "low high" {
+		t.Fatalf("efforts %v", got.Efforts)
+	}
+	if d := got.DefaultEfforts; d["a/opus"] != "high" || d["a/own"] != "low" || d["cli/opus"] != "off" {
+		t.Fatalf("default efforts %v", d)
+	}
+
+	// Without levels the models are still offered.
+	listPiEfforts = func() (map[string][]string, error) { return nil, errors.New("no Pi") }
+	w = httptest.NewRecorder()
+	handleListModels(w, httptest.NewRequest("GET", "/api/models", nil))
+	if body := w.Body.String(); !strings.Contains(body, "a/opus") || strings.Contains(body, "efforts") {
+		t.Fatalf("listed %s", body)
+	}
+
+	resolvePiEffort = func(model, effort string) (string, error) {
+		if model != "anthropic/opus" || effort != "high" {
+			return "", errors.New("does not support effort")
+		}
+		return effort, nil
+	}
+	f := setupStart(t, nil)
+	if code, body := f.post(t, `{"prompt":"x","agent":"pi","model":"opus","effort":"max"}`); code != http.StatusBadRequest || !strings.Contains(body["error"], "does not support") {
+		t.Fatalf("%d %v", code, body)
+	}
+	if code, body := f.post(t, `{"prompt":"x","agent":"agy-chat","effort":"high"}`); code != http.StatusBadRequest || !strings.Contains(body["error"], "Pi only") {
+		t.Fatalf("%d %v", code, body)
+	}
+	code, body := f.post(t, `{"prompt":"x","agent":"pi","model":"opus","effort":"high"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, body)
+	}
+	f.settle(t, body["name"])
+	if args := strings.Join(f.lastArgs.Load().([]string), " "); !strings.Contains(args, "--model=anthropic/opus --effort=high") {
+		t.Fatalf("create args %q", args)
 	}
 }
 

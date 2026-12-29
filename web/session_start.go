@@ -37,6 +37,7 @@ type startSessionRequest struct {
 	Agent   string `json:"agent"`
 	Yolo    bool   `json:"yolo"`
 	Model   string `json:"model"`
+	Effort  string `json:"effort"`
 	// Title names the session instead of the prompt's first words.
 	Title string `json:"title"`
 	// Handoff names the artifact this prompt came from, if any.
@@ -301,7 +302,7 @@ func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) {
+	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) || !checkStartEffort(w, &req.Effort, req.Model, req.Agent) {
 		return
 	}
 	store, err := session.LoadSessions()
@@ -411,7 +412,7 @@ func (s *Server) launchStart(name, title, prompt string, req startSessionRequest
 	// A name DevX picked must be a branch nobody else made: starting an agent
 	// on an existing branch would run it on code the owner never chose. So
 	// must one an agent suggested in a handoff.
-	create := createSessionRequest{Name: name, Project: req.Project, Target: req.Target, Agent: req.Agent, Yolo: req.Yolo, Model: req.Model, NewBranchOnly: derived || req.Handoff != nil}
+	create := createSessionRequest{Name: name, Project: req.Project, Target: req.Target, Agent: req.Agent, Yolo: req.Yolo, Model: req.Model, Effort: req.Effort, NewBranchOnly: derived || req.Handoff != nil}
 	started := startSessionCreateJob(create, title, func(createErr error) {
 		defer s.starts.done()
 		defer activeStarts.Add(-1)

@@ -1695,7 +1695,7 @@ test('clicking anywhere in a row opens it, but its own buttons still do their jo
 async function mockHandoff(page, { startedAs, project = 'scratch' } = {}) {
   await page.route('**/api/settings', route => route.fulfill({ json: agentSettings }))
   await page.route('**/api/projects', route => route.fulfill({ json: { projects: ['devx', 'scratch'], targets: { scratch: 'host' }, agents: { scratch: 'pi' }, no_worktree: ['scratch'] } }))
-  await page.route('**/api/models', route => route.fulfill({ json: { models: ['anthropic/claude-opus', 'openai/gpt', 'openai/gpt-5-5-mini'], default: 'anthropic/claude-opus' } }))
+  await page.route('**/api/models', route => route.fulfill({ json: { models: ['anthropic/claude-opus', 'openai/gpt', 'openai/gpt-5-5-mini'], default: 'anthropic/claude-opus', efforts: { 'anthropic/claude-opus': ['off'], 'openai/gpt-5-5-mini': ['low', 'medium', 'xhigh'] }, default_efforts: { 'anthropic/claude-opus': 'off', 'openai/gpt-5-5-mini': 'medium' } } }))
   const item = { id: 'h1', type: 'document', title: 'Put docs behind Access', file: 'handoffs/access.md', created: '2026-08-18T12:00:00Z', url: '/sessions/jf-idle/artifacts/handoffs/access.md', handoff: { project, model: 'openai/gpt', ...(startedAs ? { started_as: startedAs } : {}) } }
   await page.route('**/api/artifacts?*', route => route.fulfill({ json: { session: 'jf-idle', artifacts: [item] } }))
   await page.route('**/api/artifacts/seen*', route => route.fulfill({ status: 204 }))
@@ -1728,11 +1728,31 @@ test('a waiting handoff opens the start box filled in, and starts only when told
   await dialog.locator('#session-model').click()
   await picker.getByRole('searchbox', { name: 'Search models' }).fill('mini')
   await picker.getByRole('radio', { name: 'GPT 5.5 Mini · OpenAI' }).check()
+  // Only this model's effort levels are offered.
+  const effort = picker.getByRole('combobox', { name: 'Thinking level' })
+  await expect(effort.locator('option')).toHaveText(['Default (Medium)', 'Low', 'Medium', 'Extra high'])
+  await effort.selectOption('xhigh')
+  // A model without known levels does not inherit it unseen, and coming back
+  // finds the choice again.
+  await picker.getByRole('searchbox', { name: 'Search models' }).fill('gpt')
+  await picker.getByRole('radio', { name: 'GPT · OpenAI', exact: true }).check()
+  await expect(effort).toHaveCount(0)
+  await picker.getByRole('button', { name: 'Use model' }).click()
+  await expect(dialog.locator('#session-model')).not.toContainText('effort')
+  await dialog.locator('#session-model').click()
+  await picker.getByRole('searchbox', { name: 'Search models' }).fill('gpt')
+  await picker.getByRole('radio', { name: 'GPT 5.5 Mini · OpenAI' }).check()
+  await expect(effort).toHaveValue('')
+  await effort.selectOption('xhigh')
+  await picker.getByRole('radio', { name: 'GPT · OpenAI', exact: true }).check()
+  await picker.getByRole('radio', { name: 'GPT 5.5 Mini · OpenAI' }).check()
+  await expect(effort).toHaveValue('xhigh')
   await picker.getByRole('button', { name: 'Use model' }).click()
   await expect(dialog.locator('#session-model')).toContainText('GPT 5.5 Mini')
+  await expect(dialog.locator('#session-model')).toContainText('Extra high effort')
   await dialog.getByRole('button', { name: 'start in background' }).click()
   await expect(dialog).toBeHidden()
-  expect(api.posted).toEqual([{ prompt: 'You are setting up Access.', project: 'scratch', target: 'host', agent: 'pi', model: 'openai/gpt-5-5-mini', title: 'Put docs behind Access', handoff: { session: 'jf-idle', id: 'h1' } }])
+  expect(api.posted).toEqual([{ prompt: 'You are setting up Access.', project: 'scratch', target: 'host', agent: 'pi', model: 'openai/gpt-5-5-mini', effort: 'xhigh', title: 'Put docs behind Access', handoff: { session: 'jf-idle', id: 'h1' } }])
   // The handoff's project does not become the default for the next session.
   expect(await page.evaluate(() => localStorage.getItem('devx_last_project'))).toBeNull()
 })

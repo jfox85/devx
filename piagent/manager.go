@@ -138,6 +138,7 @@ type Manager struct {
 	bridgeSrc []byte
 	// listModels overrides `pi --list-models` (tests only).
 	listModels func() ([]string, error)
+	thinking   thinkingCatalog
 	// listAgyModels overrides `agy models` (tests only).
 	listAgyModels func() ([]agy.Model, error)
 	models        modelCatalog

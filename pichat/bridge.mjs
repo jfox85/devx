@@ -92,16 +92,16 @@ function sendContent(c,model) {
   return images.length?[{type:'text',text},...images]:text;
 }
 
-async function actualPiVersion() {
+async function importFromPi(name) {
   try {
     const entry=process.argv[1];
     if(typeof entry!=='string'||!isAbsolute(entry))return;
     // Anchor public package resolution at the running CLI's real entry file,
     // never the worktree, an inferred node_modules path, or a shell command.
     const host=realpathSync(entry);if(!statSync(host).isFile())return;
-    const resolved=createRequire(host).resolve('@earendil-works/pi-coding-agent',{conditions:new Set(['node','import','default'])});
-    const {VERSION}=await import(pathToFileURL(resolved).href);return VERSION;
-  }catch{/* Older hosts or unavailable public exports omit the version. */}
+    const resolved=createRequire(host).resolve(name,{conditions:new Set(['node','import','default'])});
+    return await import(pathToFileURL(resolved).href);
+  }catch{/* Older hosts or unavailable public exports omit what needs this. */}
 }
 
 const MESSAGE_IMAGE_LIMIT=2*1024*1024;
@@ -458,9 +458,13 @@ export class ChatSession {
     }
     return builtins;
   }
+  thinkingLevels(model) {
+    if(model&&this.supportedThinkingLevels)return this.supportedThinkingLevels(model);
+    return model?.reasoning?THINKING_LEVELS:['off'];
+  }
   capabilities() {
-    const commands=this.commands(), models=(this.ctx.modelRegistry?.getAvailable?.()??[]).map(model=>({provider:String(model.provider),id:String(model.id),name:String(model.name??model.id).slice(0,256),supports_images:!!model.input?.includes('image')}));
-    const result={instance:this.instance,session_id:this.sessionId,...(this.agentVersion?{agent_version:this.agentVersion}:{}),commands:[],models:[],thinking_levels:this.ctx.model&&this.supportedThinkingLevels?this.supportedThinkingLevels(this.ctx.model):this.ctx.model?.reasoning?['off','minimal','low','medium','high','xhigh','max']:['off']};
+    const commands=this.commands(), models=(this.ctx.modelRegistry?.getAvailable?.()??[]).map(model=>({provider:String(model.provider),id:String(model.id),name:String(model.name??model.id).slice(0,256),supports_images:!!model.input?.includes('image'),...(this.supportedThinkingLevels?{thinking_levels:this.thinkingLevels(model)}:{})}));
+    const result={instance:this.instance,session_id:this.sessionId,...(this.agentVersion?{agent_version:this.agentVersion}:{}),commands:[],models:[],thinking_levels:this.thinkingLevels(this.ctx.model)};
     let bytes=Buffer.byteLength(JSON.stringify(result))+128;
     for(const key of ['commands','models']) {
       const items=key==='commands'?commands:models;
@@ -601,10 +605,12 @@ export class ChatSession {
       return;
     }
     if(c.action==='set_thinking'||command?.name==='thinking') {
-      const levels=this.capabilities().thinking_levels;
+      const levels=this.thinkingLevels(ctx.model??this.ctx.model);
       const level=c.action==='set_thinking'?c.level:command.args||await ctx.ui.select('Thinking level',levels);
       if(level===undefined)return;
       if(!THINKING_LEVELS.includes(level))throw new Error('Invalid thinking level');
+      // Pi would quietly use another level instead.
+      if(this.supportedThinkingLevels&&!levels.includes(level))throw new Error(`This model supports these effort levels: ${levels.join(', ')}`);
       this.pi.setThinkingLevel(level);return;
     }
     if(command) {
@@ -718,10 +724,9 @@ export default async function(pi) {
     }};
     try{pi.events?.emit('devx:managed:read-state',request);}catch{clearTimeout(timer);settled=true;resolve(null);}
   });
-  let supportedThinkingLevels;
-  const imports=await Promise.allSettled([import('@earendil-works/pi-ai'),actualPiVersion()]);
-  if(imports[0].status==='fulfilled')supportedThinkingLevels=imports[0].value.getSupportedThinkingLevels;
-  const agentVersion=imports[1].status==='fulfilled'?imports[1].value:undefined;
+  const [ai,agent]=await Promise.all([importFromPi('@earendil-works/pi-ai'),importFromPi('@earendil-works/pi-coding-agent')]);
+  const supportedThinkingLevels=typeof ai?.getSupportedThinkingLevels==='function'?ai.getSupportedThinkingLevels:undefined;
+  const agentVersion=agent?.VERSION;
   let server, chat, socket, registry, generation=0, runtimeStatus=pi.__devxRuntimeVersion?{state:'current',current_version:pi.__devxRuntimeVersion}:null;
   pi.registerCommand(DISPATCH_COMMAND,{description:'Internal DevX native command dispatcher',handler:async(id,ctx)=>{if(chat)await chat.dispatch(id.trim(),ctx);}});
   const cleanup=async()=>{
