@@ -657,7 +657,8 @@ does the same). `auto_resume: off` in your own config turns it off everywhere.
 DevX sends one message per error. If the error names no reset time it tries
 after 15 minutes and doubles the wait each time; after five tries in a row
 that hit the limit again it stops and flags the session. Messages you had
-queued wait too: DevX resumes the queue instead of sending its own message. It
+queued wait too: DevX resumes the queue instead of sending its own message,
+unless you sent something else first; then the queue is yours to resume. It
 does not continue a session that is filed Done, has moved on since the error,
 has a queue you paused or a draft in Pi's terminal, or whose quota came back
 more than 12 hours ago. An agent started before this version needs its chat

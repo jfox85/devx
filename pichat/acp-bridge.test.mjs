@@ -716,3 +716,16 @@ test('a quota line survives a reply too long for the snapshot', async () => {
   const last = chat.snapshot().messages.at(-1);
   assert.equal(last.truncated, true); assert.equal(last.error_message, line);
 });
+
+test('a held queue the owner worked past is not resumed for them', async () => {
+  const { chat, acp, cmd } = await started();
+  const turn = async text => { chat.update({ sessionUpdate: 'agent_message_chunk', messageId: text, content: { type: 'text', text } }); acp.finishPrompt({ stopReason: 'end_turn' }); await tick(); };
+  const line = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
+  cmd('send', { text: 'go' }); cmd('send', { text: 'merge it', delivery: 'followUp' });
+  await turn(line);
+  assert.equal(chat.snapshot().queue_paused_by, 'quota');
+  cmd('send', { text: 'wait, look at this first' });
+  await turn(line);
+  assert.equal(chat.snapshot().queue_paused, true);
+  assert.equal(chat.snapshot().queue_paused_by, undefined);
+});

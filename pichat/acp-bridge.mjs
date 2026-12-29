@@ -392,6 +392,8 @@ export class AcpChat {
   // request at once with end_turn and carries on under the new one. So the run
   // keeps its id and ends only when no request is left open.
   runPrompt(prompt) {
+    // The owner went past a held queue, so it is theirs to resume now.
+    if (!this.runId) this.quotaPaused = false;
     const runId = this.runId ?? randomUUID();
     this.runId = runId; this.activity = 'working'; this.openPrompts++;
     const note = (text, error = false) => this.push({ id: `a:${++this.seq}`, role: 'assistant', text, error, timestamp: new Date().toISOString() });
@@ -410,7 +412,7 @@ export class AcpChat {
     const quota = reason === 'error' ? QUOTA_ERROR.test(error ?? '') : reason === 'end_turn' && QUOTA_LINE.test(answer.trim().split('\n').at(-1));
     // One that was already paused, or a run the owner stopped, stays theirs.
     if (quota) this.quotaPaused = (!this.queuePaused || this.quotaPaused) && this.followups.length > 0 && this.cancelledRun !== this.runId;
-    else if (reason !== 'end_turn') this.quotaPaused = false;
+    else if (reason !== 'end_turn' || last) this.quotaPaused = false;
     if (reason !== 'end_turn' || quota) this.pauseQueue();
     if (reason === 'error') note();
     else if (reason === 'cancelled') { if (last) note('[Stopped]'); } // once per run

@@ -57,8 +57,17 @@ test('a used-up quota holds queued follow-ups instead of spending them',t=>{
  f.setEditor('');
  const persist=f.chat.persistQueue;f.chat.persistQueue=()=>{throw Error('disk full')};assert.equal(resume(5),'rejected');f.chat.persistQueue=persist;
  assert.equal(f.chat.snapshot().queue_paused_by,'quota');
- f.chat.event('agent_start',{},f.ctx);f.chat.event('agent_settled',{},f.ctx);assert.equal(f.chat.snapshot().queue_paused_by,'quota');
  assert.equal(resume(4),'accepted');assert.equal(f.calls.length,1);
+});
+test('a held queue the owner worked past, or emptied, is not resumed for them',t=>{
+ const quota={type:'message',id:'a',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'usage limit. Try again in ~5 min.'}};
+ const hold=f=>{f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command({...send(),delivery:'followUp'});f.setEntries([quota]);f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);assert.equal(f.chat.snapshot().queue_paused_by,'quota');};
+ const past=fixture(t);hold(past);
+ past.chat.event('agent_start',{},past.ctx);past.chat.event('agent_settled',{},past.ctx);
+ assert.equal(past.chat.snapshot().queue_paused,true);assert.equal(past.chat.snapshot().queue_paused_by,undefined);
+ const emptied=fixture(t);hold(emptied);const [item]=emptied.chat.snapshot().queued_followups;
+ assert.equal(emptied.chat.command({instance:'launch-one',session_id:'pi-one',request_id:'00000000-0000-4000-8000-000000000007',action:'queue_remove',queue_id:item.id,expected_version:item.version}).state,'accepted');
+ assert.equal(emptied.chat.snapshot().queue_paused,false);
 });
 test('activity follows Pi events without publishing private thinking text and resets after settling',t=>{
  const f=fixture(t);

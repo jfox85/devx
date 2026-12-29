@@ -360,7 +360,7 @@ export class ChatSession {
       if(queued&&this.receipts[id]?.receipt.state==='unknown'){queued.status='accepted';this.complete(id,'accepted');}
     }
     if(name==='session_tree'||name==='session_compact'){this.historyGeneration++;this.quotaPaused=false;if(this.followups.length&&!this.readOnly){this.queuePaused=true;this.queueError='The conversation branch or context changed. Review and resume the queued follow-ups when ready.';try{this.persistQueue()}catch{this.queueError+=' The pause could not be saved.';}}}
-    if(name==='agent_start') {this.queueAdmission=null;this.settledReady=false;this.syncHistory();this.runId=randomUUID();this.activity='working';}
+    if(name==='agent_start') {this.quotaPaused=false;/* past a held queue: the owner's to resume */this.queueAdmission=null;this.settledReady=false;this.syncHistory();this.runId=randomUUID();this.activity='working';}
     if(['session_tree','session_compact','turn_end','agent_settled'].includes(name)) this.syncHistory();
     if(name==='agent_settled') {
       this.inputAdmissionPending=false;this.queueAdmission=null;this.settledReady=true;
@@ -681,7 +681,7 @@ export class ChatSession {
       } else if(['queue_update','queue_remove','queue_resume'].includes(c.action)){
         const before=this.followups,paused=this.queuePaused,quotaPaused=this.quotaPaused;let next=before;
         if(c.action==='queue_resume')this.queuePaused=this.quotaPaused=false;
-        else if(c.action==='queue_remove')next=before.filter(item=>item.id!==c.queue_id);
+        else if(c.action==='queue_remove'){next=before.filter(item=>item.id!==c.queue_id);if(!next.length)this.queuePaused=this.quotaPaused=false;}
         else next=before.map(item=>item.id===c.queue_id?{...item,text:c.text,command:{...item.command,text:c.text},version:item.version+1}:item);
         try{this.persistQueue(next)}catch(error){this.queuePaused=paused;this.quotaPaused=quotaPaused;this.complete(c.request_id,'rejected',String(error.message));return this.receipt(c.request_id);}
         this.followups=next;this.queueError=null;this.complete(c.request_id,'accepted');this.watchQueue();if(c.action==='queue_resume')this.drainQueue();
