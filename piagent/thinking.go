@@ -3,11 +3,8 @@ package piagent
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -64,11 +61,15 @@ func (m *Manager) ResolveEffort(model, requested string) (string, error) {
 }
 
 // ClampEffort returns the level Pi uses when asked for one that a model lacks:
-// the next stronger one it has, else the next weaker.
+// the next stronger one it has, else the next weaker. For a level Pi does not
+// know, that is the weakest.
 func ClampEffort(effort string, levels []string) string {
 	at := slices.Index(thinkingLevels, effort)
-	if at < 0 || len(levels) == 0 {
+	if len(levels) == 0 {
 		return "off"
+	}
+	if at < 0 {
+		return levels[0]
 	}
 	for _, level := range thinkingLevels[at:] {
 		if slices.Contains(levels, level) {
@@ -84,26 +85,13 @@ func ClampEffort(effort string, levels []string) string {
 }
 
 func (m *Manager) piThinkingLevels() (map[string][]string, error) {
-	if err := m.launchPolicyUsable(); err != nil {
+	// Pi answers what it was sent, then exits at the end of its input.
+	out, err := m.runPi(`{"type":"`+modelsRPCCommand+`"}`+"\n",
+		"--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates")
+	if err != nil {
 		return nil, err
 	}
-	if isRelativeCommandPath(m.Config.PiCommand) {
-		return nil, fmt.Errorf("pi_mcp.pi_command %q is a relative path", m.Config.PiCommand)
-	}
-	args := append(append([]string{}, m.Config.PiCommandArgs...), m.Config.PiArgs...)
-	args = append(args, "--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates")
-	ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, m.Config.PiCommand, args...)
-	cmd.Dir = os.TempDir()
-	// Pi answers what it was sent, then exits at the end of its input.
-	cmd.Stdin = strings.NewReader(`{"type":"` + modelsRPCCommand + `"}` + "\n")
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("list Pi's effort levels: %w", err)
-	}
-	return parseThinkingLevels(stdout.Bytes())
+	return parseThinkingLevels(out)
 }
 
 func parseThinkingLevels(out []byte) (map[string][]string, error) {
@@ -122,7 +110,7 @@ func parseThinkingLevels(out []byte) (map[string][]string, error) {
 				} `json:"models"`
 			} `json:"data"`
 		}
-		if json.Unmarshal(lines.Bytes(), &reply) != nil || reply.Command != modelsRPCCommand || !reply.Success {
+		if json.Unmarshal(lines.Bytes(), &reply) != nil || reply.Command != modelsRPCCommand || !reply.Success || len(reply.Data.Models) == 0 {
 			continue
 		}
 		levels := make(map[string][]string, len(reply.Data.Models))

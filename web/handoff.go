@@ -110,7 +110,7 @@ func checkStartEffort(w http.ResponseWriter, effort *string, model, agent string
 		return true
 	}
 	// checkStartModel fills in the agent whenever there is a model.
-	if model != "" && agent != config.DefaultAgentName {
+	if agent != config.DefaultAgentName && (agent != "" || model != "") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "an effort can be chosen for Pi only"})
 		return false
 	}

@@ -163,7 +163,11 @@
   $: effort = modelAgent === 'pi' && model && !managedStart ? effortChoice : ''
   $: modelList = modelLists[modelAgent] || {}
   $: pickedLevels = (!managedStart && modelList.efforts?.[pickedModel]) || []
-  $: if (pickedEffort && pickedLevels.length) pickedEffort = pickedLevels.length > 1 ? fitEffort(pickedEffort, pickedLevels) : ''
+  // What the owner picked, as far as the model has it. Without a list of its
+  // levels, only the model the effort was chosen for keeps it.
+  $: shownEffort = !pickedEffort ? '' : pickedLevels.length > 1 ? fitEffort(pickedEffort, pickedLevels)
+    : !pickedLevels.length && pickedModel === model ? effort : ''
+  $: pickedDefault = modelList.default_efforts?.[pickedModel]
   $: models = modelList.models || []
   $: defaultModel = modelList.default || ''
   $: shownModel = model || defaultModel ? namedModel(model || defaultModel, modelList.names) : null
@@ -991,10 +995,10 @@
       <ModelPicker bind:chosen={pickedModel} models={models.map(ref => namedModel(ref, modelList.names))} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" isPi={modelAgent === 'pi'} busy={!!(modelList.loading || modelList.error)} onClose={closeModelPicker}>
         <svelte:fragment slot="status">{#if modelList.loading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{:else if modelList.error}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{modelList.error}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={() => loadModels(modelAgent)}>Try again</button>{/if}</svelte:fragment>
         <svelte:fragment slot="footer">
-          {#if pickedLevels.length}<div class="flex"><EffortSelect levels={pickedLevels} defaultLevel={modelList.default_efforts?.[pickedModel]} bind:value={pickedEffort} /></div>{/if}
+          {#if pickedLevels.length}<div class="flex"><EffortSelect levels={pickedLevels} value={shownEffort} defaultLabel={pickedDefault ? `Default (${effortLabel(pickedDefault)})` : 'Default'} onChange={level => pickedEffort = level} /></div>{/if}
           <div class="flex items-center justify-between gap-2">
             <button type="button" class="min-h-[44px] px-3 rounded-lg text-[13px] text-gray-400 hover:text-gray-200" on:click={() => useModel('')}>Use default</button>
-            <button type="button" class="min-h-[44px] px-4 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!pickedModel} on:click={() => useModel(pickedModel, pickedEffort)}>Use model</button>
+            <button type="button" class="min-h-[44px] px-4 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!pickedModel} on:click={() => useModel(pickedModel, shownEffort)}>Use model</button>
           </div>
         </svelte:fragment>
       </ModelPicker>

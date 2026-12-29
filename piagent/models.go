@@ -111,6 +111,16 @@ func (m *Manager) AvailableModels() ([]string, error) {
 // piListModels runs the owner's Pi command (same executable, wrapper args
 // and pi_args a launch uses) with --list-models and parses its table.
 func (m *Manager) piListModels() ([]string, error) {
+	out, err := m.runPi("", "--list-models")
+	if err != nil {
+		return nil, err
+	}
+	return parseListModels(string(out)), nil
+}
+
+// runPi runs the owner's Pi command with extra arguments, outside any
+// project, and returns what it prints.
+func (m *Manager) runPi(stdin string, extra ...string) ([]byte, error) {
 	if err := m.launchPolicyUsable(); err != nil {
 		return nil, err
 	}
@@ -121,14 +131,17 @@ func (m *Manager) piListModels() ([]string, error) {
 	if isRelativeCommandPath(m.Config.PiCommand) {
 		return nil, fmt.Errorf("pi_mcp.pi_command %q is a relative path; use an absolute path or a command name on PATH to request a model", m.Config.PiCommand)
 	}
-	args := append(append(append([]string{}, m.Config.PiCommandArgs...), m.Config.PiArgs...), "--list-models")
+	args := append(append(append([]string{}, m.Config.PiCommandArgs...), m.Config.PiArgs...), extra...)
 	ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.Config.PiCommand, args...)
 	cmd.Dir = os.TempDir()
+	cmd.Stdin = strings.NewReader(stdin)
+	// A child Pi leaves behind can hold its output open; do not wait for it.
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		detail := strings.TrimSpace(stderr.String())
 		if len(detail) > 200 {
 			detail = detail[:200]
@@ -138,7 +151,7 @@ func (m *Manager) piListModels() ([]string, error) {
 		}
 		return nil, err
 	}
-	return parseListModels(stdout.String()), nil
+	return stdout.Bytes(), nil
 }
 
 var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)

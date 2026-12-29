@@ -490,6 +490,25 @@ describe('compact model picker',()=>{
   buttonByText(m.target,'Apply').click();await flush();await flush();await flush()
   expect(m.fetchFn.calls.filter(c=>c.method==='POST').map(c=>[c.body.action,c.body.model_id||c.body.level])).toEqual([['set_model','codex'],['set_thinking','medium']])
  })
+ it('keeps the effort while looking at other models',async()=>{
+  const own=[{...models[0],thinking_levels:['off','medium','max']},{...models[1],thinking_levels:['off']},{...models[2],thinking_levels:['off','low']}]
+  const m=await ready(req=>json(req.path.endsWith('capabilities')?{...BINDING,models:own,commands:[],thinking_levels:['off','medium','max']}:{request_id:req.body?.request_id,state:'accepted'}))
+  const select=byLabel(m.target,'Thinking level');select.value='max';select.dispatchEvent(new Event('change',{bubbles:true}));await flush()
+  byLabel(m.target,'Claude Sonnet · Anthropic').click();await flush()
+  byLabel(m.target,'Provider OpenAI').click();await flush();byLabel(m.target,'GPT Codex · OpenAI').click();await flush()
+  expect(byLabel(m.target,'Thinking level').value).toBe('low')
+  byLabel(m.target,'Provider Anthropic').click();await flush();byLabel(m.target,'Claude Opus · Anthropic').click();await flush()
+  expect(byLabel(m.target,'Thinking level').value).toBe('max')
+ })
+ it('leaves the effort to Pi when moving on from a model that has none',async()=>{
+  const own=[{...models[0],thinking_levels:['off']},{...models[1],thinking_levels:['off','low','high']}]
+  const m=render({},req=>json(req.path.endsWith('capabilities')?{...BINDING,models:own,commands:[],thinking_levels:['off']}:{request_id:req.body?.request_id,state:'accepted'}))
+  m.ES.instances[0].emit('snapshot',snapshot({revision:2,model:'anthropic/opus',thinking_level:'off',capabilities:{models:true,thinking:true}}));await flush();byLabel(m.target,'Session settings').click();await flush()
+  byLabel(m.target,'Claude Sonnet · Anthropic').click();await flush()
+  const select=byLabel(m.target,'Thinking level');expect(select.value).toBe('');expect(select.options[0].textContent).toBe('Default')
+  buttonByText(m.target,'Apply').click();await flush();await flush();await flush()
+  expect(m.fetchFn.calls.filter(c=>c.method==='POST').map(c=>c.body.action)).toEqual(['set_model'])
+ })
  it('refreshes the Pi catalog on reopen and finds new Claude and Astra models across providers',async()=>{
   let available=models
   const m=await ready(()=>json({...BINDING,models:available,commands:[],thinking_levels:['medium']}))

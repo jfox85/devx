@@ -157,10 +157,21 @@
   let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsGeneration = 0
-  let settingsOpen = false, chosenModel = '', chosenThinking = '', settingsTrigger
-  // An older bridge reports levels for the current model only.
-  $: effortLevels = s.catalog?.models?.find(model=>model.provider+'/'+model.id===chosenModel)?.thinking_levels || s.catalog?.thinking_levels || []
-  $: if (settingsOpen) chosenThinking = fitEffort(chosenThinking, effortLevels)
+  // pickedThinking is null until the owner picks an effort.
+  let settingsOpen = false, chosenModel = '', pickedThinking = null, settingsTrigger
+  // An older bridge reports levels for the current model only. If that one has
+  // none to choose from, nothing is known about the others.
+  function levelsOf(ref, catalog, current) {
+    const own=catalog?.models?.find(model=>model.provider+'/'+model.id===ref)?.thinking_levels
+    const general=catalog?.thinking_levels || []
+    return own || (ref===current || general.length>1 ? general : [])
+  }
+  $: effortLevels = levelsOf(chosenModel, s.catalog, snap?.model)
+  // A model without levels reports "off", which nobody chose: moving on from
+  // it leaves the effort to Pi's default for the new model.
+  $: effortUnset = levelsOf(snap?.model, s.catalog, snap?.model).length===1
+  $: wantedThinking = pickedThinking ?? (effortUnset ? '' : snap?.thinking_level || '')
+  $: chosenThinking = wantedThinking && fitEffort(wantedThinking, effortLevels)
   let imageViewer=null, imageViewerElement
   $: imageOwnerStamp=JSON.stringify([s.binding?.instance,s.binding?.session_id,snap?.history_generation])
   $: if(imageViewer && imageViewer.owner!==imageOwnerStamp)closeImageViewer(false)
@@ -509,7 +520,7 @@
     if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}
     else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}
   }
-  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';settingsOpen=true;chat.loadCatalog()}
+  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';pickedThinking=null;settingsOpen=true;chat.loadCatalog()}
   function closeSettings(){settingsGeneration++;settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
   async function applySettings(){
     const binding={...$chat.binding}, generation=settingsGeneration
@@ -520,7 +531,7 @@
     const switching=!!model&&requested.model!==snap.model
     if(switching)accepted=await chat.setModel(model.provider,model.id)
     if(binding.instance!==$chat.binding?.instance||binding.session_id!==$chat.binding?.session_id)return
-    if(accepted&&requested.adjustable&&(switching||requested.thinking!==snap.thinking_level)&&flags.thinking)accepted=await chat.setThinking(requested.thinking)
+    if(accepted&&requested.adjustable&&requested.thinking&&(switching||requested.thinking!==snap.thinking_level)&&flags.thinking)accepted=await chat.setThinking(requested.thinking)
     if(accepted&&generation===settingsGeneration)closeSettings()
   }
   async function loadEarlier(){
@@ -1202,7 +1213,7 @@
         <svelte:fragment slot="footer">
             <div aria-label="Model controls" class="flex items-center justify-between gap-2">
               {#if flags.thinking && s.catalog?.thinking_levels?.length}
-                <EffortSelect levels={effortLevels} bind:value={chosenThinking} />
+                <EffortSelect levels={effortLevels} value={chosenThinking} defaultLabel={effortUnset ? 'Default' : ''} onChange={level=>pickedThinking=level} />
               {:else}<span class="text-[12px] text-gray-500">Model</span>{/if}
               <button type="button" aria-label="Apply settings" class="shrink-0 min-h-[44px] px-3 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog || (flags.models && !s.catalog.models?.some(model=>model.provider+'/'+model.id===chosenModel))} on:click={applySettings}>Apply</button>
             </div>

@@ -139,6 +139,14 @@ func TestEffortIsListedPerModelAndStarted(t *testing.T) {
 		t.Fatalf("default efforts %v", d)
 	}
 
+	// Without levels the models are still offered.
+	listPiEfforts = func() (map[string][]string, error) { return nil, errors.New("no Pi") }
+	w = httptest.NewRecorder()
+	handleListModels(w, httptest.NewRequest("GET", "/api/models", nil))
+	if body := w.Body.String(); !strings.Contains(body, "a/opus") || strings.Contains(body, "efforts") {
+		t.Fatalf("listed %s", body)
+	}
+
 	resolvePiEffort = func(model, effort string) (string, error) {
 		if model != "anthropic/opus" || effort != "high" {
 			return "", errors.New("does not support effort")
@@ -147,6 +155,9 @@ func TestEffortIsListedPerModelAndStarted(t *testing.T) {
 	}
 	f := setupStart(t, nil)
 	if code, body := f.post(t, `{"prompt":"x","agent":"pi","model":"opus","effort":"max"}`); code != http.StatusBadRequest || !strings.Contains(body["error"], "does not support") {
+		t.Fatalf("%d %v", code, body)
+	}
+	if code, body := f.post(t, `{"prompt":"x","agent":"agy-chat","effort":"high"}`); code != http.StatusBadRequest || !strings.Contains(body["error"], "Pi only") {
 		t.Fatalf("%d %v", code, body)
 	}
 	code, body := f.post(t, `{"prompt":"x","agent":"pi","model":"opus","effort":"high"}`)
