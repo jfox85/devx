@@ -4,6 +4,7 @@
 
   export let bootstrapPending = false
   export let initialPending = null
+  export let pushedPending = null
   let pending = []
   let busy = false
   let error = ''
@@ -13,6 +14,15 @@
   let focusedID = ''
   let mounted = false
   let bootstrapApplied = false
+  let lastPushedNonce = 0
+
+  $: if (pushedPending?.nonce && pushedPending.nonce !== lastPushedNonce) {
+    lastPushedNonce = pushedPending.nonce
+    if (Array.isArray(pushedPending.requests)) {
+      pending = pushedPending.requests
+      error = ''
+    }
+  }
 
   $: if (mounted && !bootstrapPending && !bootstrapApplied) {
     bootstrapApplied = true
@@ -98,7 +108,7 @@
       if (Array.isArray(initialPending)) pending = initialPending
       else load()
     }
-    timer = setInterval(() => { if (!document.hidden) load() }, 15000)
+    timer = setInterval(() => { if (!document.hidden) load() }, 60000)
     document.addEventListener('visibilitychange', handleVisibilityChange)
   })
 

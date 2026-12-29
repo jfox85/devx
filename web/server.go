@@ -374,6 +374,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// SSE event stream — auth covered by /api/ prefix in authMiddleware.
 	mux.HandleFunc("GET /api/events", s.hub.handleEvents)
 	mux.HandleFunc("POST /api/artifacts/notify", s.handleArtifactNotify)
+	mux.HandleFunc("POST /api/asks/approve", s.handleAskApprove)
+	mux.HandleFunc("POST /api/asks/deny", s.handleAskDeny)
+	mux.HandleFunc("POST /api/asks/notify", s.handleAskNotify)
 	mux.HandleFunc("POST /api/terminal/prewarm", s.handleTerminalPrewarm)
 	mux.HandleFunc("GET /api/terminal/status", s.handleTerminalStatus)
 	mux.HandleFunc("POST /api/terminal/send-input", s.handleTerminalSendInput)

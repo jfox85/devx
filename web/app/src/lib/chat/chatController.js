@@ -132,9 +132,23 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     getOwner:()=>state.binding&&state.snapshot?.instance===state.binding.instance&&state.snapshot?.session_id===state.binding.session_id ? {instance:state.binding.instance,session_id:state.binding.session_id,history_generation:state.snapshot.history_generation??0} : null,
     fetchImage:async(owner,messageId,index,signal)=>{
       const query=baseQuery();for(const [key,value]of Object.entries({...owner,message_id:messageId,index}))query.set(key,String(value))
-      const response=await fetchFn(`/api/pi-chat/image?${query}`,{credentials:'same-origin',signal})
+      const response=await fetchFn(`/api/pi-chat/image?${query}`,{credentials:'same-origin',headers:{Accept:'image/*, application/json;q=0.9'},signal})
       if(response.status===401)onUnauthorized()
       if(!response.ok)throw Error('Image unavailable')
+      const contentType=(response.headers?.get?.('content-type')||'').split(';',1)[0].trim().toLowerCase()
+      if(contentType.startsWith('image/')){
+        const bytes=new Uint8Array(await response.arrayBuffer())
+        return {
+          binary:true,
+          instance:response.headers.get('x-pi-chat-instance')||'',
+          session_id:response.headers.get('x-pi-chat-session-id')||'',
+          history_generation:Number(response.headers.get('x-pi-chat-history-generation')),
+          message_id:response.headers.get('x-pi-chat-message-id')||'',
+          index:Number(response.headers.get('x-pi-chat-image-index')),
+          mime_type:contentType,
+          bytes,
+        }
+      }
       return response.json()
     },
     onChange:imagePreviews=>set({imagePreviews}),

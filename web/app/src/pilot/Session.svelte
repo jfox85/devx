@@ -4,13 +4,29 @@
   import SessionTopbar from '../lib/terminal/SessionTopbar.svelte'
   import MobileSessionHeader from '../lib/terminal/MobileSessionHeader.svelte'
   import WindowTabs from '../lib/terminal/WindowTabs.svelte'
-  import ChatView from '../lib/chat/ChatView.svelte'
-  import ArtifactPane from '../lib/artifacts/ArtifactPane.svelte'
   import {listWorkerArtifacts} from './artifacts.js'
-  import Terminal from './Terminal.svelte'
   import {WorkerClient,owner} from './worker.js'
   import {changeSession,sessionDetails} from './sidebar.js'
   import SessionStatusPanel from '../lib/terminal/SessionStatusPanel.svelte'
+  let ChatViewComp = null, ArtifactPaneComp = null, TerminalComp = null
+  let chatPromise, artifactPromise, terminalPromise
+  function ensureChatView() {
+    if (!ChatViewComp && !chatPromise) {
+      chatPromise = import('../lib/chat/ChatView.svelte').then(m => { ChatViewComp = m.default }).catch(() => { chatPromise = null })
+    }
+  }
+  function ensureArtifactPane() {
+    if (!ArtifactPaneComp && !artifactPromise) {
+      artifactPromise = import('../lib/artifacts/ArtifactPane.svelte').then(m => { ArtifactPaneComp = m.default }).catch(() => { artifactPromise = null })
+    }
+  }
+  function ensureTerminal() {
+    if (!TerminalComp && !terminalPromise) {
+      terminalPromise = import('./Terminal.svelte').then(m => { TerminalComp = m.default }).catch(() => { terminalPromise = null })
+    }
+  }
+  $: if (files) ensureArtifactPane()
+  $: if (!fault && !busy && (terminal || !initial) && handle) ensureTerminal()
   export let id
   export let directoryRows=[]
   import {managedBoat} from '../lib/directory.js'
@@ -88,6 +104,7 @@
     }else connect(index)
   }
   async function connect(index, resume=''){
+    ensureChatView()
     if(resume && (busy || !confirming || windows.length || !canResume))return
     const layout=resume==='full'?full?.layout:null
     if(resume==='full' && !layout)return
@@ -214,15 +231,15 @@
   {/if}
   {#if external}<a class="px-3 flex items-center text-xs text-gray-300 border-l border-[#1e2d4a]" target="_blank" rel="noopener noreferrer" href={external}>Worker ↗</a>{/if}
 </div>
-{#if files}
+{#if files && ArtifactPaneComp}
   <section style="background:#0b1020;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"
     class={filesFull ? 'fixed inset-0 z-50' : 'fixed inset-0 z-50 lg:inset-auto lg:right-0 lg:top-0 lg:bottom-0 lg:w-[min(760px,70vw)] lg:shadow-2xl'}>
-    <ArtifactPane {session} readOnlyList={listFiles} fullScreen={filesFull}
+    <svelte:component this={ArtifactPaneComp} {session} readOnlyList={listFiles} fullScreen={filesFull}
       onToggleFullScreen={()=>filesFull=!filesFull} onClose={closeFiles}/>
   </section>
 {/if}
 {#if !fault && !busy && (terminal || !initial) && handle}
-  {#key handle}<Terminal {client} {handle} refresh={()=>connect()}/>{/key}
+  {#if TerminalComp}{#key handle}<svelte:component this={TerminalComp} {client} {handle} refresh={()=>connect()}/>{/key}{/if}
 {:else if fault || busy || !initial}
   <section class="m-auto w-full p-5 max-w-sm min-h-0 overflow-y-auto text-center">
     {#if fault || busy}
@@ -283,6 +300,10 @@
   </section>
 {:else}
   <div class="flex-1 min-h-0">
-    {#key client}<ChatView {nextSession} onSendNext={()=>onSendNext('~'+id)} sessionName={session.name} windowIndex={selected} {initial} {initialArtifacts} deps={{...client.deps(selected),openFiles,listArtifacts:listFiles}} showTerminal={!!handle} onTerminal={()=>{if(handle)terminal=true;else window.open(external,"_blank","noopener,noreferrer")}}/>{/key}
+    {#if ChatViewComp}
+      {#key client}<svelte:component this={ChatViewComp} {nextSession} onSendNext={()=>onSendNext('~'+id)} sessionName={session.name} windowIndex={selected} {initial} {initialArtifacts} deps={{...client.deps(selected),openFiles,listArtifacts:listFiles}} showTerminal={!!handle} onTerminal={()=>{if(handle)terminal=true;else window.open(external,"_blank","noopener,noreferrer")}}/>{/key}
+    {:else}
+      <div class="p-6 text-center text-sm text-slate-400" role="status">Loading chat…</div>
+    {/if}
   </div>
 {/if}

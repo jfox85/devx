@@ -7,8 +7,15 @@
   import { onMount, onDestroy, tick } from 'svelte'
   import { listArtifacts, markArtifactsSeen } from '../../api.js'
   import ArtifactThumbnail from '../artifacts/ArtifactThumbnail.svelte'
-  import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
   import LibraryGallery from '../artifacts/LibraryGallery.svelte'
+  let ArtifactViewerComp = null
+  let artifactViewerPromise
+  function ensureArtifactViewer() {
+    if (!ArtifactViewerComp && !artifactViewerPromise) {
+      artifactViewerPromise = import('../artifacts/ArtifactViewer.svelte').then(m => { ArtifactViewerComp = m.default }).catch(() => { artifactViewerPromise = null })
+    }
+  }
+  $: if (artifactViewerID || localViewer) ensureArtifactViewer()
   import TableScroll from './TableScroll.svelte'
   import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
@@ -1289,11 +1296,11 @@
   {/if}
 </section>
 
-{#if artifactViewerID}
-  <ArtifactViewer {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
+{#if artifactViewerID && ArtifactViewerComp}
+  <svelte:component this={ArtifactViewerComp} {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
 {/if}
-{#if localViewer}
-  <ArtifactViewer {sessionName} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
+{#if localViewer && ArtifactViewerComp}
+  <svelte:component this={ArtifactViewerComp} {sessionName} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
 {/if}
 
 <style>

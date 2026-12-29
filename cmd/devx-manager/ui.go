@@ -52,10 +52,10 @@ func withUI(api http.Handler, assets fs.FS, viewer string) (http.Handler, error)
 			req.URL.RawPath = ""
 			req.Header.Set("Authorization", "Bearer "+viewer)
 			api.ServeHTTP(w, req)
-		case "/devx.svg", "/devx-icon-180.png", "/devx-icon-192.png", "/devx-icon-512.png", "/manifest.webmanifest", "/HackNerdFontMono-Regular.ttf", "/nerd-font.css":
+		case "/devx.svg", "/devx-icon-180.png", "/devx-icon-192.png", "/devx-icon-512.png", "/manifest.webmanifest", "/nerd-font.css":
 			files.ServeHTTP(w, r)
 		default:
-			if strings.HasPrefix(r.URL.Path, "/assets/") && !strings.HasSuffix(r.URL.Path, "/") {
+			if (strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/fonts/")) && !strings.HasSuffix(r.URL.Path, "/") {
 				w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 				files.ServeHTTP(w, r)
 				return

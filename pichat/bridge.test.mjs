@@ -749,3 +749,29 @@ test('pending command notification survives more than 200 other admissions withi
  f.chat.command({...send('00000000-0000-4000-8000-000000000203'),action:'command',text:'/mcp reconnect fixture'});
  assert.equal(f.chat.commandRequests.has(expired),false);
 });
+
+test('waitForChange returns immediately when stale, wakes on revision bump, times out, and closes cleanly',async t=>{
+ const f=fixture(t);
+ const rev=f.chat.revision;
+ // Already stale -> resolves immediately.
+ await f.chat.waitForChange(rev-1,500);
+ // Wakes immediately on revision increment.
+ const start=Date.now();
+ const waiting=f.chat.waitForChange(rev,2000);
+ setTimeout(()=>{f.chat.revision++;},20);
+ await waiting;
+ assert.ok(Date.now()-start<500,'expected immediate wake on revision bump');
+ assert.equal(f.chat._waiters.size,0);
+ // Timeout resolves without leaking waiters.
+ const tStart=Date.now();
+ await f.chat.waitForChange(f.chat.revision,100);
+ assert.ok(Date.now()-tStart>=80);
+ assert.equal(f.chat._waiters.size,0);
+ // Dispose wakes pending waiter cleanly.
+ const disposeWait=f.chat.waitForChange(f.chat.revision,5000);
+ const dStart=Date.now();
+ f.chat.dispose();
+ await disposeWait;
+ assert.ok(Date.now()-dStart<500,'expected immediate wake on dispose');
+ assert.equal(f.chat._waiters.size,0);
+});

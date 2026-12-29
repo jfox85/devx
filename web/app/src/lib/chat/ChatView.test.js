@@ -30,6 +30,10 @@ beforeAll(async () => {
         const dependency = resolve(dirname(filename), rel)
         return `from ${JSON.stringify(dependency.endsWith('.svelte') ? compileComponent(dependency) : dependency)}`
       })
+      .replace(/import\(['"](\.\.?\/[^'"]+)['"]\)/g, (_, rel) => {
+        const dependency = resolve(dirname(filename), rel)
+        return `import(/* @vite-ignore */ ${JSON.stringify(dependency.endsWith('.svelte') ? compileComponent(dependency) : dependency)})`
+      })
     const output = join(outDir, filename.split('/').pop().replace('.svelte', '.compiled.js'))
     writeFileSync(output, code)
     return output
@@ -194,8 +198,8 @@ describe('Antigravity ChatView', () => {
     expect(url.pathname).toBe('/api/pi-chat/file')
     expect(Object.fromEntries(url.searchParams)).toEqual({name:'alpha',window:'0',instance:BINDING.instance,path:'/Users/me/w/shot.png'})
     link.click();await flush()
+    await vi.waitFor(() => { expect(document.querySelector('[aria-label="close viewer"]')).toBeTruthy() })
     expect(document.body.textContent).toContain('implementation_plan.md')
-    expect(document.querySelector('[aria-label="close viewer"]')).toBeTruthy()
     // The inline chip opens the reply's whole file set.
     expect(document.body.textContent).toContain('1/2')
     expect(document.querySelector('[aria-label="next artifact"]')).toBeTruthy()

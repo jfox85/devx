@@ -144,7 +144,7 @@ export class AcpChat {
     this.openPrompts = 0; // session/prompt requests agy has not answered yet
     this.onRunEnd = onRunEnd; this.managed = null; // managed: () => ({agent_id, lease}) for a DevX-managed agent
     this.instance = instance; this.onChange = onChange; this.log = log; this.onPermissionChange = onPermissionChange; this.permissionShown = false;
-    this.revision = 0; this.historyGeneration = 0; this.messages = []; this.seq = 0;
+    this.revision = 0; this._waiters = new Set(); this.historyGeneration = 0; this.messages = []; this.seq = 0;
     this.sessionId = null; this.runId = null; this.activity = null; this.waiting = null; this.permission = null;
     this.receipts = new Map(); this.tools = new Map(); this.catalogRevision = 0; this.cancelledRun = null; this.permissions = []; this.controlPending = null; this.commands = []; this.models = []; this.currentModel = ''; this.modes = []; this.currentMode = '';
     this.title = ''; this.usage = null; this.agentVersion = ''; this.promptImages = false; this.replaying = false;
@@ -153,7 +153,32 @@ export class AcpChat {
     this.sentImages = new Map();
   }
   attach(acp) { this.acp = acp; }
-  changed() { this.revision++; this.onChange(); }
+  _notifyWaiters() {
+    if (!this._waiters?.size) return;
+    const waiters = [...this._waiters];
+    this._waiters.clear();
+    for (const wake of waiters) wake();
+  }
+  closeWaiters() { this._notifyWaiters(); }
+  waitForChange(since, timeoutMs, req) {
+    if (this.revision !== since || this.closed) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this._waiters.delete(done);
+        req?.off?.('close', done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
+      this._waiters.add(done);
+      req?.once?.('close', done);
+    });
+  }
+  changed() { this.revision++; this._notifyWaiters(); this.onChange(); }
   applySession(result) {
     const models = result?.models;
     if (models?.availableModels) this.models = models.availableModels.filter(m => typeof m?.modelId === 'string').map(m => ({ id: m.modelId, name: String(m.name ?? m.modelId).slice(0, 256) }));
@@ -242,7 +267,7 @@ export class AcpChat {
     } catch (error) { this.queuePaused = true; this.queueError = `The next queued message was not sent: ${error.message}. Edit or remove it, or resume the queue to try again.`; }
   }
   // Stops the queue for good: this process is exiting.
-  close() { this.closed = true; }
+  close() { this.closed = true; this.closeWaiters(); }
   message(id) { return this.messages.find(m => m.id === id); }
   push(message) { this.messages.push(message); return message; }
   appendText(role, id, text) {
@@ -824,6 +849,18 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const url = new URL(req.url, 'http://localhost');
     try {
       if (req.method === 'GET' && url.pathname === '/snapshot') return reply(200, chat.snapshot());
+      if (req.method === 'GET' && url.pathname === '/wait') {
+        const sinceRaw = url.searchParams.get('since'), timeoutRaw = url.searchParams.get('timeout');
+        if (!/^\d+$/.test(sinceRaw ?? '') || (timeoutRaw !== null && !/^\d+$/.test(timeoutRaw))) return reply(400, { error: 'Invalid wait query' });
+        const since = Number(sinceRaw);
+        const timeoutMs = timeoutRaw === null ? 10000 : Math.max(100, Math.min(15000, Number(timeoutRaw)));
+        if (chat.revision !== since) return reply(200, chat.snapshot());
+        await chat.waitForChange(since, timeoutMs, req);
+        if (exiting || chat.closed) return reply(409, { error: 'Connection changed' });
+        if (req.destroyed || res.writableEnded) return;
+        if (chat.revision === since) { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return; }
+        return reply(200, chat.snapshot());
+      }
       if (req.method === 'GET' && url.pathname === '/capabilities') return reply(200, chat.capabilities());
       if (req.method === 'GET' && url.pathname === '/image') {
         const p = url.searchParams, keys = ['instance', 'session_id', 'history_generation', 'message_id', 'index'];
@@ -841,7 +878,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     } catch (error) { return reply(409, { error: String(error?.message ?? error) }); }
     reply(404, { error: 'Not found' });
   });
-  server.requestTimeout = 3000; server.headersTimeout = 3000;
+  server.requestTimeout = 20000; server.headersTimeout = 3000;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socket, resolve); });
   chmodSync(socket, 0o600);
   const writeRegistry = () => atomic(registry, { protocol: 1, agent: 'agy', instance, session_id: chat.sessionId, pane_id: pane, pid: process.pid, socket, token, worktree, session_instance: env.DEVX_PI_CHAT_SESSION_INSTANCE ?? '', session_created_at: env.DEVX_PI_CHAT_SESSION_CREATED_AT ?? '', container_id: '', ...(agentId ? { read_only: true, managed_agent_id: agentId } : {}) });

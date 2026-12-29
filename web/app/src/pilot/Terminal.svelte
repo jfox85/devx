@@ -31,6 +31,13 @@
     }
   }
   onMount(()=>{
+    if (!document.head.querySelector('link[data-devx-nerd-font]')) {
+      const link = document.createElement('link')
+      link.rel = 'stylesheet'
+      link.href = '/pilot/nerd-font.css'
+      link.setAttribute('data-devx-nerd-font', '1')
+      document.head.appendChild(link)
+    }
     const fit=new FitAddon()
     term=new Terminal({fontFamily:'HackNerdFontMono, Menlo, monospace',fontSize:innerWidth<640?12:14,
       cursorBlink:true,scrollback:3000,disableStdin:true,theme:{background:'#0a0e1a',foreground:'#e2e8f0'}})

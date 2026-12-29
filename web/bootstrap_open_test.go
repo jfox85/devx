@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -259,5 +261,62 @@ func TestOpenSessionRejectsCrossOriginCookieAndGET(t *testing.T) {
 	handler.ServeHTTP(wOK, reqOK)
 	if wOK.Code != http.StatusOK {
 		t.Fatalf("expected 200 for same-origin POST /api/sessions/open, got %d: %s", wOK.Code, wOK.Body.String())
+	}
+}
+
+func TestAsksPendingETagAndNotifySSE(t *testing.T) {
+	setupEmptySessionStoreForTest(t)
+	s, mux := newTestServerForAPI(t)
+
+	// GET /api/asks/pending returns ETag and 304 on If-None-Match.
+	w1 := httptest.NewRecorder()
+	mux.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, "/api/asks/pending", nil))
+	if w1.Code != http.StatusOK || w1.Header().Get("ETag") == "" {
+		t.Fatalf("expected 200 + ETag, got %d %v", w1.Code, w1.Header())
+	}
+	req304 := httptest.NewRequest(http.MethodGet, "/api/asks/pending", nil)
+	req304.Header.Set("If-None-Match", w1.Header().Get("ETag"))
+	w304 := httptest.NewRecorder()
+	mux.ServeHTTP(w304, req304)
+	if w304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304, got %d", w304.Code)
+	}
+
+	// POST /api/asks/notify pushes event: ask to SSE subscribers.
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sseReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	sseRes, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseRes.Body.Close()
+	reader := bufio.NewReader(sseRes.Body)
+	// Wait until subscriber is registered in hub.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		s.hub.mu.Lock()
+		n := len(s.hub.clients)
+		s.hub.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	notifyW := httptest.NewRecorder()
+	mux.ServeHTTP(notifyW, httptest.NewRequest(http.MethodPost, "/api/asks/notify", nil))
+	if notifyW.Code != http.StatusOK {
+		t.Fatalf("notify returned %d: %s", notifyW.Code, notifyW.Body.String())
+	}
+	for {
+		ev, data := readSSEFrame(t, reader)
+		if ev == "ask" {
+			if !strings.Contains(data, `"requests"`) {
+				t.Fatalf("unexpected ask SSE payload: %s", data)
+			}
+			return
+		}
 	}
 }

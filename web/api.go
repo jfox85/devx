@@ -55,8 +55,6 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/projects/tidy", handleTidyPlan)
 	mux.HandleFunc("POST /api/projects/tidy", handleTidy)
 	mux.HandleFunc("GET /api/asks/pending", handleAskPending)
-	mux.HandleFunc("POST /api/asks/approve", handleAskApprove)
-	mux.HandleFunc("POST /api/asks/deny", handleAskDeny)
 	mux.HandleFunc("POST /api/switch-window", handleSwitchWindow)
 	mux.HandleFunc("POST /api/send-keys", handleSendKeys)
 	mux.HandleFunc("POST /api/refresh", handleRefreshTerminal)
@@ -275,7 +273,7 @@ func handleAskPending(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"requests": reqs})
+	writeJSONWithETag(w, r, http.StatusOK, map[string]any{"requests": reqs})
 }
 
 type askActionRequest struct {
@@ -283,7 +281,21 @@ type askActionRequest struct {
 	Always bool   `json:"always"`
 }
 
-func handleAskApprove(w http.ResponseWriter, r *http.Request) {
+func (s *Server) broadcastPendingAsks() {
+	reqs, err := pendingAsksPayload()
+	if err != nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"requests": reqs})
+	s.hub.broadcastEvent("ask", string(payload))
+}
+
+func (s *Server) handleAskNotify(w http.ResponseWriter, r *http.Request) {
+	s.broadcastPendingAsks()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleAskApprove(w http.ResponseWriter, r *http.Request) {
 	var body askActionRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
@@ -301,10 +313,11 @@ func handleAskApprove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
+	s.broadcastPendingAsks()
 	writeJSON(w, http.StatusOK, req)
 }
 
-func handleAskDeny(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAskDeny(w http.ResponseWriter, r *http.Request) {
 	var body askActionRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
@@ -316,6 +329,7 @@ func handleAskDeny(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
+	s.broadcastPendingAsks()
 	writeJSON(w, http.StatusOK, req)
 }
 

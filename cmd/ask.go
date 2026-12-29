@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/jfox85/devx/ask"
 	"github.com/jfox85/devx/session"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 // ownerResponderPolicy loads the `devx ask` responder policy directly from
@@ -100,6 +103,7 @@ var askApproveCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("approve ask %s: %w", args[0], err)
 		}
+		notifyAskWebServer()
 		return printAsk(cmd, req)
 	},
 }
@@ -114,6 +118,7 @@ var askDenyCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("deny ask %s: %w", args[0], err)
 		}
+		notifyAskWebServer()
 		return printAsk(cmd, req)
 	},
 }
@@ -148,6 +153,9 @@ func runAsk(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("create ask: %w", err)
 	}
 	if askNoAgent {
+		if req.Status == ask.StatusPendingApproval {
+			notifyAskWebServer()
+		}
 		return printAsk(cmd, req)
 	}
 	policy := ask.EffectivePolicy()
@@ -168,6 +176,9 @@ func runAsk(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if askNoAgent || !policy.Enabled || policy.Mode == "none" || policy.Mode == "approval" {
+		if req.Status == ask.StatusPendingApproval {
+			notifyAskWebServer()
+		}
 		return printAsk(cmd, req)
 	}
 	if policy.Mode != "always" {
@@ -178,6 +189,28 @@ func runAsk(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("execute ask %s: %w", req.ID, err)
 	}
 	return printAsk(cmd, req)
+}
+
+func notifyAskWebServer() {
+	token := os.Getenv("DEVX_WEB_SECRET_TOKEN")
+	if token == "" {
+		token = viper.GetString("web_secret_token")
+	}
+	port := viper.GetInt("web_port")
+	if token == "" || port == 0 {
+		return
+	}
+	addr := fmt.Sprintf("http://localhost:%d/api/asks/notify", port)
+	req, err := http.NewRequest(http.MethodPost, addr, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
 }
 
 func printAsk(cmd *cobra.Command, req *ask.Request) error {

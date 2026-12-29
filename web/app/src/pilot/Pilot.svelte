@@ -5,11 +5,23 @@
   import {seedBoats} from './boat.js'
   import Workspace from '../lib/Workspace.svelte'
   import SessionList from '../lib/SessionList.svelte'
-  import Session from './Session.svelte'
   import {sidebarActions} from './sidebar.js'
   import {managedStart} from './start.js'
-  import Probe from './Probe.svelte'
   import {owner} from './worker.js'
+  let ProbeComp = null, SessionComp = null
+  let probePromise, sessionPromise
+  function ensureProbe() {
+    if (!ProbeComp && !probePromise) {
+      probePromise = import('./Probe.svelte').then(m => { ProbeComp = m.default }).catch(() => { probePromise = null })
+    }
+  }
+  function ensureSession() {
+    if (!SessionComp && !sessionPromise) {
+      sessionPromise = import('./Session.svelte').then(m => { SessionComp = m.default }).catch(() => { sessionPromise = null })
+    }
+  }
+  $: if (hash === '#check') ensureProbe()
+  $: if (id) ensureSession()
   let loggedIn=false, pending=true, error='', hash=location.hash, initialDirectory=null
   let accepted=null, follow=''
   function queued({detail:{job,open}}){
@@ -106,10 +118,11 @@
             <BoatLeases overview {directoryRows} {onReady}/>
           </div>
         </section>
-      {:else if hash==='#check'}<Probe/>
+      {:else if hash==='#check'}
+        {#if ProbeComp}<svelte:component this={ProbeComp}/>{/if}
       {:else if id}
         {#if /^Boat-[a-f0-9]{24}~/.test(id)}<div class="lg:hidden"><BoatLeases active={id.split('~')[0]}/></div>{/if}
-        {#key id}<Session {directoryRows} {id} {nextSession} onSendNext={sendNext}/>{/key}
+        {#if SessionComp}{#key id}<svelte:component this={SessionComp} {directoryRows} {id} {nextSession} onSendNext={sendNext}/>{/key}{/if}
       {/if}
     </svelte:fragment>
 
