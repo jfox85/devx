@@ -59,6 +59,8 @@ breaking changes, which are always called out).
   empty shell.
 - The web start box takes pasted, dropped or chosen images and text files and
   sends them with the first prompt.
+- Pi and Antigravity chats show a "Last response ↑" button that jumps to the
+  top of the agent's newest response when it is scrolled out of view.
 - When the computer has no free terminals (ptys) left for tmux, DevX says so and
   how to fix it, instead of showing a Python traceback or raw JSON. A session
   that got only some of its windows is stopped, so the next open starts it whole.

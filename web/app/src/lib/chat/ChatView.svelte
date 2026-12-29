@@ -114,6 +114,9 @@
   let listEl
   let inputEl
   let stickToBottom = true
+  let lastResponseAbove = false
+  let lastResponseEl = null
+  let lastResponseButton
   let copiedKey = ''
   let copyErrorKey = ''
   let copyNotice = ''
@@ -254,11 +257,50 @@
   function handleScroll() {
     if (!listEl) return
     stickToBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 48
+    updateLastResponse()
+  }
+
+  // Offer a way back to the start of the newest response once it scrolls off
+  // the top. Content changes can move it without a scroll event.
+  $: if (listEl && items) tick().then(trackLastResponse)
+
+  function trackLastResponse() {
+    lastResponseEl = Array.from(listEl?.querySelectorAll('[data-agent-response]') || []).at(-1) || null
+    updateLastResponse()
+  }
+
+  function updateLastResponse() {
+    const list = listEl, element = lastResponseEl
+    // With the 16px jump margin, 40px hidden means every jump clears the 48px
+    // zone in handleScroll that would pin a streaming chat to the bottom again,
+    // with room for zoom rounding.
+    const above = !!list && !!element && element.getBoundingClientRect().top <= list.getBoundingClientRect().top - 40
+    if (!above && lastResponseButton && document.activeElement === lastResponseButton) list?.focus({ preventScroll: true })
+    lastResponseAbove = above
+  }
+
+  // Resizes, expanded details and late images move messages without scrolling.
+  function watchLayout(node) {
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => updateLastResponse())
+    observer.observe(node)
+    return { destroy() { observer.disconnect() } }
+  }
+
+  function jumpToLastResponse() {
+    const list = listEl, element = lastResponseEl
+    if (!list || !element) return
+    stickToBottom = false
+    list.scrollTop += element.getBoundingClientRect().top - list.getBoundingClientRect().top - 16
+    element.focus({ preventScroll: true })
   }
 
   function jumpToLatest() {
+    const list = listEl
     stickToBottom = true
     scrollIfPinned()
+    // The button hides itself, so keep keyboard focus in the conversation.
+    list?.focus({ preventScroll: true })
   }
 
   // The connecting placeholder can wrap before the first live snapshot.
@@ -788,13 +830,15 @@
   <div class="relative flex-1 min-h-0">
     <div
       bind:this={listEl}
+      use:watchLayout
       on:scroll={handleScroll}
-      class="h-full overflow-y-auto overscroll-contain px-4 py-6 text-[16px] leading-[1.6]"
+      tabindex="-1"
+      class="h-full overflow-y-auto overscroll-contain px-4 pt-6 pb-14 text-[16px] leading-[1.6]"
       role="log"
       aria-label="{agentLabel} conversation"
       aria-live="off"
     >
-      <div class="max-w-[44rem] mx-auto space-y-6 {items.length === 0 && !s.echo ? 'h-full' : ''}">
+      <div use:watchLayout class="max-w-[44rem] mx-auto space-y-6 {items.length === 0 && !s.echo ? 'h-full' : ''}">
         {#if artifacts.length}
           <details class="chat-artifact-shelf" aria-label="Session artifacts">
             <summary class="min-h-[44px] flex items-center gap-2 cursor-pointer text-[13px] text-gray-400">Artifacts · {artifacts.length}<span aria-hidden="true">▾</span></summary>
@@ -912,7 +956,7 @@
               {@render messageFooter(item.message,item.id,false)}
             </article>
           {:else if item.message.text}
-            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="{agentLabel} response" data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
+            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="{agentLabel} response" data-agent-response data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
               <div data-message-text>{@render markdown(item.message.text, item.id)}</div>{@render messageArtifactCards(item.message.text,false,item.message.streaming)}
               {@render messageFooter(item.message, item.id, false)}
             </article>
@@ -955,13 +999,24 @@
       </div>
     </div>
 
-    {#if !stickToBottom}
-      <button
-        type="button"
-        on:click={jumpToLatest}
-        class="absolute bottom-3 right-4 px-3 py-1.5 rounded-full text-[13px] font-medium bg-[#1c2638]/90 backdrop-blur text-gray-100 border border-white/10 shadow"
-      >Jump to latest ↓</button>
-    {/if}
+    <div class="absolute bottom-3 right-4 flex gap-2 pointer-events-none">
+      {#if lastResponseAbove}
+        <button
+          bind:this={lastResponseButton}
+          type="button"
+          on:click={jumpToLastResponse}
+          class="relative before:absolute before:inset-x-0 before:-inset-y-1.5 before:content-[''] pointer-events-auto px-3 py-1.5 rounded-full text-[13px] font-medium bg-[#1c2638]/90 backdrop-blur text-gray-100 border border-white/10 shadow"
+        >Last response <span aria-hidden="true">↑</span></button>
+      {/if}
+      <!-- Keep this slot while the other button shows, so they never trade places under a finger. -->
+      {#if !stickToBottom || lastResponseAbove}
+        <button
+          type="button"
+          on:click={jumpToLatest}
+          class="{stickToBottom ? 'invisible' : ''} relative before:absolute before:inset-x-0 before:-inset-y-1.5 before:content-[''] pointer-events-auto px-3 py-1.5 rounded-full text-[13px] font-medium bg-[#1c2638]/90 backdrop-blur text-gray-100 border border-white/10 shadow"
+        >Jump to latest <span aria-hidden="true">↓</span></button>
+      {/if}
+    </div>
   </div>
 
   {#if activity}
