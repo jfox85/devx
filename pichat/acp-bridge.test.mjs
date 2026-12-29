@@ -719,7 +719,8 @@ test('a quota line survives a reply too long for the snapshot', async () => {
 
 test('a held queue the owner worked past is not resumed for them', async () => {
   const { chat, acp, cmd } = await started();
-  const turn = async text => { chat.update({ sessionUpdate: 'agent_message_chunk', messageId: text, content: { type: 'text', text } }); acp.finishPrompt({ stopReason: 'end_turn' }); await tick(); };
+  let n = 0;
+  const turn = async text => { chat.update({ sessionUpdate: 'agent_message_chunk', messageId: `m${++n}`, content: { type: 'text', text } }); acp.finishPrompt({ stopReason: 'end_turn' }); await tick(); };
   const line = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
   cmd('send', { text: 'go' }); cmd('send', { text: 'merge it', delivery: 'followUp' });
   await turn(line);
