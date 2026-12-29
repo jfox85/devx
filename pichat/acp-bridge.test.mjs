@@ -692,3 +692,27 @@ test('a queue the owner paused is never handed to the quota resume', async () =>
   assert.equal(cmd('queue_resume', { after_message: snap.messages.at(-1).id }).state, 'rejected');
   assert.equal(chat.snapshot().queued_followups.length, 1);
 });
+
+test('two overlapping prompts that both hit the quota leave the queue to the quota resume', async () => {
+  const { chat, cmd } = await started();
+  const fails = [];
+  chat.acp.request = () => new Promise((_, reject) => fails.push(reject));
+  cmd('send', { text: 'go' });
+  cmd('send', { text: 'held', delivery: 'followUp' });
+  cmd('send', { text: 'redirect', delivery: 'steer' });
+  for (const fail of fails) fail(new Error('RESOURCE_EXHAUSTED: quota reached'));
+  await tick();
+  assert.equal(fails.length, 2);
+  assert.equal(chat.snapshot().state, 'idle');
+  assert.equal(chat.snapshot().queue_paused_by, 'quota');
+});
+
+test('a quota line survives a reply too long for the snapshot', async () => {
+  const { chat, acp, cmd } = await started();
+  const line = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
+  cmd('send', { text: 'go' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: `${'x'.repeat(65536)}\n\n${line}\n` } });
+  acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
+  const last = chat.snapshot().messages.at(-1);
+  assert.equal(last.truncated, true); assert.equal(last.error_message, line);
+});

@@ -33,7 +33,10 @@ function boundedText(text, limit) {
 }
 function boundMessage(m) {
   const text = boundedText(m.text, m.role === 'tool' ? MAX_TOOL_TEXT : MAX_MESSAGE_TEXT);
-  return text === null ? { ...m } : { ...m, text, truncated: true };
+  if (text === null) return { ...m };
+  // agy's quota line comes last, so it would be cut off with the rest.
+  const end = m.role === 'assistant' ? m.text.trimEnd().split('\n').at(-1).trim() : '';
+  return { ...m, text, truncated: true, ...(QUOTA_LINE.test(end) ? { error_message: end } : {}) };
 }
 function fitMessages(object, limit = MAX_SNAPSHOT) {
   const messages = object.messages;
@@ -226,7 +229,7 @@ export class AcpChat {
     checkQueueLimits(items);
     try { this.queueMemory.write(this.sessionId, items); } catch (error) { throw new Error(`Could not save the queue: ${error.message}`); }
     this.followups = items; this.queueError = '';
-    if (!items.length) this.queuePaused = false;
+    if (!items.length) this.queuePaused = this.quotaPaused = false;
   }
   pauseQueue() { if (this.followups.length) this.queuePaused = true; }
   drainQueue() {
@@ -390,7 +393,7 @@ export class AcpChat {
   // keeps its id and ends only when no request is left open.
   runPrompt(prompt) {
     const runId = this.runId ?? randomUUID();
-    this.runId = runId; this.activity = 'working'; this.openPrompts++; this.quotaPaused = false;
+    this.runId = runId; this.activity = 'working'; this.openPrompts++;
     const note = (text, error = false) => this.push({ id: `a:${++this.seq}`, role: 'assistant', text, error, timestamp: new Date().toISOString() });
     this.acp.request('session/prompt', { sessionId: this.sessionId, prompt }).then(
       result => this.promptEnded(result?.stopReason ?? 'end_turn', note),
@@ -406,7 +409,8 @@ export class AcpChat {
     // Nor are they on a used-up quota: DevX resumes that queue once it is back.
     const quota = reason === 'error' ? QUOTA_ERROR.test(error ?? '') : reason === 'end_turn' && QUOTA_LINE.test(answer.trim().split('\n').at(-1));
     // One that was already paused, or a run the owner stopped, stays theirs.
-    this.quotaPaused = last && quota && !this.queuePaused && this.followups.length > 0 && this.cancelledRun !== this.runId;
+    if (quota) this.quotaPaused = (!this.queuePaused || this.quotaPaused) && this.followups.length > 0 && this.cancelledRun !== this.runId;
+    else if (reason !== 'end_turn') this.quotaPaused = false;
     if (reason !== 'end_turn' || quota) this.pauseQueue();
     if (reason === 'error') note();
     else if (reason === 'cancelled') { if (last) note('[Stopped]'); } // once per run
@@ -431,7 +435,7 @@ export class AcpChat {
   }
   stopRun() {
     if (!this.runId) return;
-    this.cancelledRun = this.runId;
+    this.cancelledRun = this.runId; this.quotaPaused = false;
     this.pauseQueue();
     this.settlePermission(null);
     this.acp.notify('session/cancel', { sessionId: this.sessionId });

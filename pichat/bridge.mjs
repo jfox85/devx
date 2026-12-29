@@ -360,7 +360,7 @@ export class ChatSession {
       if(queued&&this.receipts[id]?.receipt.state==='unknown'){queued.status='accepted';this.complete(id,'accepted');}
     }
     if(name==='session_tree'||name==='session_compact'){this.historyGeneration++;this.quotaPaused=false;if(this.followups.length&&!this.readOnly){this.queuePaused=true;this.queueError='The conversation branch or context changed. Review and resume the queued follow-ups when ready.';try{this.persistQueue()}catch{this.queueError+=' The pause could not be saved.';}}}
-    if(name==='agent_start') {this.quotaPaused=false;this.queueAdmission=null;this.settledReady=false;this.syncHistory();this.runId=randomUUID();this.activity='working';}
+    if(name==='agent_start') {this.queueAdmission=null;this.settledReady=false;this.syncHistory();this.runId=randomUUID();this.activity='working';}
     if(['session_tree','session_compact','turn_end','agent_settled'].includes(name)) this.syncHistory();
     if(name==='agent_settled') {
       this.inputAdmissionPending=false;this.queueAdmission=null;this.settledReady=true;
@@ -369,7 +369,7 @@ export class ChatSession {
       // queue once the quota is back.
       const failed=this.history.findLast(m=>!m.notice);
       if(!this.readOnly&&!e.aborted&&!this.queuePaused&&this.followups.length&&QUOTA_ERROR.test(failed?.error_message??'')){this.queuePaused=true;this.quotaPaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. The queue remains paused in this connection.';}}
-      if(e.aborted&&this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. The queue remains paused in this connection.';}}
+      if(e.aborted&&this.followups.length){this.queuePaused=true;this.quotaPaused=false;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. The queue remains paused in this connection.';}}
       this.runId=null;this.pending=null;this.activity=null;
       this.queue=this.queue.filter(q=>q.status!=='accepted').map(q=>{if(q.status==='queued'){q.status='unknown';const entry=this.receipts[q.request_id];if(entry?.receipt.state==='unknown')entry.receipt.error='Pi settled without a correlated receipt. Check the transcript before sending again.';}return q;});
       try{this.persist()}catch{}
@@ -679,11 +679,11 @@ export class ChatSession {
         else {this.pending={...c,sent_at:Date.now()};this.settledReady=false;}
         this.origin.run(c.request_id,()=>this.pi.sendUserMessage(content,c.delivery?{deliverAs:c.delivery}:undefined));
       } else if(['queue_update','queue_remove','queue_resume'].includes(c.action)){
-        const before=this.followups,paused=this.queuePaused;let next=before;
+        const before=this.followups,paused=this.queuePaused,quotaPaused=this.quotaPaused;let next=before;
         if(c.action==='queue_resume')this.queuePaused=this.quotaPaused=false;
         else if(c.action==='queue_remove')next=before.filter(item=>item.id!==c.queue_id);
         else next=before.map(item=>item.id===c.queue_id?{...item,text:c.text,command:{...item.command,text:c.text},version:item.version+1}:item);
-        try{this.persistQueue(next)}catch(error){this.queuePaused=paused;this.complete(c.request_id,'rejected',String(error.message));return this.receipt(c.request_id);}
+        try{this.persistQueue(next)}catch(error){this.queuePaused=paused;this.quotaPaused=quotaPaused;this.complete(c.request_id,'rejected',String(error.message));return this.receipt(c.request_id);}
         this.followups=next;this.queueError=null;this.complete(c.request_id,'accepted');this.watchQueue();if(c.action==='queue_resume')this.drainQueue();
       } else if(c.action==='stop'){this.quotaPaused=false;if(this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. It remains paused in this connection.';}}this.ctx.abort();receipt.state='accepted';this.persist();}
       else if(c.action==='answer'){this.question.answer(c.value);receipt.state='accepted';this.persist();}

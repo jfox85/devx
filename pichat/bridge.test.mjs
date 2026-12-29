@@ -54,7 +54,11 @@ test('a used-up quota holds queued follow-ups instead of spending them',t=>{
  assert.equal(f.calls.length,0);assert.equal(snap.queue_paused_by,'quota');assert.equal(snap.queued_followups.length,1);
  const resume=n=>f.chat.command({instance:'launch-one',session_id:'pi-one',request_id:'00000000-0000-4000-8000-00000000000'+n,action:'queue_resume',text:'',after_message:'a'}).state;
  f.setEditor('a draft');assert.equal(resume(3),'rejected');assert.equal(f.chat.snapshot().queue_paused_by,'quota');
- f.setEditor('');assert.equal(resume(4),'accepted');assert.equal(f.calls.length,1);
+ f.setEditor('');
+ const persist=f.chat.persistQueue;f.chat.persistQueue=()=>{throw Error('disk full')};assert.equal(resume(5),'rejected');f.chat.persistQueue=persist;
+ assert.equal(f.chat.snapshot().queue_paused_by,'quota');
+ f.chat.event('agent_start',{},f.ctx);f.chat.event('agent_settled',{},f.ctx);assert.equal(f.chat.snapshot().queue_paused_by,'quota');
+ assert.equal(resume(4),'accepted');assert.equal(f.calls.length,1);
 });
 test('activity follows Pi events without publishing private thinking text and resets after settling',t=>{
  const f=fixture(t);

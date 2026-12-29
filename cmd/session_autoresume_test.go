@@ -11,6 +11,7 @@ import (
 
 func TestAutoResumeCommandShowsAndChangesTheSetting(t *testing.T) {
 	seedSnoozeSession(t)
+	t.Setenv("DEVX_AUTO_RESUME", "on")
 	if _, _, err := (session.SessionRef{Name: "s1"}).NoteQuotaStall("c1", "%1", "quota reached. Resets in 2h0m0s.", time.Now()); err != nil {
 		t.Fatal(err)
 	}

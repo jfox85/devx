@@ -36,6 +36,9 @@ const quotaGoneAfter = 15 * time.Minute
 // It is longer than any send can take.
 const quotaReceiptAfter = time.Minute
 
+// quotaReceiptGiveUp is when DevX stops asking and tells the owner instead.
+const quotaReceiptGiveUp = 10 * time.Minute
+
 // quotaResumer is one server's view of the agents stopped by a quota.
 type quotaResumer struct {
 	server *Server
@@ -174,7 +177,7 @@ func (q *quotaResumer) check(ctx context.Context, sess *session.Session, conn *p
 		if len(sess.QuotaWaits) == 0 {
 			return false
 		}
-		cleared, err := ref.ClearQuotaWait(conversation, pane, snapshot.State == "running")
+		cleared, err := ref.ClearQuotaWait(conversation, pane, sess.QuotaWaits, snapshot.State == "running")
 		if err != nil {
 			log.Printf("auto-resume: %s: %v", name, err)
 		}
@@ -216,7 +219,9 @@ func (q *quotaResumer) check(ctx context.Context, sess *session.Session, conn *p
 	claimedAt := time.Now()
 	claimed, err := ref.ClaimQuotaResume(conversation, wait.Key, command.RequestID, command.Instance, claimedAt)
 	if err != nil {
+		// Not saved, so nothing would stop or explain a second send.
 		log.Printf("auto-resume: %s: %v", name, err)
+		return changed
 	}
 	if !claimed {
 		return changed
@@ -268,10 +273,10 @@ func settleQuotaResume(ctx context.Context, sess *session.Session, conn *piChatC
 	if conn.registry.Instance == wait.Instance {
 		var receipt piChatReceipt
 		status, err := conn.request(ctx, "GET", "/commands?request_id="+url.QueryEscape(wait.RequestID), nil, &receipt)
-		if err != nil {
+		if err != nil && time.Since(wait.SentAt) < quotaReceiptGiveUp {
 			return false // look again next time
 		}
-		if status == http.StatusNotFound || receipt.State == "rejected" {
+		if err == nil && (status == http.StatusNotFound || receipt.State == "rejected") {
 			if err := ref.ReleaseQuotaResume(conversation, wait.RequestID); err != nil {
 				log.Printf("auto-resume: %s: %v", name, err)
 			}
@@ -291,10 +296,7 @@ func settleQuotaResume(ctx context.Context, sess *session.Session, conn *piChatC
 
 // flagQuota asks the owner to look, unless they have filed the session.
 func flagQuota(sess *session.Session, reason string) {
-	if !sess.EffectiveDoneAt().IsZero() {
-		return
-	}
-	if _, err := quotaRef(sess).FlagAttention(reason, "devx", session.AttentionKindError); err != nil {
+	if _, err := quotaRef(sess).FlagAttentionUnlessDone(reason, "devx", session.AttentionKindError); err != nil {
 		log.Printf("auto-resume: %s: %v", sess.Name, err)
 	}
 }
@@ -327,6 +329,9 @@ func quotaStall(snapshot piChatSnapshot) (last piChatMessage, text string, stall
 	text = strings.TrimSpace(last.Text)
 	if last.Error {
 		return last, text, session.IsQuotaError(text)
+	}
+	if last.ErrorMessage != "" {
+		text = last.ErrorMessage // the reply was cut short, and with it this line
 	}
 	text = strings.TrimSpace(text[strings.LastIndex(text, "\n")+1:])
 	return last, text, agyQuotaLine.MatchString(text)

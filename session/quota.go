@@ -30,9 +30,6 @@ const (
 	// agent. After that it is a conversation somebody left, not a job to pick
 	// up, for example in a session reopened from Done.
 	quotaStale = 12 * time.Hour
-	// quotaShownLate is how long an overdue wait is still shown. One that has
-	// not been sent by then has no agent running to send to.
-	quotaShownLate = 10 * time.Minute
 	// quotaMaxWait is the longest reset time believed. Anything later is
 	// treated as an error that names no time.
 	quotaMaxWait = 32 * 24 * time.Hour
@@ -226,11 +223,15 @@ func (ref SessionRef) NoteQuotaStall(conversation, pane, text string, at time.Ti
 // conversation the same pane held before. It reports whether anything changed.
 // While the turn DevX asked for is running its try count stays. A wait that
 // was sent keeps its record, so a late reader of the old conversation cannot
-// send for that error again.
-func (ref SessionRef) ClearQuotaWait(conversation, pane string, running bool) (cleared bool, err error) {
+// send for that error again. seen is the waits the caller knew of before it
+// read the conversation; a newer one is left alone.
+func (ref SessionRef) ClearQuotaWait(conversation, pane string, seen map[string]*QuotaWait, running bool) (cleared bool, err error) {
 	err = ref.updateIf(func(s *Session) bool {
 		for id, w := range s.QuotaWaits {
 			if w != nil && id != conversation && (pane == "" || w.Pane != pane) {
+				continue
+			}
+			if known := seen[id]; w != nil && (known == nil || known.Key != w.Key) {
 				continue
 			}
 			switch {
@@ -349,7 +350,7 @@ func (s *Session) QuotaResumeAt(now time.Time) time.Time {
 		return next
 	}
 	for _, w := range s.QuotaWaits {
-		if w == nil || w.GaveUp || !w.SentAt.IsZero() || now.Sub(w.ResumeAt) > quotaShownLate || (s.AutoResume == AutoResumeNever && !w.ResumeAt.After(now)) {
+		if w == nil || w.GaveUp || !w.SentAt.IsZero() || now.Sub(w.ResumeAt) > quotaStale || (s.AutoResume == AutoResumeNever && !w.ResumeAt.After(now)) {
 			continue
 		}
 		if next.IsZero() || w.ResumeAt.Before(next) {

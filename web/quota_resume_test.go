@@ -58,6 +58,7 @@ func TestAgentsStoppedByAQuotaContinueOnceItIsBack(t *testing.T) {
 		message     piChatMessage
 	}{
 		{"agy", "agy", piChatMessage{Text: agyQuotaReply}},
+		{"agy, reply cut short", "agy", piChatMessage{Text: "xxx", Truncated: true, ErrorMessage: "⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s."}},
 		{"agy after its turn ended", "agy", piChatMessage{Text: agyQuotaReply, Streaming: true}},
 		{"pi", "", piChatMessage{Text: "I'll start with", ErrorMessage: codexQuotaError, Error: true}},
 	} {

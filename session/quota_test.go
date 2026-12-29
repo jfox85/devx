@@ -141,7 +141,7 @@ func TestAutoResumeOffAndDoneStopAResume(t *testing.T) {
 }
 
 func TestRepeatedQuotaErrorsBackOffAndThenStop(t *testing.T) {
-	quotaTestSession(t)
+	stored := quotaTestSession(t)
 	const text = "This request would exceed your account's rate limit."
 	at := time.Now()
 	want := quotaRetryBase
@@ -163,7 +163,7 @@ func TestRepeatedQuotaErrorsBackOffAndThenStop(t *testing.T) {
 	if _, err := quotaRefS1.PruneQuotaWaits(map[string]bool{"c1": true}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := quotaRefS1.ClearQuotaWait("c2", "%1", false); err != nil {
+	if _, err := quotaRefS1.ClearQuotaWait("c2", "%1", stored().QuotaWaits, false); err != nil {
 		t.Fatal(err)
 	}
 	if again := noteStall(t, text, at); !again.GaveUp {
@@ -186,10 +186,10 @@ func TestALongOverdueWaitNeitherFiresNorShows(t *testing.T) {
 	stored := quotaTestSession(t)
 	wait := noteStall(t, agyQuota, time.Now())
 	due := wait.ResumeAt
-	if got := stored().QuotaResumeAt(due.Add(time.Minute)); !got.Equal(due) {
-		t.Fatalf("just due should show: %v", got)
+	if got := stored().QuotaResumeAt(due.Add(time.Hour)); !got.Equal(due) {
+		t.Fatalf("one that may still fire should show: %v", got)
 	}
-	if got := stored().QuotaResumeAt(due.Add(time.Hour)); !got.IsZero() {
+	if got := stored().QuotaResumeAt(due.Add(quotaStale + time.Hour)); !got.IsZero() {
 		t.Fatalf("still shown: %v", got)
 	}
 	// Reopened from Done, or turned back on, two weeks later.
@@ -207,10 +207,10 @@ func TestTheRunningTurnKeepsItsTryCount(t *testing.T) {
 	if !claim(t, wait.Key, wait.ResumeAt) {
 		t.Fatal("not claimed")
 	}
-	if cleared, err := quotaRefS1.ClearQuotaWait("c1", "%1", true); err != nil || cleared || stored().QuotaWaits["c1"] == nil {
+	if cleared, err := quotaRefS1.ClearQuotaWait("c1", "%1", stored().QuotaWaits, true); err != nil || cleared || stored().QuotaWaits["c1"] == nil {
 		t.Fatalf("cleared = %v %v", cleared, err)
 	}
-	if cleared, err := quotaRefS1.ClearQuotaWait("c1", "%1", false); err != nil || !cleared || stored().QuotaWaits["c1"].Tries != 0 || stored().QuotaWaits["c1"].RequestID != "" {
+	if cleared, err := quotaRefS1.ClearQuotaWait("c1", "%1", stored().QuotaWaits, false); err != nil || !cleared || stored().QuotaWaits["c1"].Tries != 0 || stored().QuotaWaits["c1"].RequestID != "" {
 		t.Fatalf("a finished turn should reset the count: %v %v", cleared, err)
 	}
 	// A server that read the conversation before all this must not send again.
@@ -236,7 +236,7 @@ func TestOldQuotaErrorsAreLeftAlone(t *testing.T) {
 		t.Fatalf("the wait was lost: %+v", again)
 	}
 	// The pane moved on to another conversation.
-	if cleared, err := quotaRefS1.ClearQuotaWait("c2", "%1", false); err != nil || !cleared || len(stored().QuotaWaits) != 0 {
+	if cleared, err := quotaRefS1.ClearQuotaWait("c2", "%1", stored().QuotaWaits, false); err != nil || !cleared || len(stored().QuotaWaits) != 0 {
 		t.Fatalf("cleared = %v %v", cleared, err)
 	}
 }
@@ -253,6 +253,29 @@ func TestATryThatFailedBeforeTheAgentRestartedIsCounted(t *testing.T) {
 	}
 	if again := noteStall(t, "Individual quota reached. Resets in 9m0s.", time.Time{}); !again.ResumeAt.Equal(next.ResumeAt) {
 		t.Fatal("each look moved the resume time")
+	}
+}
+
+func TestAServerThatReadEarlierLeavesANewerWaitAlone(t *testing.T) {
+	stored := quotaTestSession(t)
+	first := noteStall(t, agyQuota, time.Now().Add(-61*time.Minute))
+	if !claim(t, first.Key, time.Now()) {
+		t.Fatal("not claimed")
+	}
+	seen := stored().QuotaWaits
+	noteStall(t, agyQuota, time.Now())
+	if cleared, err := quotaRefS1.ClearQuotaWait("c1", "%1", seen, true); err != nil || cleared || stored().QuotaWaits["c1"].Tries != 1 {
+		t.Fatalf("the newer wait was cleared: %v %v", cleared, err)
+	}
+}
+
+func TestQuotaNewsDoesNotReopenADoneSession(t *testing.T) {
+	stored := quotaTestSession(t)
+	if err := SetDone("s1", true); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := quotaRefS1.FlagAttentionUnlessDone("x", "devx", AttentionKindError); err != nil || applied || stored().DoneAt.IsZero() {
+		t.Fatalf("applied = %v %v", applied, err)
 	}
 }
 
