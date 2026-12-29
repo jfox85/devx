@@ -117,9 +117,21 @@ func SetOwnerConfigPath(path string) {
 func OwnerConfig() *viper.Viper {
 	ownerConfigMu.Lock()
 	defer ownerConfigMu.Unlock()
-	if ownerConfig != nil {
-		return ownerConfig
+	if ownerConfig == nil {
+		ownerConfig = readOwnerConfig()
 	}
+	return ownerConfig
+}
+
+// ReadOwnerConfig is OwnerConfig read from disk now, for a setting that a
+// running server must obey as soon as it changes.
+func ReadOwnerConfig() *viper.Viper {
+	ownerConfigMu.Lock()
+	defer ownerConfigMu.Unlock()
+	return readOwnerConfig()
+}
+
+func readOwnerConfig() *viper.Viper {
 	v := viper.New()
 	path := ownerConfigPath
 	if path == "" {
@@ -134,7 +146,6 @@ func OwnerConfig() *viper.Viper {
 		v.SetConfigFile(path)
 		_ = v.ReadInConfig()
 	}
-	ownerConfig = v
 	return v
 }
 

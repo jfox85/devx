@@ -3,14 +3,14 @@
   import { readDirectory, linkedSession, boatGroup, managedBoat, locationMatches } from './directory.js'
   import { onMount, onDestroy, tick } from 'svelte'
   import { allRoutes } from './sessionRoutes.js'
-  import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
+  import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, setAutoResume, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
   import { markPrewarmed, markSwitchStart, pruneComposerSessions } from './stores/sessionUiState.js'
   import NewSessionModal from './NewSessionModal.svelte'
   import { handoffWaiting, startFromHandoff, waitingHandoff } from './handoff.js'
   import StaleReviewPanel from './StaleReviewPanel.svelte'
   import { buildSidebar, loadPinnedFolded, savePinnedFolded, loadSessionView, saveSessionView, relativeActivity, attentionLabel, staysUntilAnswered, isWorking, hasUnread, isSnoozed, needsOwner } from './sessionOrdering.js'
   import SidebarIcon from './SidebarIcon.svelte'
-  import { snoozeChoices, snoozeLabel, snoozeUntil } from './snooze.js'
+  import { quotaLabel, snoozeChoices, snoozeLabel, snoozeUntil } from './snooze.js'
   import { undeliveredPrompts as localPrompts, managedPrompts } from './undeliveredPrompt.js'
   import { followFirstPrompt } from './firstPromptWatch.js'
   import ServiceLink from './ServiceLink.svelte'
@@ -892,6 +892,16 @@
     if (keyboard && focusIsOurs()) focusRow(session.name)
   }
 
+  // Whether DevX continues this session when its provider quota is back.
+  async function handleAutoResume(session) {
+    const on = session.auto_resume === false
+    const outcome = await mutate(session.name, () => ({ auto_resume: on }), () => setAutoResume(session.name, on), "Couldn't change auto-resume")
+    if (!outcome.ok) return
+    const label = session.display_name || session.name
+    announce(on ? `${label} will continue when its quota is back` : `${label} will stay stopped`)
+    await load({ background: true })
+  }
+
   // showNotice puts up a passing message and reads it to a screen reader.
   let noticeTimer = null
   function showNotice(message, ms = 8000) {
@@ -1592,6 +1602,19 @@
               class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
             >keep</button>
           </span>
+        </div>
+      {/if}
+      {#if !session.remote && session.quota_resume_at}
+        <div class="flex items-start gap-1.5 min-w-0 mt-1 text-[12.5px] leading-[17px] font-sans text-amber-200">
+          <SidebarIcon name="clock" size={13} class="shrink-0 mt-0.5" />
+          <span class="line-clamp-2 min-w-0">{quotaLabel(session, new Date(activityNow))}</span>
+          <button
+            type="button"
+            on:click={() => handleAutoResume(session)}
+            aria-label={`${session.auto_resume === false ? 'Continue' : "Don't continue"} ${session.display_name || session.name} when its quota is back`}
+            title={session.auto_resume === false ? 'ask the agent to continue when its quota is back' : 'leave this session stopped when its quota is back'}
+            class="shrink-0 ml-auto min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+          >{session.auto_resume === false ? 'auto-resume' : "don't resume"}</button>
         </div>
       {/if}
       {#if reason}

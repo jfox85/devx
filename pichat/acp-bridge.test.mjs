@@ -649,3 +649,84 @@ test('sent images get previews until the conversation changes', async () => {
   assert.equal(cmd('command', { text: '/new' }).state, 'unknown'); await tick(); await tick();
   assert.throws(() => chat.image({ ...query, session_id: chat.sessionId, history_generation: chat.historyGeneration }), e => e.status === 404);
 });
+
+test('a used-up quota holds the queue for DevX to resume; other failures hold it for the owner', async () => {
+  const quota = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
+  for (const [text, stopReason, by] of [[quota, 'end_turn', 'quota'], ['Half done', 'max_tokens', undefined]]) {
+    const { chat, acp, cmd } = await started();
+    cmd('send', { text: 'go' });
+    cmd('send', { text: 'next', delivery: 'followUp' });
+    chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text } });
+    acp.finishPrompt({ stopReason }); await tick();
+    const snap = chat.snapshot();
+    assert.equal(snap.queue_paused, true); assert.equal(snap.queue_paused_by, by); assert.equal(snap.queued_followups.length, 1);
+    if (!by) continue;
+    assert.equal(cmd('queue_resume', { after_message: 'a:other' }).state, 'rejected');
+    assert.equal(cmd('queue_resume', { after_message: snap.messages.at(-1).id }).state, 'accepted');
+    assert.equal(chat.snapshot().queue_paused_by, undefined);
+    assert.equal(chat.snapshot().queued_followups.length, 0);
+  }
+});
+
+test('an automatic message is refused once the conversation has moved on', async () => {
+  const { chat, acp, cmd } = await started();
+  cmd('send', { text: 'go' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'one' } });
+  acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
+  assert.equal(cmd('send', { text: 'Please continue', after_message: 'a:old' }).state, 'rejected');
+  assert.equal(acp.calls.filter(c => c[0] === 'session/prompt').length, 1);
+  assert.equal(cmd('send', { text: 'Please continue', after_message: 'a:m1' }).state, 'accepted');
+});
+
+test('a queue the owner paused is never handed to the quota resume', async () => {
+  const { chat, acp, cmd } = await started();
+  cmd('send', { text: 'go' });
+  cmd('send', { text: 'held', delivery: 'followUp' });
+  cmd('stop', { run_id: chat.runId });
+  acp.finishPrompt({ stopReason: 'cancelled' }); await tick();
+  cmd('send', { text: 'something else' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.' } });
+  acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
+  const snap = chat.snapshot();
+  assert.equal(snap.queue_paused, true); assert.equal(snap.queue_paused_by, undefined);
+  assert.equal(cmd('queue_resume', { after_message: snap.messages.at(-1).id }).state, 'rejected');
+  assert.equal(chat.snapshot().queued_followups.length, 1);
+});
+
+test('two overlapping prompts that both hit the quota leave the queue to the quota resume', async () => {
+  const { chat, cmd } = await started();
+  const fails = [];
+  chat.acp.request = () => new Promise((_, reject) => fails.push(reject));
+  cmd('send', { text: 'go' });
+  cmd('send', { text: 'held', delivery: 'followUp' });
+  cmd('send', { text: 'redirect', delivery: 'steer' });
+  for (const fail of fails) fail(new Error('RESOURCE_EXHAUSTED: quota reached'));
+  await tick();
+  assert.equal(fails.length, 2);
+  assert.equal(chat.snapshot().state, 'idle');
+  assert.equal(chat.snapshot().queue_paused_by, 'quota');
+});
+
+test('a quota line survives a reply too long for the snapshot', async () => {
+  const { chat, acp, cmd } = await started();
+  const line = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
+  cmd('send', { text: 'go' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: `${'x'.repeat(65536)}\n\n${line}\n` } });
+  acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
+  const last = chat.snapshot().messages.at(-1);
+  assert.equal(last.truncated, true); assert.equal(last.error_message, line);
+});
+
+test('a held queue the owner worked past is not resumed for them', async () => {
+  const { chat, acp, cmd } = await started();
+  let n = 0;
+  const turn = async text => { chat.update({ sessionUpdate: 'agent_message_chunk', messageId: `m${++n}`, content: { type: 'text', text } }); acp.finishPrompt({ stopReason: 'end_turn' }); await tick(); };
+  const line = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
+  cmd('send', { text: 'go' }); cmd('send', { text: 'merge it', delivery: 'followUp' });
+  await turn(line);
+  assert.equal(chat.snapshot().queue_paused_by, 'quota');
+  cmd('send', { text: 'wait, look at this first' });
+  await turn(line);
+  assert.equal(chat.snapshot().queue_paused, true);
+  assert.equal(chat.snapshot().queue_paused_by, undefined);
+});

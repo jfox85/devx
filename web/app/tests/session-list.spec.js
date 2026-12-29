@@ -1017,7 +1017,7 @@ async function mockInboxAPI(page, options = {}) {
   // Tests can make the next call to an action fail, or hold it until released.
   const failNext = new Set()
   const held = new Map()
-  await page.route(/\/api\/sessions\/(seen|done|flag|dismiss|undo|snooze|auto-done|keep)\?name=.+$/, async route => {
+  await page.route(/\/api\/sessions\/(seen|done|flag|dismiss|undo|snooze|auto-done|auto-resume|keep)\?name=.+$/, async route => {
     const url = new URL(route.request().url())
     const name = url.searchParams.get('name')
     const action = url.pathname.split('/').pop()
@@ -1060,6 +1060,7 @@ async function mockInboxAPI(page, options = {}) {
       return route.fulfill({ json: { snoozed_until: until, ...offer } })
     }
     if (action === 'auto-done') patch(name, { auto_done: method === 'POST' })
+    if (action === 'auto-resume') patch(name, { auto_resume: method === 'POST' })
     if (action === 'keep') patch(name, { auto_done: false, done_at: null, done_reason: '' })
     if (action === 'snooze') patch(name, { snoozed_until: null })
     if (action === 'done') patch(name, { done_at: null })
@@ -1611,6 +1612,24 @@ test('a session filed automatically says why, and can be kept', async ({ page })
   // One request does both, so they cannot half-succeed.
   expect(api.calls.slice(-1)).toEqual(['POST keep jf-shipped'])
   await expect(page.locator('[aria-live="polite"]').filter({ hasText: 'Kept Usage widget. It will not be filed automatically.' })).toHaveCount(1)
+})
+
+test('a session out of quota says when it continues, and that can be turned off and on', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const api = await mockInboxAPI(page)
+  const quota_resume_at = new Date(Date.now() + 2 * 3600_000).toISOString()
+  api.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, quota_resume_at, auto_resume: true } : item))
+  await page.goto('/')
+  const row = page.getByRole('listitem').filter({ hasText: 'Agy chat previews' })
+  await expect(row).toContainText('Out of quota · continues')
+  const off = row.getByRole('button', { name: "Don't continue Agy chat previews when its quota is back" })
+  expect((await off.boundingBox()).height).toBeGreaterThanOrEqual(44)
+  await off.click()
+  await expect(row).toContainText('Out of quota until')
+  await row.getByRole('button', { name: 'Continue Agy chat previews when its quota is back', exact: true }).click()
+  await expect(row).toContainText('Out of quota · continues')
+  expect(api.calls.filter(call => call.includes('auto-resume'))).toEqual(['DELETE auto-resume jf-idle', 'POST auto-resume jf-idle'])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
 })
 
 test('delete is a trash icon that matches the other row actions and turns red when armed', async ({ page }) => {

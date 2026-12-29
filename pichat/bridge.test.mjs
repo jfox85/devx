@@ -27,6 +27,48 @@ test('idle native commands surface persisted custom output even without Pi messa
  assert.ok(snapshot.revision>revision);
  assert.equal(f.chat.snapshot().revision,snapshot.revision);
 });
+test('a failed reply reports its error apart from partial text, and notices are marked',t=>{
+ const f=fixture(t);
+ f.setEntries([
+  {type:'message',id:'a',message:{role:'assistant',content:[{type:'text',text:'Starting'}],stopReason:'error',errorMessage:'usage limit. Try again in ~5 min.'}},
+  {type:'custom',id:'n',customType:'devx-command-result',data:{text:'reconnected',request_id:'r'}},
+  {type:'custom_message',id:'c',display:true,content:'notice'},
+ ]);
+ const [failed,result,custom]=f.chat.snapshot().messages;
+ assert.equal(failed.text,'Starting');assert.equal(failed.error_message,'usage limit. Try again in ~5 min.');assert.equal(failed.notice,undefined);
+ assert.equal(result.notice,true);assert.equal(custom.notice,true);
+});
+test('an automatic message is refused once the conversation has moved on',t=>{
+ const f=fixture(t);
+ f.setEntries([{type:'message',id:'a',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'usage limit'}},{type:'custom_message',id:'n',display:true,content:'notice'}]);
+ assert.equal(f.chat.command({...send(),after_message:'old'}).state,'rejected');assert.equal(f.calls.length,0);
+ f.chat.command({...send('00000000-0000-4000-8000-000000000002'),after_message:'a'});assert.equal(f.calls.length,1);
+});
+test('a used-up quota holds queued follow-ups instead of spending them',t=>{
+ const f=fixture(t);
+ f.setIdle(false);f.chat.event('agent_start',{},f.ctx);
+ f.chat.command({...send(),delivery:'followUp'});
+ f.setEntries([{type:'message',id:'a',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'You have hit your ChatGPT usage limit. Try again in ~5 min.'}}]);
+ f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);f.chat.drainQueue();
+ const snap=f.chat.snapshot();
+ assert.equal(f.calls.length,0);assert.equal(snap.queue_paused_by,'quota');assert.equal(snap.queued_followups.length,1);
+ const resume=n=>f.chat.command({instance:'launch-one',session_id:'pi-one',request_id:'00000000-0000-4000-8000-00000000000'+n,action:'queue_resume',text:'',after_message:'a'}).state;
+ f.setEditor('a draft');assert.equal(resume(3),'rejected');assert.equal(f.chat.snapshot().queue_paused_by,'quota');
+ f.setEditor('');
+ const persist=f.chat.persistQueue;f.chat.persistQueue=()=>{throw Error('disk full')};assert.equal(resume(5),'rejected');f.chat.persistQueue=persist;
+ assert.equal(f.chat.snapshot().queue_paused_by,'quota');
+ assert.equal(resume(4),'accepted');assert.equal(f.calls.length,1);
+});
+test('a held queue the owner worked past, or emptied, is not resumed for them',t=>{
+ const quota={type:'message',id:'a',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'usage limit. Try again in ~5 min.'}};
+ const hold=f=>{f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command({...send(),delivery:'followUp'});f.setEntries([quota]);f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);assert.equal(f.chat.snapshot().queue_paused_by,'quota');};
+ const past=fixture(t);hold(past);
+ past.chat.event('agent_start',{},past.ctx);past.chat.event('agent_settled',{},past.ctx);
+ assert.equal(past.chat.snapshot().queue_paused,true);assert.equal(past.chat.snapshot().queue_paused_by,undefined);
+ const emptied=fixture(t);hold(emptied);const [item]=emptied.chat.snapshot().queued_followups;
+ assert.equal(emptied.chat.command({instance:'launch-one',session_id:'pi-one',request_id:'00000000-0000-4000-8000-000000000007',action:'queue_remove',queue_id:item.id,expected_version:item.version}).state,'accepted');
+ assert.equal(emptied.chat.snapshot().queue_paused,false);
+});
 test('activity follows Pi events without publishing private thinking text and resets after settling',t=>{
  const f=fixture(t);
  f.setIdle(false);

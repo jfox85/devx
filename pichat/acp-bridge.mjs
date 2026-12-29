@@ -33,7 +33,10 @@ function boundedText(text, limit) {
 }
 function boundMessage(m) {
   const text = boundedText(m.text, m.role === 'tool' ? MAX_TOOL_TEXT : MAX_MESSAGE_TEXT);
-  return text === null ? { ...m } : { ...m, text, truncated: true };
+  if (text === null) return { ...m };
+  // agy's quota line comes last, so it would be cut off with the rest.
+  const end = m.role === 'assistant' ? m.text.trimEnd().split('\n').at(-1).trim() : '';
+  return { ...m, text, truncated: true, ...(QUOTA_LINE.test(end) ? { error_message: end } : {}) };
 }
 function fitMessages(object, limit = MAX_SNAPSHOT) {
   const messages = object.messages;
@@ -80,6 +83,11 @@ function promptContent(c, allowImages) {
   if (!text.trim() && !images.length) throw new Error('Add a message or attachment');
   return { prompt: out, display: text };
 }
+
+// agy ends a reply with this line when its quota ran out, and calls that a
+// normal end of the turn.
+const QUOTA_LINE = /^⚠\S*\s+[\w-]+ quota reached\. .*\bResets in \d[\dhms]*\.$/;
+const QUOTA_ERROR = /quota|usage limit|session limit|RESOURCE_EXHAUSTED|rate.?limit|model_cooldown/i;
 
 function checkQueueLimits(items) {
   if (items.length > MAX_QUEUE_ITEMS || items.reduce((n, item) => n + Buffer.byteLength(item.text), 0) > MAX_QUEUE_TEXT || Buffer.byteLength(JSON.stringify(items)) > MAX_QUEUE_BYTES) throw new Error('The queue is full (50 messages, 512 KiB of text, or 8 MiB with attachments)');
@@ -132,7 +140,7 @@ export class AcpChat {
     this.modelMemory = modelMemory; this.chosenModel = '';
     // Messages waiting for the current turn to end, oldest first. An item
     // leaves the saved queue before it is sent, so it is never sent twice.
-    this.queueMemory = queueMemory; this.followups = []; this.queuePaused = false; this.queueError = ''; this.closed = false;
+    this.queueMemory = queueMemory; this.followups = []; this.queuePaused = false; this.quotaPaused = false; this.queueError = ''; this.closed = false;
     this.openPrompts = 0; // session/prompt requests agy has not answered yet
     this.onRunEnd = onRunEnd; this.managed = null; // managed: () => ({agent_id, lease}) for a DevX-managed agent
     this.instance = instance; this.onChange = onChange; this.log = log; this.onPermissionChange = onPermissionChange; this.permissionShown = false;
@@ -177,7 +185,7 @@ export class AcpChat {
     } catch (error) {
       const text = `Could not switch to ${wanted}: ${error.message}. This chat is on ${this.currentModel || "Antigravity's default model"}.`;
       this.log(text);
-      this.push({ id: `a:${++this.seq}`, role: 'assistant', text, error: true, timestamp: new Date().toISOString() });
+      this.push({ id: `a:${++this.seq}`, role: 'assistant', text, error: true, notice: true, timestamp: new Date().toISOString() });
     }
   }
   async start({ cwd, conversation, continueLatest, model }) {
@@ -221,7 +229,7 @@ export class AcpChat {
     checkQueueLimits(items);
     try { this.queueMemory.write(this.sessionId, items); } catch (error) { throw new Error(`Could not save the queue: ${error.message}`); }
     this.followups = items; this.queueError = '';
-    if (!items.length) this.queuePaused = false;
+    if (!items.length) this.queuePaused = this.quotaPaused = false;
   }
   pauseQueue() { if (this.followups.length) this.queuePaused = true; }
   drainQueue() {
@@ -322,7 +330,7 @@ export class AcpChat {
       capabilities: { commands: true, questions: true, queue: true, models: this.models.length > 0, thinking: false, history: true, images: this.promptImages, text_attachments: true, queue_edit: true, runtime_updates: false, subagents: false, image_previews: true },
       history_generation: this.historyGeneration, catalog_revision: this.catalogRevision,
       queued_followups: this.followups.map(({ id, version, text, command }) => ({ id, version, text, status: 'queued', image_count: command.images.length, text_attachment_count: command.attachments.length })),
-      queue_paused: this.queuePaused, ...(this.queueError ? { queue_error: this.queueError } : {}),
+      queue_paused: this.queuePaused, ...(this.queuePaused && this.quotaPaused ? { queue_paused_by: 'quota' } : {}), ...(this.queueError ? { queue_error: this.queueError } : {}),
     };
     if (snapshot.state !== 'idle') snapshot.activity = this.messages.some(m => m.role === 'tool' && m.streaming) ? 'working' : this.activity ?? 'working';
     if (this.managed) {
@@ -384,6 +392,8 @@ export class AcpChat {
   // request at once with end_turn and carries on under the new one. So the run
   // keeps its id and ends only when no request is left open.
   runPrompt(prompt) {
+    // The owner went past a held queue, so it is theirs to resume now.
+    if (!this.runId) this.quotaPaused = false;
     const runId = this.runId ?? randomUUID();
     this.runId = runId; this.activity = 'working'; this.openPrompts++;
     const note = (text, error = false) => this.push({ id: `a:${++this.seq}`, role: 'assistant', text, error, timestamp: new Date().toISOString() });
@@ -398,7 +408,12 @@ export class AcpChat {
     const answer = last ? this.lastAnswer() : ''; // before a note is added below
     // A turn that did not finish normally holds the queue, so waiting
     // messages are not spent on the same failure.
-    if (reason !== 'end_turn') this.pauseQueue();
+    // Nor are they on a used-up quota: DevX resumes that queue once it is back.
+    const quota = reason === 'error' ? QUOTA_ERROR.test(error ?? '') : reason === 'end_turn' && QUOTA_LINE.test(answer.trim().split('\n').at(-1));
+    // One that was already paused, or a run the owner stopped, stays theirs.
+    if (quota) this.quotaPaused = (!this.queuePaused || this.quotaPaused) && this.followups.length > 0 && this.cancelledRun !== this.runId;
+    else if (reason !== 'end_turn' || last) this.quotaPaused = false;
+    if (reason !== 'end_turn' || quota) this.pauseQueue();
     if (reason === 'error') note();
     else if (reason === 'cancelled') { if (last) note('[Stopped]'); } // once per run
     else if (reason !== 'end_turn') note(`[Turn ended: ${reason}]`, reason === 'refusal');
@@ -422,7 +437,7 @@ export class AcpChat {
   }
   stopRun() {
     if (!this.runId) return;
-    this.cancelledRun = this.runId;
+    this.cancelledRun = this.runId; this.quotaPaused = false;
     this.pauseQueue();
     this.settlePermission(null);
     this.acp.notify('session/cancel', { sessionId: this.sessionId });
@@ -459,6 +474,9 @@ export class AcpChat {
     if (this.followups.some(i => i.id === c.request_id)) return reject('Request id already belongs to a queued message');
     const idle = !this.runId && !this.waiting && !this.controlPending;
     const stopping = !!this.runId && this.cancelledRun === this.runId;
+    // DevX sends this by itself, for the conversation as it last saw it.
+    if (c.after_message !== undefined && (this.messages.findLast(m => !m.notice)?.id !== c.after_message || (c.action === 'send' && this.followups.length))) return reject('The conversation has moved on. Nothing was sent.');
+    if (c.after_message !== undefined && c.action === 'queue_resume' && (!idle || !this.quotaPaused || this.queueError)) return reject('The queue is not waiting for a quota. Nothing was sent.');
     try {
       if (c.action === 'send') {
         if (c.delivery !== undefined && !['steer', 'followUp'].includes(c.delivery)) return reject('Invalid delivery mode');
@@ -482,7 +500,7 @@ export class AcpChat {
       if (c.action === 'queue_resume') {
         if (!this.queuePaused) return reject('The queue is not paused');
         if (stopping || this.controlPending) return reject('Antigravity is still stopping or applying a change. Try again in a moment.');
-        this.queuePaused = false; this.queueError = '';
+        this.queuePaused = false; this.quotaPaused = false; this.queueError = '';
         this.drainQueue();
         const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
       }
