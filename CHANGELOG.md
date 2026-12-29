@@ -26,6 +26,11 @@ breaking changes, which are always called out).
 - When the session open in the web UI is removed elsewhere, the UI moves on to
   the top of Needs you, or to the session list. It used to reconnect to a new,
   empty shell.
+- The web start box takes pasted, dropped or chosen images and text files and
+  sends them with the first prompt.
+- When the computer has no free terminals (ptys) left for tmux, DevX says so and
+  how to fix it, instead of showing a Python traceback or raw JSON. A session
+  that got only some of its windows is stopped, so the next open starts it whole.
 
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated

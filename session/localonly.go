@@ -225,7 +225,7 @@ func EnsureLocalOnlyTmuxSession(name string, sess *Session) error {
 		"-c", sess.Path, "-e", localOnlyTmuxEnv+"="+sess.LocalOnly.AgentID,
 		"tail", "-f", "/dev/null").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("tmux new-session: %w: %s", err, strings.TrimSpace(string(out)))
+		return tmuxError("new-session", err, out)
 	}
 	return nil
 }

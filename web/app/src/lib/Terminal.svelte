@@ -18,7 +18,7 @@
   import { getSessionChrome, setSessionChrome, markIframeLoad, markTerminalReady } from './stores/sessionUiState.js'
   import { createTerminalAttempt, terminalFramePath } from './terminalActivity.js'
   import { isImageFile } from './imagePolicy.js'
-  import { isDesktop, desktopConfig, clipboardImage, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
+  import { isDesktop, desktopConfig, clipboardImage, fileFromBase64 as decodeFile, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
   import { attachFrameInputListeners as attachListeners } from './terminal/frameInputListeners.js'
 
   export let session
@@ -169,12 +169,7 @@
 
   // Reconstruct a File from a base64 payload bridged by the desktop host
   // (file drops and clipboard images). Exported so App.svelte shares one decoder.
-  export function fileFromBase64({ name, type, data }) {
-    const bin = atob(data)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    return new File([bytes], name || 'image.png', { type: type || 'image/png' })
-  }
+  export function fileFromBase64(payload) { return decodeFile(payload) }
 
   // --- Iframe keep-alive pool (plan 0C) ---------------------------------------
   // Recently used session iframes stay mounted (absolutely positioned, hidden

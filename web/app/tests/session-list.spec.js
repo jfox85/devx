@@ -242,14 +242,14 @@ test('new session dialog keeps Tab focus inside the overlay', async ({ page }) =
     })
   })
   const forward = []
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 9; i++) {
     await page.keyboard.press('Tab')
     forward.push(await page.evaluate(() => {
       const a = document.activeElement
       return a.closest('[role="dialog"]') ? (a.id || a.value || a.textContent.trim()) : `OUTSIDE:${a.tagName}`
     }))
   }
-  expect(forward).toEqual(['session-project', 'session-model', 'session-advanced', 'cancel', 'start in background', 'start', '×', 'session-prompt'])
+  expect(forward).toEqual(['session-attach', 'session-project', 'session-model', 'session-advanced', 'cancel', 'start in background', 'start', '×', 'session-prompt'])
 
   await page.keyboard.press('Shift+Tab')
   await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
@@ -289,13 +289,13 @@ test('new session agent row: tab order, advanced settings and Alt+digit hotkeys'
   await dialog.locator('#session-prompt').focus()
   // Without a prompt, "start in background" is disabled and skipped.
   const order = []
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 11; i++) {
     await page.keyboard.press('Tab')
     // The project list opens on focus; Tab must still move on.
     order.push(await page.evaluate(() => { const a = document.activeElement; return a.id || a.value || a.textContent.trim() }))
   }
   // Pi has no prompt-free mode, so the toggle is disabled and skipped.
-  expect(order).toEqual(['session-project', 'session-agent', 'session-model', 'session-advanced', 'host', 'session-name', 'cancel', 'start', '×', 'session-prompt'])
+  expect(order).toEqual(['session-attach', 'session-project', 'session-agent', 'session-model', 'session-advanced', 'host', 'session-name', 'cancel', 'start', '×', 'session-prompt'])
 
   // Alt+2 picks the second agent from anywhere in the dialog (focus is on the prompt).
   await page.keyboard.press('Alt+2')
@@ -389,7 +389,7 @@ test('new session project picker filters as you type', async ({ page }) => {
 // firstPrompt may be a list: one state per start-status call, the last repeating.
 // create may be 'ok', 'fail', 'fail-once' (the first start fails, a retry works)
 // or 'refused' (the status call is refused although the session was created).
-async function mockStartAPI(page, { create = 'ok', firstPrompt = 'sent', message = '', createAfterPolls = 1, listedEarly = false, startingWhileCreating = false } = {}) {
+async function mockStartAPI(page, { create = 'ok', firstPrompt = 'sent', message = '', createAfterPolls = 1, listedEarly = false, startingWhileCreating = false, files } = {}) {
   const posted = []
   const started = { ...fixtures[0], name: 'fix-login-redirect', display_name: 'Fix the login redirect', activity_at: '2026-08-18T13:00:00Z' }
   let created = false
@@ -427,7 +427,7 @@ async function mockStartAPI(page, { create = 'ok', firstPrompt = 'sent', message
     const state = states[Math.min(startStatusCalls++, states.length - 1)]
     // 'gone': the server has no record of the start (it restarted).
     if (state === 'gone') return route.fulfill({ status: 404, json: { error: 'no start in progress' } })
-    return route.fulfill({ json: { name: 'fix-login-redirect', state, message: state === 'starting' ? '' : message } })
+    return route.fulfill({ json: { name: 'fix-login-redirect', state, message: state === 'starting' ? '' : message, files } })
   })
   // Enough of the terminal API to open a session in these tests.
   await page.route('**/api/windows*', route => route.fulfill({ json: { windows: [] } }))
@@ -460,6 +460,194 @@ test('a prompt starts a session: the dialog closes at once and the list shows it
   await expect(starting).toHaveCount(0)
   await expect(page.getByRole('list', { name: 'Recent' })).toContainText('Fix the login redirect')
   await expect(page.getByText('select a session')).toBeVisible()
+})
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+// Pastes or drops files on the prompt, as a browser would.
+const giveFiles = (prompt, kind, files) => prompt.evaluate((el, { kind, files }) => {
+  const data = new DataTransfer()
+  for (const f of files) data.items.add(new File([f.base64 ? Uint8Array.from(atob(f.base64), c => c.charCodeAt(0)) : f.text], f.name, { type: f.type }))
+  const event = kind === 'paste' ? new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }) : new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })
+  el.dispatchEvent(event)
+}, { kind, files })
+const shot = { name: 'shot.png', type: 'image/png', base64: PNG }
+
+test('pasted, dropped and chosen files are sent with the first prompt', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const api = await mockStartAPI(page)
+  const prompt = dialog.locator('#session-prompt')
+  await prompt.fill('Fix this layout')
+  await giveFiles(prompt, 'paste', [shot])
+  await giveFiles(prompt, 'drop', [{ name: 'notes.md', type: 'text/markdown', text: 'see here' }])
+  await dialog.locator('#session-files').setInputFiles({ name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('unwanted') })
+  const files = dialog.getByRole('list', { name: 'Attached files' })
+  await expect(files.getByRole('listitem')).toHaveCount(3)
+  await expect(files.locator('img')).toHaveCount(1)
+  await files.getByRole('button', { name: 'Remove extra.txt' }).click()
+  await expect(prompt).toHaveValue('Fix this layout')
+  await dialog.getByRole('button', { name: 'start in background' }).click()
+  await expect(dialog).toBeHidden()
+  expect(api.posted[0]).toMatchObject({
+    prompt: 'Fix this layout',
+    images: [{ type: 'image', mimeType: 'image/png', data: PNG }],
+    attachments: [{ name: 'notes.md', mimeType: 'text/markdown', text: 'see here' }],
+  })
+})
+
+test('the plus button offers photos, the camera and files', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const plus = dialog.getByRole('button', { name: 'Add photos or files' })
+  const options = dialog.getByRole('group', { name: 'Add to prompt' })
+  await expect(options).toHaveCount(0)
+  await plus.click()
+  await expect(plus).toHaveAttribute('aria-expanded', 'true')
+  await expect(options.getByRole('button')).toHaveText(['Photo library', 'Take photo', 'Choose file'])
+  // Escape closes the options, not the box and the prompt in it.
+  await page.keyboard.press('Escape')
+  await expect(options).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await expect(plus).toBeFocused()
+  const items = dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
+  const png = { name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') }
+  const picks = [['Photo library', png], ['Take photo', png], ['Choose file', { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('see here') }]]
+  for (const [i, [label, file]] of picks.entries()) {
+    await plus.click()
+    const chooser = page.waitForEvent('filechooser')
+    await options.getByRole('button', { name: label }).click()
+    await (await chooser).setFiles(file)
+    await expect(items).toHaveCount(i + 1)
+    await expect(options).toHaveCount(0)
+  }
+})
+
+test('files need a prompt, and a file that cannot be sent says so', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const api = await mockStartAPI(page)
+  const prompt = dialog.locator('#session-prompt')
+  await giveFiles(prompt, 'paste', [{ name: 'a.zip', type: 'application/zip', text: 'zip' }])
+  await expect(dialog.getByRole('alert')).toContainText('PNG, JPEG, GIF, WebP')
+  await giveFiles(prompt, 'paste', [shot])
+  await expect(dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem')).toHaveCount(1)
+  // A branch name alone makes an empty session, which would drop the file.
+  await openAdvanced(dialog)
+  await dialog.locator('#session-name').fill('jf/branch')
+  await dialog.locator('button[type=submit]').click()
+  await expect(dialog.getByRole('alert')).toContainText('prompt')
+  expect(api.posted).toEqual([])
+})
+
+test('a failed start keeps its files for the retry', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const api = await mockStartAPI(page, { create: 'fail' })
+  const prompt = dialog.locator('#session-prompt')
+  await prompt.fill('Fix the login redirect')
+  await giveFiles(prompt, 'paste', [shot])
+  await expect(dialog.getByRole('list', { name: 'Attached files' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'start in background' }).click()
+  await page.getByRole('button', { name: 'edit and retry' }).click()
+  await expect(page.getByRole('dialog').getByRole('list', { name: 'Attached files' }).getByRole('listitem')).toHaveCount(1)
+  await page.getByRole('dialog').getByRole('button', { name: 'start in background' }).click()
+  await expect.poll(() => api.posted.length).toBe(2)
+  expect(api.posted[1].images).toHaveLength(1)
+  // After a reload the prompt is still there; the files are not, and it says so.
+  await expect(page.getByRole('button', { name: 'edit and retry' })).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: 'edit and retry' }).click()
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Add them again')
+})
+
+test('a prompt handed back names the files that came with it', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  await mockStartAPI(page, { firstPrompt: 'manual', message: 'Not this agent.', files: ['/up/1.png'] })
+  const prompt = dialog.locator('#session-prompt')
+  await prompt.fill('Fix the login redirect')
+  await giveFiles(prompt, 'paste', [shot])
+  await expect(dialog.getByRole('list', { name: 'Attached files' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'start', exact: true }).click()
+  const composer = page.getByLabel('terminal input composer').and(page.locator(':visible'))
+  await expect(composer).toHaveValue('Fix the login redirect\n\nAttached files:\n/up/1.png', { timeout: 15_000 })
+})
+
+test('files added at the same moment are all kept', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  // Both pastes start before either file has been read.
+  await dialog.locator('#session-prompt').evaluate((el, png) => {
+    for (const name of ['one.png', 'two.png']) {
+      const data = new DataTransfer()
+      data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], name, { type: 'image/png' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }
+  }, PNG)
+  await expect(dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem')).toHaveCount(2)
+})
+
+// The start box over an open session, in a stand-in for the desktop app.
+// uploads() counts images that reached the session behind the box.
+async function openDesktopStartBox(page) {
+  await openNewSession(page)
+  await mockStartAPI(page)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: /^Newer beta/ }).click()
+  await expect(page.locator('iframe').first()).toBeAttached()
+  await page.evaluate(png => {
+    window.__uploads = 0
+    window.__clipboard = png
+    window.__DEVX_DESKTOP = {}
+    window.go = { main: { Host: {
+      ClipboardImage: () => new Promise(resolve => setTimeout(() => resolve(window.__clipboard), 300)),
+      UploadImage: async () => { window.__uploads++; return '{"path":"/up/x.png"}' },
+    } } }
+  }, PNG)
+  const drop = () => page.evaluate(data => window.dispatchEvent(new CustomEvent('devx:desktop:filedrop', { detail: [{ name: 'drop.png', type: 'image/png', data }] })), PNG)
+  const uploads = () => page.evaluate(() => window.__uploads)
+  // Proof that the count works: with no box open, a drop reaches the session.
+  await drop()
+  await expect.poll(uploads).toBe(1)
+  await page.getByRole('button', { name: 'New session', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  await expect(dialog.locator('#session-prompt')).toBeFocused()
+  return { dialog, drop, uploads, items: dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem') }
+}
+
+test('desktop drops and pastes go to the start box, never the session behind it', async ({ page }) => {
+  const { dialog, drop, uploads, items } = await openDesktopStartBox(page)
+  await drop()
+  await expect(items).toHaveCount(1)
+  await giveFiles(dialog.locator('#session-prompt'), 'paste', [])
+  await expect(items).toHaveCount(2)
+  // The Paste Image menu item (Cmd+Shift+V).
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('devx:pasteImage')))
+  await expect(items).toHaveCount(3)
+  expect(await uploads()).toBe(1)
+})
+
+test('a paste with no text field focused still goes to the start box', async ({ page }) => {
+  const { dialog, uploads, items } = await openDesktopStartBox(page)
+  await dialog.locator('#session-attach').focus()
+  // With no cursor anywhere, browsers fire paste at the body.
+  await giveFiles(page.locator('body'), 'paste', [shot])
+  await expect(items).toHaveCount(1)
+  expect(await uploads()).toBe(1)
+})
+
+test('a start waits for a desktop paste, and sends the image as what it is', async ({ page }) => {
+  const { dialog, items } = await openDesktopStartBox(page)
+  await page.evaluate(() => { window.__clipboard = btoa('GIF89a----') })
+  await dialog.locator('#session-prompt').fill('Fix this layout')
+  await giveFiles(dialog.locator('#session-prompt'), 'paste', [])
+  await expect(dialog.getByRole('button', { name: 'start', exact: true })).toBeDisabled()
+  await expect(items).toHaveCount(1)
+  await expect(items.locator('img')).toHaveAttribute('src', /^data:image\/gif;/)
+})
+
+test('a rejected drop still says so after the accepted files are read', async ({ page }) => {
+  const { dialog, items } = await openDesktopStartBox(page)
+  await page.evaluate(data => {
+    window.dispatchEvent(new CustomEvent('devx:desktop:filedrop', { detail: [{ name: 'a.png', type: 'image/png', data }] }))
+    window.dispatchEvent(new CustomEvent('devx:desktop:filedrop-rejected', { detail: ['b.zip'] }))
+  }, PNG)
+  await expect(items).toHaveCount(1)
+  await expect(dialog.getByRole('alert')).toContainText("Couldn't add")
 })
 
 test('Enter in the prompt starts; Shift+Enter adds a line; an empty box explains itself', async ({ page }) => {
@@ -728,7 +916,8 @@ test('the new session dialog fits a phone: 44px controls, 16px fields, no sidewa
   await page.setViewportSize({ width: 390, height: 844 })
   const dialog = await openNewSession(page)
   await dialog.locator('#session-prompt').fill('Fix the login redirect')
-  const controls = dialog.locator('button, textarea, select, input:not([type=radio]):not([type=checkbox]), label:has(input[type=radio]), label:has(input[type=checkbox])')
+  await dialog.locator('#session-attach').click()
+  const controls = dialog.locator('button, textarea, select, input:not([type=radio]):not([type=checkbox]):not([type=file]), label:has(input[type=radio]), label:has(input[type=checkbox])')
   for (const control of await controls.all()) {
     const box = await control.boundingBox()
     expect(box.height, await control.evaluate(el => el.id || el.textContent.trim())).toBeGreaterThanOrEqual(44)

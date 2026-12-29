@@ -1,0 +1,125 @@
+package session
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// stubTmux puts fake tmux and tmuxp programs first in PATH. The fake tmux has
+// a session while the "alive" file exists; tmuxp runs the given script body.
+func stubTmux(t *testing.T, tmuxpBody string) (worktree, alive string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stubs need a POSIX shell")
+	}
+	bin, worktree := t.TempDir(), t.TempDir()
+	alive = filepath.Join(bin, "alive")
+	tmux := `case "$1" in
+has-session) test -e "` + alive + `" ;;
+kill-session) rm -f "` + alive + `" ;;
+esac`
+	for name, body := range map[string]string{"tmux": tmux, "tmuxp": "ALIVE='" + alive + "'\n" + tmuxpBody} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
+	if err := os.WriteFile(filepath.Join(worktree, ".tmuxp.yaml"), []byte("windows:\n- window_name: a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return worktree, alive
+}
+
+const outOfTerminalsOutput = `printf '\033[32m[Loading]\033[0m /w/.tmuxp.yaml\n'
+cat <<'EOF'
+Traceback (most recent call last):
+  File "/lib/tmuxp/cli/load.py", line 581, in command_load
+    load_workspace(
+  File "/lib/libtmux/server.py", line 574, in new_session
+    raise exc.LibTmuxException(proc.stderr)
+libtmux.exc.LibTmuxException: ['create window failed: fork failed: Device not configured']
+EOF
+exit 1`
+
+// tmuxp creates windows one by one, so terminals can run out halfway. The
+// half-made session must go: the next open would take it for a working one
+// with its agent window missing.
+func TestEnsureTmuxSessionRemovesAHalfMadeSession(t *testing.T) {
+	worktree, alive := stubTmux(t, `touch "$ALIVE"`+"\n"+strings.Replace(outOfTerminalsOutput, "in new_session", "in new_window", 1))
+	if err := EnsureTmuxSession("demo", worktree); !errors.Is(err, ErrOutOfTerminals) {
+		t.Fatalf("err = %v, want ErrOutOfTerminals", err)
+	}
+	if _, err := os.Stat(alive); !os.IsNotExist(err) {
+		t.Fatal("the half-made session was left running")
+	}
+}
+
+// When tmux could not even make the session, this load owns nothing. One that
+// is there now was made by another DevX process a moment later.
+func TestEnsureTmuxSessionLeavesASessionMadeAfterItsOwnFailed(t *testing.T) {
+	worktree, alive := stubTmux(t, `touch "$ALIVE"`+"\n"+outOfTerminalsOutput)
+	if err := EnsureTmuxSession("demo", worktree); !errors.Is(err, ErrOutOfTerminals) {
+		t.Fatalf("err = %v, want ErrOutOfTerminals", err)
+	}
+	if _, err := os.Stat(alive); err != nil {
+		t.Fatal("killed a session this load did not make")
+	}
+}
+
+func TestContainerSessionRunningOutOfTerminalsIsCleanedUp(t *testing.T) {
+	worktree, alive := stubTmux(t, "")
+	t.Setenv("HOME", t.TempDir())
+	bin := filepath.Dir(alive)
+	for name, body := range map[string]string{
+		"docker": `case "$*" in *State.Running*) echo true ;; *) echo "` + worktree + `" ;; esac`,
+		"tmux": `case "$1" in
+has-session) test -e "` + alive + `" ;;
+new-session) touch "` + alive + `" ;;
+new-window) echo "create window failed: fork failed: Device not configured"; exit 1 ;;
+kill-session) rm -f "` + alive + `" ;;
+esac`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yaml := "windows:\n- window_name: a\n  panes:\n  - shell_command: [ls]\n- window_name: b\n  panes:\n  - shell_command: [ls]\n"
+	if err := os.WriteFile(filepath.Join(worktree, ".tmuxp.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureTmuxSessionInContainer("demo", "box", &Session{Name: "demo", Path: worktree}); !errors.Is(err, ErrOutOfTerminals) {
+		t.Fatalf("err = %v, want ErrOutOfTerminals", err)
+	}
+	if _, err := os.Stat(alive); !os.IsNotExist(err) {
+		t.Fatal("the half-made session was left running")
+	}
+}
+
+// A load can also fail because another process just made the same session.
+func TestEnsureTmuxSessionLeavesASessionSomeoneElseMade(t *testing.T) {
+	worktree, alive := stubTmux(t, `touch "$ALIVE"; echo "duplicate session: demo"; exit 1`)
+	err := EnsureTmuxSession("demo", worktree)
+	if err == nil || !strings.Contains(err.Error(), "duplicate session: demo") {
+		t.Fatalf("err = %v, want tmuxp's own reason", err)
+	}
+	if _, err := os.Stat(alive); err != nil {
+		t.Fatal("killed a session this load did not make")
+	}
+}
+
+func TestEnsureTmuxSessionExplainsRunningOutOfTerminals(t *testing.T) {
+	worktree, _ := stubTmux(t, outOfTerminalsOutput)
+	err := EnsureTmuxSession("demo", worktree)
+	if !errors.Is(err, ErrOutOfTerminals) {
+		t.Fatalf("err = %v, want ErrOutOfTerminals", err)
+	}
+	for _, noise := range []string{"Traceback", "File \"", "\x1b", "\n"} {
+		if strings.Contains(err.Error(), noise) {
+			t.Errorf("message has %q in it: %s", noise, err)
+		}
+	}
+}

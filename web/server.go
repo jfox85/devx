@@ -405,7 +405,7 @@ func handleAPINotFound(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTerminalProxy(w http.ResponseWriter, r *http.Request) {
 	sessionName, port, err := s.resolveTerminalSession(r)
 	if err != nil {
-		writeTerminalError(w, err)
+		writeTerminalPageError(w, r, err)
 		return
 	}
 	if sessionName == "" {

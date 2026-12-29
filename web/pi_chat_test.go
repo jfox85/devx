@@ -33,6 +33,8 @@ type piChatFixture struct {
 	// with for POST and GET /commands; unset means "accepted".
 	postState atomic.Value
 	getState  atomic.Value
+	// postError is the reason given with the POST receipt, if set.
+	postError atomic.Value
 	// snapshots counts how often the conversation was read.
 	snapshots atomic.Int32
 	// noCommands makes POST /commands answer 404, like a bridge that cannot
@@ -117,7 +119,8 @@ func setupPiChat(t *testing.T) *piChatFixture {
 					return
 				}
 				f.lastCommand.Store(body)
-				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": fixtureState(&f.postState)}); err != nil {
+				reason, _ := f.postError.Load().(string)
+				if err := json.NewEncoder(w).Encode(map[string]any{"request_id": body["request_id"], "state": fixtureState(&f.postState), "error": reason}); err != nil {
 					t.Errorf("encode receipt fixture: %v", err)
 				}
 			} else {

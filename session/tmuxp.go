@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -188,7 +189,14 @@ func launchTmuxDetached(worktreePath, sessionName string) error {
 	cmd := exec.Command("tmuxp", "load", "-d", tmuxpConfigPath, "-s", sessionName)
 	cmd.Dir = worktreePath
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to load tmuxp session: %w\n%s", err, output)
+		err = tmuxpLoadError(err, output)
+		if errors.Is(err, ErrOutOfTerminals) && addedToOwnSession.Match(output) {
+			// tmuxp made some of the windows. Left running, that session would
+			// pass for a working one. If tmuxp could not make the session at
+			// all, one there now belongs to another process: leave it alone.
+			_ = exec.Command("tmux", "kill-session", "-t", "="+sessionName).Run()
+		}
+		return err
 	}
 
 	// Give tmuxp time to finish initialising all panes.

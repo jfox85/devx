@@ -328,6 +328,7 @@
   // know what happened, keep asking for a while: if the server sends it after
   // all, the composer copy is taken back out.
   async function watchFirstPrompt(start) {
+    let files // where the server saved the prompt's files, once handed back
     const status = await followFirstPrompt({
       getStatus: () => getStartStatus(start.name),
       // Longer than the server's own wait for the agent (90 s plus settling).
@@ -335,16 +336,18 @@
       lateFor: 10 * 60_000,
       isCancelled: () => destroyed,
       onHandBack(status, known) {
-        undeliveredPrompts.set(start.name, start.prompt, { unconfirmed: !known })
+        files = status.files
+        undeliveredPrompts.set(start.name, start.prompt, { unconfirmed: !known, files })
+        const lost = start.again?.fileCount && !files?.length ? ' The attached files are not with it: add them again.' : ''
         const why = known
           ? status.message
           : 'DevX could not confirm the prompt was sent. Check the session; the prompt is in the composer.'
-        showNotice(`${start.title}: ${why || 'the prompt was not sent. It is in the composer.'}`, 12_000)
+        showNotice(`${start.title}: ${why || 'the prompt was not sent. It is in the composer.'}${lost}`, 12_000)
         load({ background: true })
       },
       onLateSent() {
         // The composer takes it back out, unless the owner has edited it.
-        undeliveredPrompts.retract(start.name, start.prompt)
+        undeliveredPrompts.retract(start.name, start.prompt, { files })
         showNotice(`${start.title}: the prompt reached the agent after all.`, 12_000)
         load({ background: true })
       },
@@ -1065,7 +1068,7 @@
   {/if}
 
   {#if cleanupMessage}
-    <div class="px-3 py-1.5 bg-cyan-950/20 border-b border-cyan-900/40 text-cyan-400 text-[11px] font-mono shrink-0">
+    <div class="px-3 py-1.5 bg-cyan-950/20 border-b border-cyan-900/40 text-cyan-400 text-[11px] font-mono shrink-0 [overflow-wrap:anywhere]">
       <span class="inline-block animate-pulse mr-1">●</span>{cleanupMessage}
     </div>
   {/if}
