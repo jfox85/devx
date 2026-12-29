@@ -36,7 +36,7 @@
   }
   let terminal=false, enabled=false
   $: handle=enabled && windows.find(w=>w.index===selected)?.handle
-  let client, session, busy=true, fault='', selected, windows=[], initial=null, files=false, filesFull=false
+  let client, session, busy=true, fault='', selected, windows=[], initial=null, initialArtifacts=null, files=false, filesFull=false
   let full=null, canResume=false, confirming='', restoring='', capacityError='', attempt=0, external=''
   $: workerID=label(id.split('~')[0])
   $: header={name:session?.name||(snapshot?'Boat snapshot':fault?'Disconnected':'Opening…'),project_alias:session?.project,branch:session?.branch,...meta}
@@ -103,7 +103,7 @@
     }else{
       client.onError=e=>{if(seq===attempt) fail(e)}
     }
-    busy=true;fault='';initial=null;closeFiles()
+    busy=true;fault='';initial=null;initialArtifacts=null;closeFiles()
     try{
       if(resume)await client.resume(layout)
       if(seq!==attempt)return
@@ -117,23 +117,40 @@
       const q='?name='+enc(session.name)
       const deadline=Date.now()+30000
       do{
-        const result=await client.json('/api/windows'+q)
+        const opened = await client.openSession(session.name, { windowIndex: index ?? null, maxMessages: 40 })
         if(seq!==attempt)return
-        windows=result.windows||[]
-        if(!windows.length && grant.canResume && !resume){
-          const plan=await client.json('/api/resume-plan'+q)
+        if (opened) {
+          windows = opened.windows || []
+          if (Array.isArray(opened.artifacts)) initialArtifacts = opened.artifacts
+          if (!windows.length && grant.canResume && !resume && opened.resume_plan) {
+            canResume = opened.resume_plan.supported
+            full = opened.resume_plan.full
+          }
+          if (opened.pi_chat?.available) {
+            selected = opened.selected_window
+            initial = { ...opened.pi_chat, ...(opened.capabilities ? { capabilities: opened.capabilities } : {}) }
+          } else {
+            selected = index ?? opened.selected_window ?? windows[0]?.index
+          }
+        } else {
+          const result=await client.json('/api/windows'+q)
           if(seq!==attempt)return
-          canResume=plan.supported
-          full=plan.full
+          windows=result.windows||[]
+          if(!windows.length && grant.canResume && !resume){
+            const plan=await client.json('/api/resume-plan'+q)
+            if(seq!==attempt)return
+            canResume=plan.supported
+            full=plan.full
+          }
+          const ordered=windows.slice().sort((a,b)=>Number(b.active)-Number(a.active))
+          for(const win of ordered){
+            if(index!=null && win.index!==index)continue
+            const found=await client.json('/api/pi-chat'+q+'&window='+win.index)
+            if(seq!==attempt)return
+            if(found.available){selected=win.index;initial=found;break}
+          }
+          if(!initial)selected=index??ordered[0]?.index
         }
-        const ordered=windows.slice().sort((a,b)=>Number(b.active)-Number(a.active))
-        for(const win of ordered){
-          if(index!=null && win.index!==index)continue
-          const found=await client.json('/api/pi-chat'+q+'&window='+win.index)
-          if(seq!==attempt)return
-          if(found.available){selected=win.index;initial=found;break}
-        }
-        if(!initial)selected=index??ordered[0]?.index
         if(initial || !resume || (layout && windows.length && Date.now()>deadline-15000))break
         if(Date.now()>=deadline)throw Error('Chat is still unavailable. Check the worker terminal or reconnect to check again.')
         await new Promise(resolve=>setTimeout(resolve,1200))
@@ -266,6 +283,6 @@
   </section>
 {:else}
   <div class="flex-1 min-h-0">
-    {#key client}<ChatView {nextSession} onSendNext={()=>onSendNext('~'+id)} sessionName={session.name} windowIndex={selected} {initial} deps={{...client.deps(selected),openFiles,listArtifacts:listFiles}} showTerminal={!!handle} onTerminal={()=>{if(handle)terminal=true;else window.open(external,"_blank","noopener,noreferrer")}}/>{/key}
+    {#key client}<ChatView {nextSession} onSendNext={()=>onSendNext('~'+id)} sessionName={session.name} windowIndex={selected} {initial} {initialArtifacts} deps={{...client.deps(selected),openFiles,listArtifacts:listFiles}} showTerminal={!!handle} onTerminal={()=>{if(handle)terminal=true;else window.open(external,"_blank","noopener,noreferrer")}}/>{/key}
   </div>
 {/if}

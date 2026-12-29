@@ -1,7 +1,7 @@
 <!-- web/app/src/App.svelte -->
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { isLoggedIn, subscribeToEvents, markSessionSeen, getUsage, getSettings, pinSession, unpinSession } from './api.js'
+  import { isLoggedIn, subscribeToEvents, markSessionSeen, getUsage, getSettings, getBootstrap, getServerProtocol, pinSession, unpinSession } from './api.js'
   import { requestNotificationPermission, notifyFlag } from './lib/notifications.js'
   import Login from './lib/Login.svelte'
   import Workspace from './lib/Workspace.svelte'
@@ -60,6 +60,10 @@
   let usageEnabled = null
   let usageDashboardURL = ''
   let usageModalOpen = false
+  let artifactTriggerKey = ''
+  let bootstrapPending = loggedIn
+  let bootstrapSessions = null
+  let bootstrapPendingAsks = null
 
   async function loadUsage() {
     if (!usageEnabled) return
@@ -119,13 +123,37 @@
     window.addEventListener('keydown',claimKeyboardFocus,true)
     if (loggedIn) {
       requestNotificationPermission()
-      getSettings().then(settings => {
-        workerID = settings.worker_id || ''
-        directoryEnabled = !!settings.directory_enabled
-        usageEnabled = !!settings.usage_enabled
-        usageDashboardURL = settings.usage_dashboard_url || ''
-        if (usageEnabled) loadUsage()
-      }).catch(() => { usageEnabled = false })
+      getBootstrap().then(boot => {
+        if (boot) {
+          const settings = boot.settings
+          workerID = settings.worker_id || ''
+          directoryEnabled = !!settings.directory_enabled
+          usageEnabled = !!settings.usage_enabled
+          usageDashboardURL = settings.usage_dashboard_url || ''
+          artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
+          if (usageEnabled && boot.usage) usage = boot.usage
+          bootstrapSessions = {
+            sessions: boot.sessions,
+            stale_summary: boot.stale_summary || null,
+            directory: boot.directory || null,
+          }
+          bootstrapPendingAsks = Array.isArray(boot.pending_asks) ? boot.pending_asks : []
+          bootstrapPending = false
+          return
+        }
+        bootstrapPending = false
+        return getSettings().then(settings => {
+          workerID = settings.worker_id || ''
+          directoryEnabled = !!settings.directory_enabled
+          usageEnabled = !!settings.usage_enabled
+          usageDashboardURL = settings.usage_dashboard_url || ''
+          artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
+          if (usageEnabled) loadUsage()
+        }).catch(() => { usageEnabled = false })
+      }).catch(() => {
+        bootstrapPending = false
+        usageEnabled = false
+      })
       document.addEventListener('visibilitychange', handleUsageVisibilityChange)
       window.addEventListener('devx:showUsage', openUsageModal)
       window.addEventListener('devx:quickSwitcher', toggleSwitcher)
@@ -304,7 +332,7 @@
       setTimeout(focus,0)
       setTimeout(focus,250)
     })
-    if (session.attention_flag) acknowledgeSession(session.name)
+    if (session.attention_flag && !(getServerProtocol() >= 1 && !isDesktop())) acknowledgeSession(session.name)
   }
 
   // Opening a session marks its flag seen. The server clears a finished turn
@@ -410,8 +438,8 @@
   <Login />
 {:else}
   <Workspace detailOpen={view === 'terminal' && !!activeSession}>
-    <SessionList slot="sidebar" {workerID} {directoryEnabled} onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
-    <Terminal slot="detail" {workerID} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession?.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
+    <SessionList slot="sidebar" {workerID} {directoryEnabled} {bootstrapPending} initialLoad={bootstrapSessions} initialDirectory={bootstrapSessions?.directory || null} onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
+    <Terminal slot="detail" {workerID} {artifactTriggerKey} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession?.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onAttentionAcknowledged={() => { sessionRefreshTrigger++ }} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
 
     <!-- Remote show toast: triggered by devx show <path> from the CLI -->
     {#if remoteShow}
@@ -438,7 +466,7 @@
       <ShareTarget token={shareToken} onCancel={clearShareToken} onCreated={handleShareCreated} />
     {/if}
 
-    <AskApprovalModal />
+    <AskApprovalModal {bootstrapPending} initialPending={bootstrapPendingAsks} />
 
     {#if usageEnabled && usageModalOpen}
       <UsageDetailModal {usage} {usageDashboardURL} onUsageUpdate={(fresh) => usage = fresh} onClose={() => usageModalOpen = false} />

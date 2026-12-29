@@ -1,0 +1,172 @@
+package web
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jfox85/devx/session"
+	"github.com/jfox85/devx/target"
+)
+
+func newTestServerForAPI(t *testing.T) (*Server, *http.ServeMux) {
+	t.Helper()
+	s, err := New("test-secret-token", 0, target.GatepostRuntimeConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	s.registerRoutes(mux)
+	return s, mux
+}
+
+func TestBootstrapEndpointAndETag(t *testing.T) {
+	setupEmptySessionStoreForTest(t)
+	invalidateSessionListCache()
+	store := &session.SessionStore{Sessions: map[string]*session.Session{
+		"s1": {Name: "s1", Branch: "main", Path: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()},
+	}, NumberedSlots: map[int]string{}}
+	if err := store.Overwrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	_, mux := newTestServerForAPI(t)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Protocol     int              `json:"protocol"`
+		Settings     map[string]any   `json:"settings"`
+		Sessions     []map[string]any `json:"sessions"`
+		StaleSummary map[string]any   `json:"stale_summary"`
+		PendingAsks  []any            `json:"pending_asks"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Protocol != 1 || body.Settings == nil || len(body.Sessions) != 1 || body.PendingAsks == nil {
+		t.Fatalf("unexpected bootstrap payload: %#v", body)
+	}
+	if _, hasStatuses := body.StaleSummary["statuses"]; hasStatuses {
+		t.Fatalf("bootstrap stale_summary should omit statuses: %#v", body.StaleSummary)
+	}
+	etag := w.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag on /api/bootstrap")
+	}
+	req2 := httptest.NewRequest(http.MethodGet, "/api/bootstrap", nil)
+	req2.Header.Set("If-None-Match", etag)
+	w2 := httptest.NewRecorder()
+	mux.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 on /api/bootstrap, got %d", w2.Code)
+	}
+}
+
+func TestOpenSessionPiChatCapabilitiesAndAck(t *testing.T) {
+	f := setupPiChat(t)
+	f.sess.AttentionFlag = true
+	f.sess.AttentionKind = session.AttentionKindTurnFinished
+	f.sess.AttentionReason = "done"
+	f.sess.AttentionTime = time.Now().UTC()
+	store := &session.SessionStore{Sessions: map[string]*session.Session{f.sess.Name: f.sess}}
+	if err := store.Overwrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	oldOut := execTmuxOutput
+	oldRun := execTmuxRun
+	execTmuxRun = func(args ...string) error { return nil }
+	execTmuxOutput = func(args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "list-windows" {
+			return []byte("0\tpi\t1\n"), nil
+		}
+		return []byte("%42\t@7\t0"), nil
+	}
+	t.Cleanup(func() { execTmuxOutput, execTmuxRun = oldOut, oldRun })
+
+	_, mux := newTestServerForAPI(t)
+	w := httptest.NewRecorder()
+	target := "/api/sessions/open?name=" + f.sess.Name + "&ack_attention=1&include_artifacts=1&include_capabilities=1&max_messages=40"
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Protocol     int              `json:"protocol"`
+		Acked        bool             `json:"attention_acknowledged"`
+		Windows      []windowInfo     `json:"windows"`
+		ActiveWindow int              `json:"active_window"`
+		PiChat       map[string]any   `json:"pi_chat"`
+		Capabilities map[string]any   `json:"capabilities"`
+		Artifacts    []map[string]any `json:"artifacts"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Protocol != 1 || !resp.Acked || len(resp.Windows) != 1 || resp.ActiveWindow != 0 {
+		t.Fatalf("unexpected open response: %#v", resp)
+	}
+	if resp.PiChat["available"] != true || resp.Capabilities == nil || resp.Artifacts == nil {
+		t.Fatalf("expected pi_chat, capabilities, artifacts: %#v", resp)
+	}
+}
+
+func TestOpenSessionMissingWorktreeReturnsRepair(t *testing.T) {
+	setupEmptySessionStoreForTest(t)
+	gone := filepath.Join(t.TempDir(), "missing-wt")
+	store := &session.SessionStore{Sessions: map[string]*session.Session{
+		"gone": {Name: "gone", Branch: "main", Path: gone, CreatedAt: time.Now(), UpdatedAt: time.Now()},
+	}, NumberedSlots: map[int]string{}}
+	if err := store.Overwrite(); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure tmux check reports no running session.
+	oldRun := execTmuxRun
+	execTmuxRun = func(args ...string) error { return os.ErrNotExist }
+	t.Cleanup(func() { execTmuxRun = oldRun })
+
+	_, mux := newTestServerForAPI(t)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/sessions/open?name=gone", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"repair"`) || !strings.Contains(w.Body.String(), `"available":false`) {
+		t.Fatalf("expected repair diagnosis: %s", w.Body.String())
+	}
+}
+
+func TestTerminalActivitySingleStep(t *testing.T) {
+	setupEmptySessionStoreForTest(t)
+	store := &session.SessionStore{Sessions: map[string]*session.Session{
+		"s1": {Name: "s1", Branch: "main", Path: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()},
+	}, NumberedSlots: map[int]string{}}
+	if err := store.Overwrite(); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := newTestServerForAPI(t)
+	const attempt = "attempt-1234567890"
+	body := `{"session":"s1","attempt":"` + attempt + `"}`
+
+	// Inactive attempt -> 409.
+	w := serveServerRequest(t, s, http.MethodPost, "/api/terminal/activity", bytes.NewBufferString(body), true)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for inactive attempt, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Register live attempt on ttyd manager -> 200.
+	s.ttyd.sessions["s1"] = &ttydInstance{activeAttempt: map[string]int{attempt: 1}}
+	w = serveServerRequest(t, s, http.MethodPost, "/api/terminal/activity", bytes.NewBufferString(body), true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":true`) {
+		t.Fatalf("expected 200 recorded=true, got %d: %s", w.Code, w.Body.String())
+	}
+}

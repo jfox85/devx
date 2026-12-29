@@ -124,7 +124,7 @@ func (s *Server) Start() error {
 	// fronting) require it.
 	s.server = &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", s.bind, s.port),
-		Handler: authMiddleware(s.token, mux),
+		Handler: GzipMiddleware(authMiddleware(s.token, mux)),
 	}
 
 	ln, err := net.Listen("tcp", s.server.Addr)
@@ -364,6 +364,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// slashes (branch-style names) are handled correctly.
 	// Prompt-first start needs the terminal service (to start the agent) and
 	// the SSE hub (to refresh the list as the session comes up).
+	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
+	mux.HandleFunc("GET /api/sessions/open", s.handleOpenSession)
 	mux.HandleFunc("POST /api/sessions/start", s.handleStartSession)
 	mux.HandleFunc("POST /api/sessions/flag", s.handleFlagSession)
 	mux.HandleFunc("DELETE /api/sessions/flag", s.handleUnflagSession)
@@ -375,6 +377,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/terminal/prewarm", s.handleTerminalPrewarm)
 	mux.HandleFunc("GET /api/terminal/status", s.handleTerminalStatus)
 	mux.HandleFunc("POST /api/terminal/send-input", s.handleTerminalSendInput)
+	mux.HandleFunc("POST /api/terminal/activity", s.handleTerminalActivity)
 	mux.HandleFunc("POST /api/terminal/activity-receipt", s.handleTerminalActivityReceipt)
 	mux.HandleFunc("POST /api/sessions/activity", s.handleSessionActivity)
 	// Provider usage — served from the poller's cache, so it needs s.
@@ -534,6 +537,40 @@ func validTerminalAttempt(attempt string) bool {
 		return false
 	}
 	return true
+}
+
+func (s *Server) handleTerminalActivity(w http.ResponseWriter, r *http.Request) {
+	if !s.terminalGuard(w, r, 8<<10) {
+		return
+	}
+	var req struct {
+		Session string `json:"session"`
+		Attempt string `json:"attempt"`
+	}
+	if !handleDecodeJSON(w, r, &req) {
+		return
+	}
+	if !validTerminalAttempt(req.Attempt) || !s.ttyd.hasActiveAttempt(req.Session, req.Attempt) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "terminal frame is not active"})
+		return
+	}
+	store, err := session.LoadSessions()
+	if err != nil {
+		logWebError("load sessions for activity: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load sessions"})
+		return
+	}
+	if _, err := store.MarkActive(req.Session, time.Now()); err != nil {
+		if errors.Is(err, session.ErrSessionNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+			return
+		}
+		logWebError("mark session %q active: %v", req.Session, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to record activity"})
+		return
+	}
+	invalidateSessionListCache()
+	writeJSON(w, http.StatusOK, map[string]bool{"recorded": true})
 }
 
 func (s *Server) handleTerminalActivityReceipt(w http.ResponseWriter, r *http.Request) {

@@ -148,7 +148,7 @@ func handleListModels(w http.ResponseWriter, r *http.Request) {
 	if !agy.IsAgent(agent) && len(list.Models) > 0 {
 		addEfforts(&list)
 	}
-	writeJSON(w, http.StatusOK, list)
+	writeJSONWithETag(w, r, http.StatusOK, list)
 }
 
 // addEfforts adds the effort levels of the listed models. Without them the

@@ -87,6 +87,30 @@ func (p *pilotServer) endpoint(r *http.Request, id string) (managed.Endpoint, st
 	}
 	return managed.Endpoint{}, "", false
 }
+
+type boatLeaseView struct {
+	Worker, Project, State, Detail string
+	Deadline                       int64
+}
+
+func (p *pilotServer) boatStatePayload(ctx context.Context, action string, in boatRequest) ([]boatLeaseView, error) {
+	state, err := p.boatCall(ctx, action, in)
+	if err != nil {
+		return nil, err
+	}
+	rows := []boatLeaseView{}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, l := range state.Leases {
+		stage := l.State
+		if l.active() && p.beats[l.Worker].UnixMilli() > l.RestoredAt && time.Since(p.beats[l.Worker]) < 75*time.Second && p.resume[l.Worker] != "" && len(p.projects[l.Worker]) > 0 && len(p.catalogs[l.Worker].Pi.Models) > 0 {
+			stage = "ready"
+		}
+		rows = append(rows, boatLeaseView{l.Worker, l.Project, stage, l.Detail, l.Deadline})
+	}
+	return rows, nil
+}
+
 func (p *pilotServer) boats(w http.ResponseWriter, r *http.Request) {
 	var in boatRequest
 	action := strings.TrimPrefix(r.URL.Path, "/pilot/api/boat/")
@@ -102,24 +126,10 @@ func (p *pilotServer) boats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	state, err := p.boatCall(r.Context(), action, in)
+	rows, err := p.boatStatePayload(r.Context(), action, in)
 	if err != nil {
 		http.Error(w, "check Boat status", 503)
 		return
-	}
-	type view struct {
-		Worker, Project, State, Detail string
-		Deadline                       int64
-	}
-	rows := []view{}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, l := range state.Leases {
-		stage := l.State
-		if l.active() && p.beats[l.Worker].UnixMilli() > l.RestoredAt && time.Since(p.beats[l.Worker]) < 75*time.Second && p.resume[l.Worker] != "" && len(p.projects[l.Worker]) > 0 && len(p.catalogs[l.Worker].Pi.Models) > 0 {
-			stage = "ready"
-		}
-		rows = append(rows, view{l.Worker, l.Project, stage, l.Detail, l.Deadline})
 	}
 	result(w, rows)
 }

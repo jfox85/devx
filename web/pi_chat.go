@@ -349,6 +349,75 @@ func (c *piChatConnection) snapshot(ctx context.Context) (piChatSnapshot, error)
 	}
 	return snapshot, nil
 }
+func parsePiChatMaxMessages(raw string) int {
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	if n < 10 {
+		return 10
+	}
+	if n > 200 {
+		return 200
+	}
+	return n
+}
+
+func isGuaranteedPersistedMessage(m piChatMessage) bool {
+	return !m.Streaming && !strings.HasPrefix(m.ID, "live:") && !strings.HasPrefix(m.ID, "tool:")
+}
+
+func trimSnapshotMessages(snap piChatSnapshot, maxMessages int) piChatSnapshot {
+	if maxMessages <= 0 || len(snap.Messages) <= maxMessages {
+		return snap
+	}
+	start := len(snap.Messages) - maxMessages
+	cut := -1
+	for i := start; i < len(snap.Messages); i++ {
+		if isGuaranteedPersistedMessage(snap.Messages[i]) {
+			cut = i
+			break
+		}
+	}
+	if cut == -1 {
+		for i := start - 1; i >= 0; i-- {
+			if isGuaranteedPersistedMessage(snap.Messages[i]) {
+				cut = i
+				break
+			}
+		}
+	}
+	if cut <= 0 {
+		return snap
+	}
+	snap.Messages = snap.Messages[cut:]
+	snap.HistoryCursor = snap.Messages[0].ID
+	snap.HistoryHasMore = true
+	snap.Truncated = true
+	return snap
+}
+
+func parseSinceRevision(r *http.Request, instance string) (int64, bool) {
+	if raw := r.URL.Query().Get("since_revision"); raw != "" {
+		rev, err := strconv.ParseInt(raw, 10, 64)
+		if err == nil && rev >= 0 {
+			return rev, true
+		}
+	}
+	if lastID := r.Header.Get("Last-Event-ID"); lastID != "" {
+		if inst, revStr, ok := strings.Cut(lastID, ":"); ok && inst == instance {
+			rev, err := strconv.ParseInt(revStr, 10, 64)
+			if err == nil && rev >= 0 {
+				return rev, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func handlePiChatDiscovery(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	name, window, ok := piChatTarget(w, r)
@@ -364,6 +433,13 @@ func handlePiChatDiscovery(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, 200, map[string]bool{"available": false})
 		return
+	}
+	if r.URL.Query().Get("probe") == "1" {
+		writeJSON(w, 200, map[string]any{"available": true, "binding": conn.binding})
+		return
+	}
+	if maxMessages := parsePiChatMaxMessages(r.URL.Query().Get("max_messages")); maxMessages > 0 {
+		snapshot = trimSnapshotMessages(snapshot, maxMessages)
 	}
 	writeJSON(w, 200, map[string]any{"available": true, "binding": conn.binding, "snapshot": snapshot})
 }
@@ -462,12 +538,19 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": "streaming unavailable"})
 		return
 	}
+	sinceRev, hasSinceRev := parseSinceRevision(r, instance)
+	sinceSessionID := r.URL.Query().Get("since_session_id")
+	useDelta := r.URL.Query().Get("delta") == "1"
+	maxMessages := parsePiChatMaxMessages(r.URL.Query().Get("max_messages"))
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	lastRevision := int64(-1)
+	var lastSnapshot *piChatSnapshot
+	sentInitial := false
 	lastWrite := time.Now()
 	for {
 		conn, err := connectPiChat(r.Context(), name, window)
@@ -484,14 +567,52 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 					err = errPiChatUnavailable
 				}
 			}
-			if err == nil && snapshot.Revision != lastRevision {
-				data, _ := json.Marshal(snapshot)
-				if _, err = fmt.Fprintf(w, "event: snapshot\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, data); err != nil {
-					return
+			if err == nil {
+				if maxMessages > 0 {
+					snapshot = trimSnapshotMessages(snapshot, maxMessages)
 				}
-				flusher.Flush()
-				lastWrite = time.Now()
-				lastRevision = snapshot.Revision
+				if !sentInitial {
+					sentInitial = true
+					if hasSinceRev && snapshot.Revision == sinceRev && (sinceSessionID == "" || sinceSessionID == snapshot.SessionID) {
+						readyData, _ := json.Marshal(map[string]any{
+							"instance":   instance,
+							"session_id": snapshot.SessionID,
+							"revision":   snapshot.Revision,
+						})
+						if _, err = fmt.Fprintf(w, "event: ready\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, readyData); err != nil {
+							return
+						}
+					} else {
+						data, _ := json.Marshal(snapshot)
+						if _, err = fmt.Fprintf(w, "event: snapshot\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, data); err != nil {
+							return
+						}
+					}
+					flusher.Flush()
+					lastWrite = time.Now()
+					lastRevision = snapshot.Revision
+					cp := snapshot
+					lastSnapshot = &cp
+				} else if snapshot.Revision != lastRevision {
+					eventName := "snapshot"
+					data, _ := json.Marshal(snapshot)
+					if useDelta && lastSnapshot != nil {
+						if d, ok := computePiChatDelta(*lastSnapshot, snapshot); ok {
+							if deltaBytes, merr := json.Marshal(d); merr == nil && len(deltaBytes) < len(data) {
+								eventName = "delta"
+								data = deltaBytes
+							}
+						}
+					}
+					if _, err = fmt.Fprintf(w, "event: %s\nid: %s:%d\ndata: %s\n\n", eventName, instance, snapshot.Revision, data); err != nil {
+						return
+					}
+					flusher.Flush()
+					lastWrite = time.Now()
+					lastRevision = snapshot.Revision
+					cp := snapshot
+					lastSnapshot = &cp
+				}
 			}
 		} else {
 			err = errPiChatUnavailable

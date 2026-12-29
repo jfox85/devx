@@ -67,7 +67,15 @@ describe('createPiChatController — discovery and streaming', () => {
     expect(t.ES.instances).toHaveLength(1)
     const url = new URL(t.ES.instances[0].url, 'http://x')
     expect(url.pathname).toBe('/api/pi-chat/events')
-    expect(Object.fromEntries(url.searchParams)).toEqual({ name: 'alpha', window: '0', instance: 'inst-1' })
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      name: 'alpha',
+      window: '0',
+      instance: 'inst-1',
+      delta: '1',
+      max_messages: '40',
+      since_revision: '1',
+      since_session_id: 'pi-s1',
+    })
     expect(t.ES.instances[0].opts).toEqual({ withCredentials: true })
 
     t.ES.instances[0].emit('snapshot', snapshot({ revision: 2, messages: msgs('hi', 'yo') }))
@@ -82,7 +90,7 @@ describe('createPiChatController — discovery and streaming', () => {
     t.controller.start()
     await flush()
     expect(t.fetchFn.calls[0].path).toBe('/api/pi-chat')
-    expect(t.fetchFn.calls[0].query).toEqual({ name: 'alpha', window: '0' })
+    expect(t.fetchFn.calls[0].query).toEqual({ name: 'alpha', window: '0', max_messages: '40' })
     expect(t.ES.open()).toHaveLength(1)
   })
 
@@ -489,4 +497,105 @@ describe('createPiChatController — interrupted capability discovery', () => {
       t.controller.destroy()
     })
   }
+})
+
+describe('createPiChatController — delta streaming and fast wake', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('goes live on matching ready event without re-receiving snapshot', () => {
+    const t = setup({ initial: available(snapshot({ revision: 3, messages: msgs('hi') })) })
+    t.controller.start()
+    t.controller.setDraft('yo')
+    t.ES.instances[0].emit('ready', { instance: 'inst-1', session_id: 'pi-s1', revision: 3 })
+    expect(t.state.connected).toBe(true)
+    expect(t.state.phase).toBe('live')
+    expect(t.state.canSend).toBe(true)
+    expect(t.state.messages.map(m => m.text)).toEqual(['hi'])
+  })
+
+  it('applies append_text, upsert_messages/message_ids, clear_waiting, and rediscovers on gap', async () => {
+    const t = setup({
+      initial: available(snapshot({ revision: 1, state: 'waiting', waiting: { kind: 'confirm', title: 'ok?' }, messages: [{ id: 'a1', role: 'assistant', text: 'hel', streaming: true }] })),
+      handler: () => json(available(snapshot({ revision: 9, messages: msgs('recovered') }))),
+    })
+    t.controller.start()
+    const es = t.ES.instances[0]
+    es.emit('ready', { instance: 'inst-1', session_id: 'pi-s1', revision: 1 })
+    es.emit('delta', {
+      instance: 'inst-1',
+      session_id: 'pi-s1',
+      base_revision: 1,
+      revision: 2,
+      state: 'running',
+      model: 'claude-opus-5-5',
+      clear_waiting: true,
+      append_text: { id: 'a1', chunk: 'lo', streaming: true },
+    })
+    expect(t.state.messages[0].text).toBe('hello')
+    expect(t.state.snapshot.waiting).toBeUndefined()
+    expect(t.state.snapshot.revision).toBe(2)
+
+    es.emit('delta', {
+      instance: 'inst-1',
+      session_id: 'pi-s1',
+      base_revision: 2,
+      revision: 3,
+      state: 'idle',
+      model: 'claude-opus-5-5',
+      message_ids: ['a1', 'u2'],
+      upsert_messages: [
+        { id: 'a1', role: 'assistant', text: 'hello' },
+        { id: 'u2', role: 'user', text: 'next' },
+      ],
+    })
+    expect(t.state.messages.map(m => m.id)).toEqual(['a1', 'u2'])
+    expect(t.state.messages[0].streaming).toBeUndefined()
+
+    // Base revision gap triggers rediscovery.
+    es.emit('delta', {
+      instance: 'inst-1',
+      session_id: 'pi-s1',
+      base_revision: 99,
+      revision: 100,
+      state: 'idle',
+      model: 'claude-opus-5-5',
+      messages_unchanged: true,
+    })
+    await flush()
+    expect(es.closed).toBe(true)
+    expect(t.fetchFn.calls.some(c => c.path === '/api/pi-chat')).toBe(true)
+    expect(t.state.messages.map(m => m.text)).toEqual(['recovered'])
+  })
+
+  it('uses initialCatalog without fetching /api/pi-chat/capabilities', async () => {
+    const initialCatalog = { instance: 'inst-cache', session_id: 'pi-cache', commands: [{ name: 'help', native: true }], models: [] }
+    const binding = { ...BINDING, instance: 'inst-cache', session_id: 'pi-cache' }
+    const snap = snapshot({ instance: 'inst-cache', session_id: 'pi-cache', capabilities: { commands: true, models: true } })
+    const t = setup({
+      initial: { available: true, binding, snapshot: snap, capabilities: initialCatalog },
+      handler: () => { throw new Error('unexpected fetch') },
+    })
+    t.controller.start()
+    await flush()
+    expect(t.state.catalog).toEqual(initialCatalog)
+    expect(t.fetchFn.calls).toHaveLength(0)
+  })
+
+  it('wake rediscovers with max_messages=40 and reopens stream with since_revision and delta=1', async () => {
+    const t = setup({
+      initial: available(snapshot({ revision: 5 })),
+      handler: () => json(available(snapshot({ revision: 5 }))),
+    })
+    t.controller.start()
+    t.ES.instances[0].emit('ready', { instance: 'inst-1', session_id: 'pi-s1', revision: 5 })
+    t.controller.wake()
+    await flush()
+    expect(t.fetchFn.calls[0].path).toBe('/api/pi-chat')
+    expect(t.fetchFn.calls[0].query.max_messages).toBe('40')
+    expect(t.ES.instances).toHaveLength(2)
+    const u = new URL(t.ES.instances[1].url, 'http://x')
+    expect(u.searchParams.get('since_revision')).toBe('5')
+    expect(u.searchParams.get('delta')).toBe('1')
+  })
 })

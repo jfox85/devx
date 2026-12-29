@@ -56,6 +56,7 @@ func withUI(api http.Handler, assets fs.FS, viewer string) (http.Handler, error)
 			files.ServeHTTP(w, r)
 		default:
 			if strings.HasPrefix(r.URL.Path, "/assets/") && !strings.HasSuffix(r.URL.Path, "/") {
+				w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 				files.ServeHTTP(w, r)
 				return
 			}

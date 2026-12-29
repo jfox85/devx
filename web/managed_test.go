@@ -228,3 +228,75 @@ echo "$@" >> "$TRACE"
 		t.Fatal("local session eligible")
 	}
 }
+
+func TestManagedSessionOpenAndPreflightCache(t *testing.T) {
+	f := setupPiChat(t)
+	f.sess.InstanceID = "si_0123456789abcdef01234567"
+	f.registry.SessionInstance = f.sess.InstanceID
+	f.writeRegistry(t)
+	store := &session.SessionStore{Sessions: map[string]*session.Session{f.sess.Name: f.sess}}
+	if err := store.Overwrite(); err != nil {
+		t.Fatal(err)
+	}
+	oldOut := execTmuxOutput
+	oldRun := execTmuxRun
+	execTmuxRun = func(args ...string) error { return nil }
+	execTmuxOutput = func(args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "list-windows" {
+			return []byte("0\tpi\t1\n"), nil
+		}
+		return []byte("%42\t@7\t0"), nil
+	}
+	t.Cleanup(func() { execTmuxOutput, execTmuxRun = oldOut, oldRun })
+
+	pub, key, _ := ed25519.GenerateKey(nil)
+	const issuer = "https://manager.invalid:8444"
+	a := &accessServer{Config: managed.Config{Manager: issuer, Worker: "mac", Endpoint: managed.Endpoint{Origin: "https://mac.invalid", Enrollment: "first"}, PublicKeys: []ed25519.PublicKey{pub}}, status: managed.Status{Epoch: "e"}, streams: map[*http.Request]context.CancelFunc{}}
+
+	// Preflight cache age raised to 7200s.
+	opt := httptest.NewRequest(http.MethodOptions, "/api/session/open", nil)
+	opt.Header.Set("Origin", issuer)
+	ow := httptest.NewRecorder()
+	a.ServeHTTP(ow, opt)
+	if ow.Code != http.StatusNoContent || ow.Header().Get("Access-Control-Max-Age") != "7200" {
+		t.Fatalf("unexpected preflight: %d %v", ow.Code, ow.Header())
+	}
+
+	now := time.Now()
+	makeGrant := func(scope, subject string) string {
+		g := managed.Grant{RegisteredClaims: jwt.RegisteredClaims{Issuer: issuer, Audience: jwt.ClaimStrings{"mac"}, Subject: subject, ID: managed.Random(), IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute))}, WorkerOrigin: a.Endpoint.Origin, Enrollment: "first", Epoch: "e", Login: "l", Scope: scope}
+		tok, err := g.Sign(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	body := `{"name":"` + f.sess.Name + `","max_messages":40,"include_capabilities":true,"include_artifacts":true}`
+	call := func(tok string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/session/open", strings.NewReader(body))
+		r.Header.Set("Origin", issuer)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		return w
+	}
+
+	// Valid chat grant succeeds with windows, pi_chat, capabilities, artifacts.
+	w := call(makeGrant("chat", f.sess.InstanceID))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"protocol":1`) || !strings.Contains(w.Body.String(), `"available":true`) || !strings.Contains(w.Body.String(), `"capabilities"`) || !strings.Contains(w.Body.String(), `"artifacts"`) {
+		t.Fatalf("expected valid open payload, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Wrong subject returns 410.
+	if w = call(makeGrant("chat", "si_other")); w.Code != http.StatusGone {
+		t.Fatalf("expected 410 for wrong subject, got %d", w.Code)
+	}
+
+	// Wrong scope (Resume / Sidebar) rejected.
+	if w = call(makeGrant(managed.Resume, f.sess.InstanceID)); w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+		t.Fatalf("expected 401/403 for resume grant on open, got %d", w.Code)
+	}
+	if w = call(makeGrant(managed.Sidebar, f.sess.InstanceID)); w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401/403 for sidebar grant on open, got %d", w.Code)
+	}
+}

@@ -32,6 +32,36 @@ function remoteSession(row) {
   }
 }
 
+export function parseDirectoryPage(page, worker, pilot = false) {
+  const rows = []
+  for (const row of page?.sessions || []) {
+    if (row.worker === worker) continue
+    // The pre-lease pilot has no wake endpoint. Retain its history on
+    // Hermes, but don't offer dead rows as the main Boat destination.
+    if (pilot && row.worker === 'Boat' && !row.online) continue
+    const session = remoteSession(row)
+    if (pilot && (session.href || /^Boat-[a-f0-9]{24}~si_[a-f0-9]{24}$/.test(row.id))) {
+      session.href = '#session=' + row.id
+      session.availability = page.availability?.[row.id] || 'unknown'
+      const hints = page.sidebar?.[row.id]
+      session.pinned = !!hints?.pinned
+      session.editable = !!hints?.editable
+      session.deletable = !!hints?.deletable
+      session.hasRoutes = !!hints?.has_routes
+      if (hints?.display_name) session.display_name = hints.display_name
+      if (session.editable) session.done_at = hints.done ? (session.done_at || row.last_seen) : null
+      session.attention_kind = hints?.attention_kind
+      session.attention_at = hints?.attention_at
+      session.attention_seen = !!hints?.attention_seen
+      if (session.editable) session.attention_flag = !!hints.attention_kind
+      if (Date.parse(hints?.snoozed_until) > Date.now()) session.snoozed_until = hints.snoozed_until
+      if (session.availability === 'stopped') session.working_since = null
+    }
+    rows.push(session)
+  }
+  return rows
+}
+
 export async function readDirectory(worker, signal, pilot = false) {
   let cursor = ''
   const rows = new Map()
@@ -42,30 +72,8 @@ export async function readDirectory(worker, signal, pilot = false) {
     if (pilot && response.status === 401) window.dispatchEvent(new Event('devx-signout'))
     if (!response.ok) throw new Error('Directory unavailable')
     const page = await response.json()
-    for (const row of page.sessions) {
-      if (row.worker === worker) continue
-      // The pre-lease pilot has no wake endpoint. Retain its history on
-      // Hermes, but don't offer dead rows as the main Boat destination.
-      if (pilot && row.worker === 'Boat' && !row.online) continue
-      const session = remoteSession(row)
-      if (pilot && (session.href || /^Boat-[a-f0-9]{24}~si_[a-f0-9]{24}$/.test(row.id))) {
-        session.href = '#session=' + row.id
-        session.availability = page.availability?.[row.id] || 'unknown'
-        const hints = page.sidebar?.[row.id]
-        session.pinned = !!hints?.pinned
-        session.editable = !!hints?.editable
-        session.deletable = !!hints?.deletable
-        session.hasRoutes = !!hints?.has_routes
-        if (hints?.display_name) session.display_name = hints.display_name
-        if (session.editable) session.done_at = hints.done ? (session.done_at || row.last_seen) : null
-        session.attention_kind = hints?.attention_kind
-        session.attention_at = hints?.attention_at
-        session.attention_seen = !!hints?.attention_seen
-        if (session.editable) session.attention_flag = !!hints.attention_kind
-        if (Date.parse(hints?.snoozed_until) > Date.now()) session.snoozed_until = hints.snoozed_until
-        if (session.availability === 'stopped') session.working_since = null
-      }
-      rows.set(row.id, session)
+    for (const session of parseDirectoryPage(page, worker, pilot)) {
+      rows.set(session.name.slice(1), session)
     }
     const next = page.next_cursor || ''
     if (next && next <= cursor) throw new Error('Invalid directory cursor')
