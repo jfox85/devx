@@ -45,6 +45,7 @@
   // Set to the session name on flag events to trigger a flash animation.
   let flashSession = null
   let artifactEvent = null
+  let artifactEventNonce = 0
   let shareToken = new URLSearchParams(window.location.search).get('share') || ''
 
   let unsubscribeSSE
@@ -184,10 +185,12 @@
         },
         artifact: (event) => {
           sessionRefreshTrigger++
-          flashSession = event.session
-          setTimeout(() => { flashSession = null }, 3000)
+          if (event.focus !== false) {
+            flashSession = event.session
+            setTimeout(() => { flashSession = null }, 3000)
+          }
           if (activeSession?.name === event.session) {
-            artifactEvent = { ...event, nonce: Date.now() }
+            artifactEvent = { ...event, nonce: ++artifactEventNonce }
           }
         },
         usage: (event) => {
@@ -377,7 +380,7 @@
     sessionRefreshTrigger++
     openTerminalByName(event.session)
     if (event.artifacts?.[0]) {
-      artifactEvent = { session: event.session, artifact_id: event.artifacts[0].id, nonce: Date.now() }
+      artifactEvent = { session: event.session, artifact_id: event.artifacts[0].id, nonce: ++artifactEventNonce }
     }
   }
 

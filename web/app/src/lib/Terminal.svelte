@@ -336,10 +336,12 @@
   }
   $: if (artifactEvent?.nonce && artifactEvent.nonce !== lastArtifactEventNonce && artifactEvent.session === session.name) {
     lastArtifactEventNonce = artifactEvent.nonce
-    focusedArtifactDismissed = false
-    selectedArtifactID = artifactEvent.artifact_id
-    artifactPaneOpen = true
-    if (splitMode === 'terminal') splitMode = 'vertical'
+    if (artifactEvent.focus !== false) {
+      focusedArtifactDismissed = false
+      selectedArtifactID = artifactEvent.artifact_id
+      artifactPaneOpen = true
+      if (splitMode === 'terminal') splitMode = 'vertical'
+    }
   }
 
   function scheduleFocusedArtifactOpen(id) {

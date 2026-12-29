@@ -616,7 +616,7 @@
   onMount(() => {
     artifactOrigin = window.location.origin
     if (!Array.isArray(initialArtifacts)) refreshArtifacts()
-    if (deps.managed) artifactTimer = window.setInterval(refreshArtifacts, 15000)
+    artifactTimer = window.setInterval(refreshArtifacts, deps.managed ? 15000 : 30000)
     window.addEventListener('focus', wakeArtifacts)
     document.addEventListener('visibilitychange', wakeArtifacts)
     document.addEventListener('visibilitychange', handleVisibility)

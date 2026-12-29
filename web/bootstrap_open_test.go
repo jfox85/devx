@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/target"
 )
@@ -82,6 +83,41 @@ func TestOpenSessionPiChatCapabilitiesAndAck(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	added, err := artifact.Add(f.sess, artifact.AddOptions{
+		Source:      "-",
+		Destination: "older.txt",
+		ID:          "older",
+		Title:       "Older artifact",
+		Reader:      strings.NewReader("old"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := artifact.Add(f.sess, artifact.AddOptions{
+		Source:      "-",
+		Destination: "newer.txt",
+		ID:          "newer",
+		Title:       "Newer artifact",
+		Reader:      strings.NewReader("new"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate the first artifact so newest-first ordering is deterministic.
+	manifest, err := artifact.LoadManifest(f.sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range manifest.Artifacts {
+		if manifest.Artifacts[i].ID == added.ID {
+			manifest.Artifacts[i].Created = time.Now().UTC().Add(-time.Hour)
+		} else {
+			manifest.Artifacts[i].Created = time.Now().UTC()
+		}
+	}
+	if err := artifact.SaveManifest(f.sess, manifest); err != nil {
+		t.Fatal(err)
+	}
+
 	oldOut := execTmuxOutput
 	oldRun := execTmuxRun
 	execTmuxRun = func(args ...string) error { return nil }
@@ -115,8 +151,11 @@ func TestOpenSessionPiChatCapabilitiesAndAck(t *testing.T) {
 	if resp.Protocol != 1 || !resp.Acked || len(resp.Windows) != 1 || resp.ActiveWindow != 0 {
 		t.Fatalf("unexpected open response: %#v", resp)
 	}
-	if resp.PiChat["available"] != true || resp.Capabilities == nil || resp.Artifacts == nil {
-		t.Fatalf("expected pi_chat, capabilities, artifacts: %#v", resp)
+	if resp.PiChat["available"] != true || resp.Capabilities == nil || len(resp.Artifacts) != 2 {
+		t.Fatalf("expected pi_chat, capabilities, 2 artifacts: %#v", resp)
+	}
+	if resp.Artifacts[0]["id"] != "newer" || resp.Artifacts[1]["id"] != "older" {
+		t.Fatalf("expected newest-first artifacts, got %#v", resp.Artifacts)
 	}
 }
 

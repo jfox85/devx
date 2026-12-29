@@ -120,7 +120,8 @@ func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 
 	if includeArtifacts {
 		if manifest, mErr := artifactpkg.LoadManifest(sess); mErr == nil {
-			resp["artifacts"] = artifactpkg.WithComputedFields(sess.Name, manifest.Artifacts)
+			items := artifactpkg.Filter(manifest.Artifacts, artifactpkg.FilterOptions{})
+			resp["artifacts"] = artifactpkg.WithComputedFields(sess.Name, items)
 		} else {
 			resp["artifacts"] = []artifactpkg.ListItem{}
 		}
@@ -237,7 +238,8 @@ func (a *accessServer) handleSessionOpen(w http.ResponseWriter, r *http.Request)
 
 	if in.IncludeArtifacts {
 		if manifest, mErr := artifactpkg.LoadManifest(sess); mErr == nil {
-			resp["artifacts"] = artifactpkg.WithComputedFields(sess.Name, manifest.Artifacts)
+			items := artifactpkg.Filter(manifest.Artifacts, artifactpkg.FilterOptions{})
+			resp["artifacts"] = artifactpkg.WithComputedFields(sess.Name, items)
 		} else {
 			resp["artifacts"] = []artifactpkg.ListItem{}
 		}
