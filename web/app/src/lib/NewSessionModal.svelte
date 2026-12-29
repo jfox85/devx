@@ -161,6 +161,8 @@
   $: modelAgent = selectedAgent === 'pi' ? 'pi' : ['agy', 'agy-chat'].includes(selectedAgent) && selectedTarget === 'host' ? 'agy' : ''
   $: model = modelChoices[modelAgent] || ''
   $: effort = modelAgent === 'pi' && model && !managedStart ? effortChoice : ''
+  // Before modelList, which would otherwise miss that the list is loading.
+  $: if (!managedStart && modelAgent && !modelLists[modelAgent]) loadModels(modelAgent)
   $: modelList = modelLists[modelAgent] || {}
   $: pickedLevels = (!managedStart && modelList.efforts?.[pickedModel]) || []
   // What the owner picked, as far as the model has it. A retried effort is
@@ -171,9 +173,10 @@
   $: models = modelList.models || []
   $: defaultModel = modelList.default || ''
   $: shownModel = model || defaultModel ? namedModel(model || defaultModel, modelList.names) : null
-  $: if (!managedStart && modelAgent && !modelLists[modelAgent]) loadModels(modelAgent)
   // The picker lists one agent's models, so it goes when the agent changes.
   let pickerAgent = ''
+  // The list can still be loading when the picker opens.
+  $: if (modelPickerOpen && !pickedModel) pickedModel = model || defaultModel
   $: if (modelPickerOpen && pickerAgent !== modelAgent) modelPickerOpen = false
   // A model that came with a handoff or retry is never dropped without a word.
   $: modelUnused = !modelAgent && modelChoices.agy && ['agy', 'agy-chat'].includes(selectedAgent) ? namedModel(modelChoices.agy, modelLists.agy?.names).name : ''

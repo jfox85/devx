@@ -486,13 +486,27 @@ export class ChatSession {
     }
     return builtins;
   }
+  // Pi keeps the model settings it started with. Read them again when a picker
+  // asks, as Pi's own model picker does; a slow refresh finishes later. DevX
+  // gives the whole request two seconds.
+  async refreshModels() {
+    const registry=this.ctx.modelRegistry;
+    if(this.readOnly||typeof registry?.refresh!=='function')return;
+    let timer;
+    try{await Promise.race([registry.refresh({allowNetwork:false}),new Promise(resolve=>{timer=setTimeout(resolve,1000);})]);}
+    catch{/* The models Pi already has still work. */}
+    finally{clearTimeout(timer);}
+  }
+  // The session holds on to the model object it was given, so after a refresh
+  // the registry's copy is the one with the current settings.
+  freshModel(model) {return model&&this.ctx.modelRegistry?.find?.(model.provider,model.id)||model;}
   thinkingLevels(model) {
     if(model&&this.supportedThinkingLevels)return this.supportedThinkingLevels(model);
     return model?.reasoning?THINKING_LEVELS:['off'];
   }
   capabilities() {
     const commands=this.commands(), models=(this.ctx.modelRegistry?.getAvailable?.()??[]).map(model=>({provider:String(model.provider),id:String(model.id),name:String(model.name??model.id).slice(0,256),supports_images:!!model.input?.includes('image'),...(this.supportedThinkingLevels?{thinking_levels:this.thinkingLevels(model)}:{})}));
-    const result={instance:this.instance,session_id:this.sessionId,...(this.agentVersion?{agent_version:this.agentVersion}:{}),commands:[],models:[],thinking_levels:this.thinkingLevels(this.ctx.model)};
+    const result={instance:this.instance,session_id:this.sessionId,...(this.agentVersion?{agent_version:this.agentVersion}:{}),commands:[],models:[],thinking_levels:this.thinkingLevels(this.freshModel(this.ctx.model))};
     let bytes=Buffer.byteLength(JSON.stringify(result))+128;
     for(const key of ['commands','models']) {
       const items=key==='commands'?commands:models;
@@ -633,12 +647,14 @@ export class ChatSession {
       return;
     }
     if(c.action==='set_thinking'||command?.name==='thinking') {
-      const levels=this.thinkingLevels(ctx.model??this.ctx.model);
+      const current=ctx.model??this.ctx.model,fresh=this.freshModel(current),levels=this.thinkingLevels(fresh);
       const level=c.action==='set_thinking'?c.level:command.args||await ctx.ui.select('Thinking level',levels);
       if(level===undefined)return;
       if(!THINKING_LEVELS.includes(level))throw new Error('Invalid thinking level');
       // Pi would quietly use another level instead.
       if(this.supportedThinkingLevels&&!levels.includes(level))throw new Error(`This model supports these effort levels: ${levels.join(', ')}`);
+      // Pi limits the level to what the session's own copy of the model has.
+      if(fresh!==current&&this.thinkingLevels(current).join()!==levels.join()&&!await this.pi.setModel(fresh))throw new Error('Model authentication is unavailable');
       this.pi.setThinkingLevel(level);return;
     }
     if(command) {
@@ -801,7 +817,7 @@ export default async function(pi) {
         if(snap.revision===since){res.writeHead(204,{'Cache-Control':'no-store'});res.end();return;}
         return reply(200,snap);
       }
-      if(req.method==='GET'&&url.pathname==='/capabilities'){try{return reply(200,activeChat.capabilities())}catch{return reply(409,{error:'Pi session changed'})}}
+      if(req.method==='GET'&&url.pathname==='/capabilities'){await activeChat.refreshModels();if(current!==generation||chat!==activeChat)return reply(409,{error:'Pi session changed'});try{return reply(200,activeChat.capabilities())}catch{return reply(409,{error:'Pi session changed'})}}
       if(req.method==='GET'&&url.pathname==='/image'){const keys=['instance','session_id','history_generation','message_id','index'];if(keys.some(key=>url.searchParams.getAll(key).length!==1)||[...url.searchParams.keys()].some(key=>!keys.includes(key))||!/^\d+$/.test(url.searchParams.get('history_generation'))||! /^[0-7]$/.test(url.searchParams.get('index')))return reply(400,{error:'Invalid image target'});try{return reply(200,activeChat.image({instance:url.searchParams.get('instance'),session_id:url.searchParams.get('session_id'),history_generation:Number(url.searchParams.get('history_generation')),message_id:url.searchParams.get('message_id'),index:Number(url.searchParams.get('index'))}));}catch(error){return reply(error.status??409,{error:error.message})}}
       if(req.method==='GET'&&url.pathname==='/history'){try{return reply(200,activeChat.historyPage({before:url.searchParams.get('before')??undefined,limit:url.searchParams.has('limit')?Number(url.searchParams.get('limit')):50}))}catch(error){return reply(409,{error:String(error.message)})}}
       if(req.method==='GET'&&url.pathname==='/commands') {

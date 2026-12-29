@@ -382,6 +382,19 @@ test('effort levels are reported per model and a level the model lacks is refuse
  assert.match(f.chat.receipt(bad.request_id).error,/low, high/);
  assert.equal(f.ctx.thinkingLevel,undefined);
 });
+test('an open chat picks up effort levels added to the model settings after it started',async t=>{
+ const f=richFixture(t),old={provider:'faux',id:'one',reasoning:false},fresh={...old,reasoning:true};let listed=old;
+ f.ctx.model=old;f.ctx.modelRegistry={getAvailable:()=>[listed],find:()=>listed,refresh:async options=>{assert.equal(options.allowNetwork,false);listed=fresh}};
+ f.chat.supportedThinkingLevels=model=>model.reasoning?['low','high']:['off'];
+ assert.deepEqual(f.chat.capabilities().thinking_levels,['off']);
+ await f.chat.refreshModels();
+ assert.deepEqual(f.chat.capabilities().thinking_levels,['low','high']);
+ const set=action('set_thinking',{level:'high'});f.chat.command(set);await turn();
+ assert.equal(f.chat.receipt(set.request_id).state,'accepted');
+ assert.equal(f.ctx.model,fresh,'Pi must hold the new settings before the level is set');
+ assert.equal(f.ctx.thinkingLevel,'high');
+ f.ctx.modelRegistry.refresh=async()=>{throw new Error('bad models.json')};await f.chat.refreshModels();
+});
 test('inline question answers arbitrate with the terminal and stale answers cannot run twice',async t=>{
  const f=richFixture(t);let terminalResolve,aborted=false;
  f.ctx.ui.confirm=(title,message,opts)=>new Promise(resolve=>{terminalResolve=resolve;opts.signal.addEventListener('abort',()=>{aborted=true;resolve(false)})});

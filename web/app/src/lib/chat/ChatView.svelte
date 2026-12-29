@@ -187,7 +187,10 @@
   $: effortLevels = levelsOf(chosenModel, s.catalog, snap?.model)
   // A model without levels reports "off", which nobody chose: moving on from
   // it leaves the effort to Pi's default for the new model.
-  $: effortUnset = levelsOf(snap?.model, s.catalog, snap?.model).length===1
+  $: currentLevels = levelsOf(snap?.model, s.catalog, snap?.model)
+  // The model gained levels since this Pi loaded it: choosing it again applies them.
+  $: effortStale = currentLevels.length>1 && !!snap?.thinking_level && !currentLevels.includes(snap.thinking_level)
+  $: effortUnset = currentLevels.length===1 || effortStale
   $: wantedThinking = pickedThinking ?? (effortUnset ? '' : snap?.thinking_level || '')
   $: chosenThinking = wantedThinking && fitEffort(wantedThinking, effortLevels)
   let imageViewer=null, imageViewerElement
@@ -585,7 +588,7 @@
     const model=s.catalog?.models?.find(model=>`${model.provider}/${model.id}`===requested.model)
     let accepted=true
     // Pi may move to another effort along with the model, so set it again then.
-    const switching=!!model&&requested.model!==snap.model
+    const switching=!!model&&(requested.model!==snap.model||effortStale)
     if(switching)accepted=await chat.setModel(model.provider,model.id)
     if(binding.instance!==$chat.binding?.instance||binding.session_id!==$chat.binding?.session_id)return
     if(accepted&&requested.adjustable&&requested.thinking&&(switching||requested.thinking!==snap.thinking_level)&&flags.thinking)accepted=await chat.setThinking(requested.thinking)
