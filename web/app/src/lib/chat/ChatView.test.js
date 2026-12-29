@@ -509,6 +509,15 @@ describe('compact model picker',()=>{
   buttonByText(m.target,'Apply').click();await flush();await flush();await flush()
   expect(m.fetchFn.calls.filter(c=>c.method==='POST').map(c=>c.body.action)).toEqual(['set_model'])
  })
+ it('offers levels the current model gained since Pi loaded it, and loads it again on apply',async()=>{
+  const own=[{...models[0],thinking_levels:['low','high']}]
+  const m=render({},req=>json(req.path.endsWith('capabilities')?{...BINDING,models:own,commands:[],thinking_levels:['low','high']}:{request_id:req.body?.request_id,state:'accepted'}))
+  m.ES.instances[0].emit('snapshot',snapshot({revision:2,model:'anthropic/opus',thinking_level:'off',capabilities:{models:true,thinking:true}}));await flush();byLabel(m.target,'Session settings').click();await flush()
+  const select=byLabel(m.target,'Thinking level');expect([...select.options].map(o=>o.textContent)).toEqual(['Default','Low','High']);expect(select.value).toBe('')
+  select.value='high';select.dispatchEvent(new Event('change',{bubbles:true}));await flush()
+  buttonByText(m.target,'Apply').click();await flush();await flush();await flush()
+  expect(m.fetchFn.calls.filter(c=>c.method==='POST').map(c=>[c.body.action,c.body.model_id||c.body.level])).toEqual([['set_model','opus'],['set_thinking','high']])
+ })
  it('refreshes the Pi catalog on reopen and finds new Claude and Astra models across providers',async()=>{
   let available=models
   const m=await ready(()=>json({...BINDING,models:available,commands:[],thinking_levels:['medium']}))

@@ -11,6 +11,8 @@ breaking changes, which are always called out).
   or with `devx session create --model ... --effort ...`.
 - The Chat model picker offers the levels of the model you pick, not those of
   the current one, and unsupported levels are refused instead of replaced.
+- Opening the Chat model picker makes Pi read its model settings again, so an
+  open chat offers levels added to `models.json` after it started.
 
 ### Managed agents over MCP
 - `pi_start_task` can start Antigravity as well as Pi. The harness follows
