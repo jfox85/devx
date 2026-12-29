@@ -19,7 +19,7 @@
   import { getSessionChrome, setSessionChrome, markIframeLoad, markTerminalReady } from './stores/sessionUiState.js'
   import { createTerminalAttempt, terminalFramePath } from './terminalActivity.js'
   import { isImageFile } from './imagePolicy.js'
-  import { isDesktop, desktopConfig, clipboardImage, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
+  import { isDesktop, desktopConfig, clipboardImage, fileFromBase64 as decodeFile, filesClaimed, DESKTOP_EVENTS, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
   import { createKeyboardProxyQueue } from './terminal/keyboardProxyQueue.js'
   import { attachFrameInputListeners as attachListeners } from './terminal/frameInputListeners.js'
 
@@ -164,12 +164,7 @@
 
   // Reconstruct a File from a base64 payload bridged by the desktop host
   // (file drops and clipboard images). Exported so App.svelte shares one decoder.
-  export function fileFromBase64({ name, type, data }) {
-    const bin = atob(data)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    return new File([bytes], name || 'image.png', { type: type || 'image/png' })
-  }
+  export function fileFromBase64(payload) { return decodeFile(payload) }
 
   // --- Iframe keep-alive pool (plan 0C) ---------------------------------------
   // Recently used session iframes stay mounted (absolutely positioned, hidden
@@ -528,13 +523,17 @@
       const comma = data.dataURL.indexOf(',')
       const base64 = comma >= 0 ? data.dataURL.slice(comma + 1) : ''
       if (!base64) return
-      processImageFile(fileFromBase64({
+      const image = {
         name: typeof data.name === 'string' ? data.name : 'clipboard.png',
         type: typeof data.mime === 'string' ? data.mime : 'image/png',
         data: base64,
-      }))
+      }
+      // The frame can keep focus after a dialog that takes files has opened.
+      if (filesClaimed()) window.dispatchEvent(new CustomEvent(DESKTOP_EVENTS.fileDrop, { detail: [image] }))
+      else processImageFile(fileFromBase64(image))
     } else if (data.type === 'devx:terminal-clipboard-image' && isDesktop()) {
-      handleDesktopClipboardPaste()
+      if (filesClaimed()) window.dispatchEvent(new CustomEvent('devx:pasteImage'))
+      else handleDesktopClipboardPaste()
     } else if (data.type === 'devx:openExternal' && typeof data.url === 'string') {
       // The ttyd page's injected window.open override forwards clicked terminal
       // URLs here so the desktop shell opens them in the user's real browser.
@@ -648,6 +647,7 @@
   }
 
   function handleKeyboardProxyPaste(e) {
+    if (filesClaimed()) return // a dialog that takes files gets it on window
     if (chatActive || piDiscoveryPending) return
     if (composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
     const items = e.clipboardData?.items || []

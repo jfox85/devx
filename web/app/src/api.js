@@ -112,6 +112,8 @@ export async function startSession(prompt, project, options = {}) {
   if (options.model) body.model = options.model
   if (options.title) body.title = options.title
   if (options.handoff) body.handoff = options.handoff
+  if (options.images) body.images = options.images
+  if (options.attachments) body.attachments = options.attachments
   const res = await apiFetch('/sessions/start', { method: 'POST', body: JSON.stringify(body) })
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))

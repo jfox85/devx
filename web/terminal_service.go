@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"net"
 	"net/http"
@@ -153,7 +154,7 @@ func (s *terminalService) EnsureReady(sessionName string, reason terminalStartRe
 	}
 	if reason != terminalStartPrewarm {
 		if err := s.ensureTmux(sessionName, sess); err != nil {
-			return terminalStatus{}, terminalHTTPError{status: http.StatusInternalServerError, message: fmt.Sprintf("failed to restore tmux session %q", sessionName), err: err}
+			return terminalStatus{}, terminalHTTPError{status: http.StatusInternalServerError, message: fmt.Sprintf("failed to restore tmux session %q: %v", sessionName, err)}
 		}
 	}
 	_, err = s.ttyd.startForSession(sessionName)
@@ -318,6 +319,29 @@ func writeTerminalError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "terminal error"})
+}
+
+var terminalErrorPage = template.Must(template.New("terminal-error").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Terminal did not open</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0a0e1a;color:#c2d0e6;font:14px/1.6 system-ui,sans-serif}
+main{max-width:32rem;max-height:100vh;box-sizing:border-box;overflow:auto;padding:20px}h1{font-size:16px;color:#e9eff9;margin:0 0 8px}p{overflow-wrap:anywhere;margin:0 0 16px}
+a{display:inline-block;padding:10px 16px;border-radius:6px;background:#22d3ee;color:#06222b;font-weight:600;text-decoration:none}</style></head>
+<body><main role="alert"><h1>This session's terminal did not open</h1><p>{{.}}</p><a href="">Try again</a></main></body></html>
+`))
+
+// writeTerminalPageError answers a failed /terminal/ request. The terminal
+// frame shows whatever comes back, so a page load gets a readable page. An
+// error with a code stays JSON: the app looks for the code in the frame.
+func writeTerminalPageError(w http.ResponseWriter, r *http.Request, err error) {
+	var terminalErr terminalHTTPError
+	if !errors.As(err, &terminalErr) || terminalErr.code != "" || !strings.Contains(r.Header.Get("Accept"), "text/html") {
+		writeTerminalError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(terminalErr.status)
+	_ = terminalErrorPage.Execute(w, terminalErr.message)
 }
 
 func rateLimitKey(r *http.Request) string {
