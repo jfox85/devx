@@ -1757,6 +1757,27 @@ test('a waiting handoff opens the start box filled in, and starts only when told
   expect(await page.evaluate(() => localStorage.getItem('devx_last_project'))).toBeNull()
 })
 
+test('a model picker opened before the list arrives still selects the default model', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockInboxAPI(page)
+  await mockStartAPI(page)
+  await page.route('**/api/settings', route => route.fulfill({ json: agentSettings }))
+  let arrive
+  const held = new Promise(resolve => { arrive = resolve })
+  await page.route('**/api/models', async route => {
+    await held
+    await route.fulfill({ json: { models: ['anthropic/claude-opus', 'openai/gpt'], default: 'openai/gpt', efforts: { 'openai/gpt': ['low', 'high'] }, default_efforts: { 'openai/gpt': 'high' } } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'New session', exact: true }).click()
+  await page.locator('#session-model').click()
+  const picker = page.getByRole('dialog', { name: 'Choose a model' })
+  await expect(picker).toContainText('Loading models')
+  arrive()
+  await expect(picker.getByRole('radio', { name: 'GPT · OpenAI' })).toBeChecked()
+  await expect(picker.getByRole('combobox', { name: 'Thinking level' })).toBeVisible()
+})
+
 for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]]) {
   test(`an Antigravity session starts on a model of the agy account (${label})`, async ({ page }) => {
     await page.setViewportSize(viewport)
