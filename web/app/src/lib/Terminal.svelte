@@ -1,7 +1,7 @@
 <!-- web/app/src/lib/Terminal.svelte -->
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { getActivePane, getPiChat, listWindows, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, markSessionSeen, getWorktreeRepair } from '../api.js'
+  import { getActivePane, getPiChat, listWindows, openSession, getServerProtocol, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, markSessionSeen, getWorktreeRepair } from '../api.js'
   import ChatView from './chat/ChatView.svelte'
   import SoftKeybar from './SoftKeybar.svelte'
   import ImageToast from './ImageToast.svelte'
@@ -26,6 +26,8 @@
   export let session
   export let workerID = ''
   export let artifactEvent = null
+  export let artifactTriggerKey = ''
+  export let onAttentionAcknowledged = () => {}
   export let onBack
   export let onTogglePin = () => {}
   export let pinPending = false
@@ -65,7 +67,16 @@
   let repairFor = ''
   $: if (session?.name && session.name !== repairFor) {
     repairFor = session.name
-    setTimeout(() => checkWorktree(repairFor), 0)
+    if (session?.stale?.worktree_exists === true) {
+      repair = null
+      repairChecked = repairFor
+    } else if (getServerProtocol() >= 1 && !isDesktop()) {
+      // /api/sessions/open checks worktree repair in the same RTT.
+      repair = null
+      repairChecked = ''
+    } else {
+      setTimeout(() => checkWorktree(repairFor), 0)
+    }
   }
   function handleRepairRestored() {
     repair = null
@@ -78,6 +89,7 @@
 
   let windows = []
   let piChat = null
+  let initialChatArtifacts = null
   let chatComponent
   let presentation = 'terminal'
   let piDiscoveryPending = true
@@ -131,7 +143,8 @@
   let artifactSearchOpen = false
   let artifactQuery = ''
   let artifactSearchItems = []
-  let artifactTriggerKey = 'Ctrl+Space'
+  let localArtifactTriggerKey = 'Ctrl+Space'
+  $: effectiveArtifactTriggerKey = artifactTriggerKey || localArtifactTriggerKey
   let artifactSearchIndex = 0
   let selectedArtifactID = null
   let lastArtifactEventNonce = null
@@ -221,11 +234,12 @@
     piDiscoveryController?.abort()
     piDiscoveryGeneration++
     piChat = null
+    initialChatArtifacts = null
     piWindow = null
     restoreWindowOnDiscovery = true
     presentation = 'terminal'
     piDiscoveryPending = true
-    loadWindows()
+    loadWindows({ initial: true })
     promoteInPool(session.name)
     // Pop the viewer's history entry while the modal stack still records it;
     // the keyed ArtifactPane is destroyed after this reset, too late to do so.
@@ -322,10 +336,12 @@
   }
   $: if (artifactEvent?.nonce && artifactEvent.nonce !== lastArtifactEventNonce && artifactEvent.session === session.name) {
     lastArtifactEventNonce = artifactEvent.nonce
-    focusedArtifactDismissed = false
-    selectedArtifactID = artifactEvent.artifact_id
-    artifactPaneOpen = true
-    if (splitMode === 'terminal') splitMode = 'vertical'
+    if (artifactEvent.focus !== false) {
+      focusedArtifactDismissed = false
+      selectedArtifactID = artifactEvent.artifact_id
+      artifactPaneOpen = true
+      if (splitMode === 'terminal') splitMode = 'vertical'
+    }
   }
 
   function scheduleFocusedArtifactOpen(id) {
@@ -491,7 +507,7 @@
       cycleSplitMode()
       return true
     }
-    if ((artifactTriggerKey === 'Ctrl+Space' && e.ctrlKey && !e.metaKey && !e.altKey && e.key === ' ') || (!e.ctrlKey && !e.metaKey && !e.altKey && artifactTriggerKey.length === 1 && e.key === artifactTriggerKey)) {
+    if ((effectiveArtifactTriggerKey === 'Ctrl+Space' && e.ctrlKey && !e.metaKey && !e.altKey && e.key === ' ') || (!e.ctrlKey && !e.metaKey && !e.altKey && effectiveArtifactTriggerKey.length === 1 && e.key === effectiveArtifactTriggerKey)) {
       e.preventDefault()
       e.stopPropagation()
       openArtifactSearch('insert')
@@ -1015,6 +1031,7 @@
     piDiscoveryController?.abort()
     piDiscoveryGeneration++
     piChat = null
+    initialChatArtifacts = null
     piWindow = null
     piDiscoveryPending = true
     presentation = 'terminal'
@@ -1048,7 +1065,7 @@
     } catch { /* ignore */ }
   }
 
-  async function loadWindows() {
+  async function loadWindows({ poll = false, initial = false } = {}) {
     const name = session.name
     const generation = ++piDiscoveryGeneration
     piDiscoveryController?.abort()
@@ -1056,6 +1073,56 @@
     piDiscoveryController = controller
     const timer = setTimeout(() => controller.abort(), 1800)
     try {
+      if (initial && getServerProtocol() >= 1 && !isDesktop()) {
+        let preferredWindow = null
+        if (restoreWindowOnDiscovery) {
+          restoreWindowOnDiscovery = false
+          const stored = sessionStorage.getItem(windowStorageKey(name))
+          if (stored !== null && !Number.isNaN(Number(stored))) preferredWindow = Number(stored)
+        }
+        const opened = await openSession(name, {
+          preferredWindow,
+          maxMessages: 40,
+          ackAttention: !!session.attention_flag,
+          includeArtifacts: true,
+          includeCapabilities: true,
+          signal: controller.signal,
+        })
+        if (name !== session.name || generation !== piDiscoveryGeneration) return
+        if (opened) {
+          if (opened.attention_acknowledged) onAttentionAcknowledged()
+          if (opened.repair) {
+            repair = opened.repair
+            repairChecked = name
+            windows = []
+            piChat = null
+            initialChatArtifacts = null
+            piWindow = null
+            presentation = 'terminal'
+            return
+          }
+          repair = null
+          repairChecked = name
+          const wins = opened.windows || []
+          windows = wins
+          initialChatArtifacts = Array.isArray(opened.artifacts) ? opened.artifacts : null
+          const active = wins.find(w => w.active)
+          if (opened.pi_chat?.available && opened.pi_chat.binding && opened.pi_chat.snapshot && active) {
+            piWindow = active.index
+            piChat = { ...opened.pi_chat, ...(opened.capabilities ? { capabilities: opened.capabilities } : {}) }
+            let preferred
+            try { preferred = localStorage.getItem(piViewKey(name, opened.pi_chat.binding.pane_id)) } catch {}
+            presentation = preferred === 'terminal' ? 'terminal' : 'chat'
+          } else {
+            piChat = null
+            piWindow = null
+            presentation = 'terminal'
+          }
+          return
+        }
+        // Fallback if openSession returned null on an older server.
+        if (repairChecked !== name && session?.stale?.worktree_exists !== true) checkWorktree(name)
+      }
       let wins = await listWindows(name, { signal: controller.signal })
       if (name !== session.name || generation !== piDiscoveryGeneration) return
       if (restoreWindowOnDiscovery) {
@@ -1073,6 +1140,7 @@
       // while discovering the new pane, even if discovery fails or is delayed.
       if (piChat && active?.index !== piWindow) {
         piChat = null
+        initialChatArtifacts = null
         piWindow = null
         presentation = 'terminal'
         piDiscoveryPending = true
@@ -1080,11 +1148,25 @@
       windows = wins
       if (!active) {
         piChat = null
+        initialChatArtifacts = null
         piWindow = null
         presentation = 'terminal'
         return
       }
-      const capability = await getPiChat(name, active.index, { signal: controller.signal })
+      // During background window polls, an already-mounted ChatView streams
+      // updates via SSE; never re-fetch the full snapshot every 3 seconds.
+      if (poll && piChat && active.index === piWindow) {
+        return
+      }
+      let capability
+      if (poll && !piChat && getServerProtocol() >= 1 && !isDesktop()) {
+        const probe = await getPiChat(name, active.index, { signal: controller.signal, probe: true })
+        if (name !== session.name || generation !== piDiscoveryGeneration) return
+        if (!probe?.available) return
+        capability = await getPiChat(name, active.index, { signal: controller.signal })
+      } else {
+        capability = await getPiChat(name, active.index, { signal: controller.signal })
+      }
       if (name !== session.name || generation !== piDiscoveryGeneration) return
       if (capability.available && capability.binding && capability.snapshot) {
         const changed = piWindow !== active.index || piChat?.binding?.instance !== capability.binding.instance
@@ -1097,6 +1179,7 @@
         }
       } else if (!piChat || piWindow !== active.index) {
         piChat = null
+        initialChatArtifacts = null
         piWindow = null
         presentation = 'terminal'
       }
@@ -1460,11 +1543,13 @@
     window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndeliveredPrompt)
     // Defer non-critical chrome/artifact settings so switching sessions prioritizes
     // the terminal iframe connection first.
-    loadWindows()
-    setTimeout(() => getSettings().then(settings => {
-      artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
-    }).catch(() => {}), 500)
-    windowPollTimer = setInterval(loadWindows, 3000)
+    loadWindows({ initial: true })
+    if (!artifactTriggerKey) {
+      setTimeout(() => getSettings().then(settings => {
+        localArtifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
+      }).catch(() => {}), 500)
+    }
+    windowPollTimer = setInterval(() => { if (!document.hidden) loadWindows({ poll: true }) }, 3000)
     // visualViewport fires on mobile when the address bar hides/shows or the
     // soft keyboard appears — more reliable than ResizeObserver alone.
     window.visualViewport?.addEventListener('resize', scheduleRefresh)
@@ -1670,7 +1755,7 @@
         -->
         {#if chatActive}
           {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-            <ChatView onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
+            <ChatView onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} onTerminal={() => choosePresentation('terminal')} />
           {/key}
         {:else if repair && repairChecked === session.name}
           <WorktreeRepair sessionName={session.name} diagnosis={repair} onRestored={handleRepairRestored} onRemoved={onSessionRemoved} />

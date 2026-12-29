@@ -102,7 +102,11 @@ func withPilot(next http.Handler, access fleet.Access, dir string, assets fs.FS,
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/pilot/") {
 			h := w.Header()
-			h.Set("Cache-Control", "no-store")
+			if strings.HasPrefix(r.URL.Path, "/pilot/assets/") && !strings.HasSuffix(r.URL.Path, "/") {
+				h.Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				h.Set("Cache-Control", "no-store")
+			}
 			h.Set("Referrer-Policy", "no-referrer")
 			h.Set("X-Content-Type-Options", "nosniff")
 			origins := ""
@@ -228,6 +232,8 @@ func (p *pilotServer) owner(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + r.URL.Path {
 	case "POST /pilot/api/login", "GET /pilot/api/me", "POST /pilot/api/logout":
 		result(w, map[string]bool{"ok": true})
+	case "GET /pilot/api/bootstrap":
+		p.bootstrap(w, r)
 	case "GET /pilot/api/boat/jobs", "POST /pilot/api/boat/jobs":
 		p.launchAPI(w, r)
 	case "GET /pilot/api/boat/state", "POST /pilot/api/boat/start", "POST /pilot/api/boat/stop", "POST /pilot/api/boat/pause", "POST /pilot/api/boat/resume":
@@ -350,19 +356,37 @@ func (p *pilotServer) issue(w http.ResponseWriter, r *http.Request, u ownerSessi
 	result(w, map[string]any{"token": signed, "origin": origin, "expires": expiry.Unix(), "session": s, "canResume": canResume, "canTerminal": canTerminal, "sidebar": meta})
 }
 
-// Only attach hints to records already visible through the directory. Never
-// let a heartbeat create a row, select an origin or describe another worker.
-func (p *pilotServer) ownerDirectory(w http.ResponseWriter, r *http.Request) {
+func (p *pilotServer) bootstrap(w http.ResponseWriter, r *http.Request) {
+	dirReq := r.Clone(r.Context())
+	q := dirReq.URL.Query()
+	if q.Get("limit") == "" {
+		q.Set("limit", "100")
+	}
+	dirReq.URL.RawQuery = q.Encode()
+	dir, _ := p.directoryPayload(dirReq)
+	var boats any = []boatLeaseView{}
+	if p.BoatSocket != "" {
+		if rows, err := p.boatStatePayload(r.Context(), "state", boatRequest{}); err == nil {
+			boats = rows
+		}
+	}
+	result(w, map[string]any{
+		"protocol":  1,
+		"ok":        true,
+		"directory": dir,
+		"boats":     boats,
+	})
+}
+
+func (p *pilotServer) directoryPayload(r *http.Request) (any, int) {
 	rec := httptest.NewRecorder()
 	p.directory(rec, r, "")
 	if rec.Code != 200 {
-		http.Error(w, "directory unavailable", rec.Code)
-		return
+		return nil, rec.Code
 	}
 	var page directory.Page
 	if json.Unmarshal(rec.Body.Bytes(), &page) != nil {
-		http.Error(w, "directory unavailable", 503)
-		return
+		return nil, 503
 	}
 	if p.BoatSocket != "" {
 		state, err := p.boatCall(r.Context(), "state", boatRequest{})
@@ -403,9 +427,20 @@ func (p *pilotServer) ownerDirectory(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p.mu.Unlock()
-	result(w, struct {
+	return struct {
 		directory.Page
 		Availability map[string]string               `json:"availability"`
 		Sidebar      map[string]managed.SidebarState `json:"sidebar,omitempty"`
-	}{page, hints, sidebar})
+	}{page, hints, sidebar}, 200
+}
+
+// Only attach hints to records already visible through the directory. Never
+// let a heartbeat create a row, select an origin or describe another worker.
+func (p *pilotServer) ownerDirectory(w http.ResponseWriter, r *http.Request) {
+	payload, code := p.directoryPayload(r)
+	if code != 200 {
+		http.Error(w, "directory unavailable", code)
+		return
+	}
+	result(w, payload)
 }

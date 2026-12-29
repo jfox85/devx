@@ -2,6 +2,8 @@
   import { onMount, onDestroy, tick } from 'svelte'
   import { approveAsk, denyAsk, listPendingAsks } from '../api.js'
 
+  export let bootstrapPending = false
+  export let initialPending = null
   let pending = []
   let busy = false
   let error = ''
@@ -9,6 +11,14 @@
   let dialog
   let denyButton
   let focusedID = ''
+  let mounted = false
+  let bootstrapApplied = false
+
+  $: if (mounted && !bootstrapPending && !bootstrapApplied) {
+    bootstrapApplied = true
+    if (Array.isArray(initialPending)) pending = initialPending
+    else load()
+  }
 
   $: current = pending[0]
   $: if (current && current.id !== focusedID) {
@@ -77,12 +87,25 @@
     }
   }
 
+  function handleVisibilityChange() {
+    if (!document.hidden) load()
+  }
+
   onMount(() => {
-    load()
-    timer = setInterval(load, 5000)
+    mounted = true
+    if (!bootstrapPending && !bootstrapApplied) {
+      bootstrapApplied = true
+      if (Array.isArray(initialPending)) pending = initialPending
+      else load()
+    }
+    timer = setInterval(() => { if (!document.hidden) load() }, 15000)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
   })
 
-  onDestroy(() => clearInterval(timer))
+  onDestroy(() => {
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  })
 </script>
 
 {#if current}

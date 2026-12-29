@@ -216,7 +216,7 @@ type loginRequest struct {
 // state (s.usageOpts, set by ConfigureUsage), not by independently re-reading
 // viper: the two could otherwise disagree, e.g. after ConfigureUsage rejected
 // a bad Redline URL and left usage disabled while viper still says enabled.
-func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+func (s *Server) settingsPayload() map[string]any {
 	defaultTarget := viper.GetString("target")
 	if defaultTarget == "" {
 		defaultTarget = "host"
@@ -241,7 +241,11 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		settings["worker_id"] = s.Worker.ID()
 		settings["directory_enabled"] = s.Worker.CanView()
 	}
-	writeJSON(w, http.StatusOK, settings)
+	return settings
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSONWithETag(w, r, http.StatusOK, s.settingsPayload())
 }
 
 func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
@@ -254,8 +258,19 @@ func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, page)
 }
 
-func handleAskPending(w http.ResponseWriter, r *http.Request) {
+func pendingAsksPayload() ([]*ask.Request, error) {
 	reqs, err := ask.NewStore().Pending()
+	if err != nil {
+		return nil, err
+	}
+	if reqs == nil {
+		reqs = []*ask.Request{}
+	}
+	return reqs, nil
+}
+
+func handleAskPending(w http.ResponseWriter, r *http.Request) {
+	reqs, err := pendingAsksPayload()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -543,23 +558,29 @@ func handleGatepostLogsRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, gatepostLogsProxyURL(sess.Name), http.StatusFound)
 }
 
-func handleListSessions(w http.ResponseWriter, r *http.Request) {
+type staleSummaryCounts struct {
+	ThresholdDays int `json:"threshold_days"`
+	Total         int `json:"total"`
+	Active        int `json:"active"`
+	Clean         int `json:"clean"`
+	NeedsReview   int `json:"needs_review"`
+	Broken        int `json:"broken"`
+}
+
+func buildSessionListPayload() (map[string]any, int, error) {
 	cacheKey := os.Getenv("HOME") + "|" + session.SessionsMetadataFingerprint() + "|" + strconv.Itoa(defaultStaleDays())
 	if payload, ok := getCachedSessionList(cacheKey); ok {
-		writeJSON(w, http.StatusOK, payload)
-		return
+		return payload, http.StatusOK, nil
 	}
 
 	store, err := session.LoadSessions()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+		return nil, http.StatusInternalServerError, err
 	}
 
 	threshold, err := webStaleThreshold(defaultStaleDays())
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	summary := session.AnalyzeStaleSessionsWithOptions(store, session.FastStaleAnalysisOptions(threshold))
 	staleByName := make(map[string]session.StaleStatus, len(summary.Statuses))
@@ -581,9 +602,26 @@ func handleListSessions(w http.ResponseWriter, r *http.Request) {
 		sessions = append(sessions, resp)
 	}
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].Name < sessions[j].Name })
-	payload := map[string]any{"sessions": sessions, "stale_summary": summary}
+	counts := staleSummaryCounts{
+		ThresholdDays: summary.ThresholdDays,
+		Total:         summary.Total,
+		Active:        summary.Active,
+		Clean:         summary.Clean,
+		NeedsReview:   summary.NeedsReview,
+		Broken:        summary.Broken,
+	}
+	payload := map[string]any{"sessions": sessions, "stale_summary": counts}
 	setCachedSessionList(cacheKey, payload)
-	writeJSON(w, http.StatusOK, payload)
+	return payload, http.StatusOK, nil
+}
+
+func handleListSessions(w http.ResponseWriter, r *http.Request) {
+	payload, status, err := buildSessionListPayload()
+	if err != nil {
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONWithETag(w, r, status, payload)
 }
 
 func handleStaleSessions(w http.ResponseWriter, r *http.Request) {
@@ -1236,23 +1274,13 @@ func capturePaneContent(name, pane string) (paneContentResponse, error) {
 // We query the web-grouped session (<name>-web) so that #{window_active}
 // reflects the window currently visible in the browser, not the terminal
 // client's current window.
-func handleListWindows(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("name")
-	if name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name query param required"})
-		return
-	}
-	if !requireValidSession(w, name) {
-		return
-	}
-
+func listSessionWindows(name string) []windowInfo {
 	// Use tab as delimiter so window names that contain spaces are preserved.
 	out, err := execTmuxOutput("list-windows", "-t", exactTmuxSessionTarget(name), "-F",
 		"#{window_index}\t#{window_name}\t#{window_active}")
 	if err != nil {
 		// tmux session not running — return empty list rather than an error.
-		writeJSON(w, http.StatusOK, map[string]any{"windows": []windowInfo{}})
-		return
+		return []windowInfo{}
 	}
 
 	var windows []windowInfo
@@ -1274,7 +1302,19 @@ func handleListWindows(w http.ResponseWriter, r *http.Request) {
 	if windows == nil {
 		windows = []windowInfo{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"windows": windows})
+	return windows
+}
+
+func handleListWindows(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name query param required"})
+		return
+	}
+	if !requireValidSession(w, name) {
+		return
+	}
+	writeJSONWithETag(w, r, http.StatusOK, map[string]any{"windows": listSessionWindows(name)})
 }
 
 func handleActivePane(w http.ResponseWriter, r *http.Request) {
@@ -1437,7 +1477,7 @@ func handleListProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(aliases)
 	sort.Strings(noWorktree)
-	writeJSON(w, http.StatusOK, map[string]any{"projects": aliases, "targets": targets, "agents": agents, "no_worktree": noWorktree, "names": names})
+	writeJSONWithETag(w, r, http.StatusOK, map[string]any{"projects": aliases, "targets": targets, "agents": agents, "no_worktree": noWorktree, "names": names})
 }
 
 // handleSwitchWindow runs `tmux select-window -t session:index`, which switches

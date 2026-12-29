@@ -2,6 +2,7 @@
   import {onMount, tick} from 'svelte'
   import {managedQueue, nextWaiting, afterSend} from '../lib/sessionNavigation.js'
   import BoatLeases from './BoatLeases.svelte'
+  import {seedBoats} from './boat.js'
   import Workspace from '../lib/Workspace.svelte'
   import SessionList from '../lib/SessionList.svelte'
   import Session from './Session.svelte'
@@ -9,7 +10,7 @@
   import {managedStart} from './start.js'
   import Probe from './Probe.svelte'
   import {owner} from './worker.js'
-  let loggedIn=false, pending=true, error='', hash=location.hash
+  let loggedIn=false, pending=true, error='', hash=location.hash, initialDirectory=null
   let accepted=null, follow=''
   function queued({detail:{job,open}}){
     accepted=job
@@ -42,7 +43,21 @@
   const signedOut=()=>{loggedIn=false;queue=[];answered={};notice=''}
   async function login(path){
     pending=true;error=''
-    try{await owner(path,path==='login'?{}:null); loggedIn=true}
+    try{
+      if(path==='me'){
+        const boot=await owner('bootstrap',null).catch(e=>{
+          if(e.message?.includes('Sign in'))throw e
+          return null
+        })
+        if(boot?.protocol===1){
+          initialDirectory=boot.directory||null
+          seedBoats(boot.boats)
+          loggedIn=true
+          return
+        }
+      }
+      await owner(path,path==='login'?{}:null); loggedIn=true
+    }
     catch(e){if(path==='login') error=e.message}
     finally{pending=false}
   }
@@ -72,7 +87,7 @@
   <Workspace detailOpen={!!id || hash==='#check' || hash==='#boats'}>
     <svelte:fragment slot="sidebar">
       <div class="flex-1 min-h-0">
-        <SessionList bind:directoryRows bind:locationFilter onSessionsLoaded={loaded} {sidebarActions} onDeleteSession={()=>location.hash='#sessions'} {managedStart} pilot directoryOnly directoryEnabled activeSessionName={id ? '~'+id : null}/>
+        <SessionList {initialDirectory} bind:directoryRows bind:locationFilter onSessionsLoaded={loaded} {sidebarActions} onDeleteSession={()=>location.hash='#sessions'} {managedStart} pilot directoryOnly directoryEnabled activeSessionName={id ? '~'+id : null}/>
       </div>
       {#if error}<p class="text-amber-300 p-2">{error}</p>{/if}
       <div class="max-h-36 overflow-auto"><BoatLeases primary {directoryRows} onSelect={worker=>{locationFilter=worker}}/></div>

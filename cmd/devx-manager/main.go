@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jfox85/devx/internal/fleet"
+	"github.com/jfox85/devx/internal/httpgzip"
 )
 
 func main() {
@@ -106,6 +107,7 @@ func run(ctx context.Context, dir string, port int, uiDir string, pilot ...strin
 			return err
 		}
 	}
+	handler = httpgzip.Middleware(handler)
 	srv := &http.Server{
 		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,

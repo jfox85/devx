@@ -19,7 +19,7 @@ if (!directoryOnly && 'serviceWorker' in navigator) {
     }
     // Version the SW URL and bypass the HTTP cache so Cloudflare/Chrome don't
     // keep an older service worker around when PWA install metadata changes.
-    navigator.serviceWorker.register('/sw.js?v=2', { updateViaCache: 'none' }).catch(() => {})
+    navigator.serviceWorker.register('/sw.js?v=4', { updateViaCache: 'none' }).catch(() => {})
   })
 }
 

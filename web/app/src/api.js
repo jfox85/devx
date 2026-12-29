@@ -2,6 +2,12 @@
 const base = '/api'
 import { piChatFetch } from './lib/piChatTransport.js'
 
+let serverProtocol = 0
+export function getServerProtocol() { return serverProtocol }
+
+let sessionsCache = { etag: '', data: null }
+const windowsCache = new Map()
+
 // handle401 clears the auth marker and reloads so the login form reappears.
 function handle401() {
   localStorage.removeItem('devx_authed')
@@ -13,15 +19,16 @@ function handle401() {
 // in script-readable localStorage would expose it to XSS. The server's auth
 // middleware checks the cookie that was set at login time.
 async function apiFetch(path, options = {}) {
+  const { ignore401 = false, ...fetchOptions } = options
   const res = await piChatFetch(base + path, {
-    ...options,
+    ...fetchOptions,
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      ...options.headers,
+      ...fetchOptions.headers,
     },
   })
-  if (res.status === 401) {
+  if (res.status === 401 && !ignore401) {
     handle401()
     throw new Error('Unauthorized')
   }
@@ -33,10 +40,48 @@ export async function listSessions() {
   return data.sessions || []
 }
 
+export async function getBootstrap() {
+  try {
+    const res = await apiFetch('/bootstrap', { ignore401: true })
+    if (!res.ok) return null
+    const data = await res.json().catch(() => null)
+    if (!data || !(data.protocol >= 1) || !data.settings || !Array.isArray(data.sessions)) {
+      return null
+    }
+    serverProtocol = data.protocol
+    return data
+  } catch {
+    return null
+  }
+}
+
+export async function openSession(sessionName, { preferredWindow = null, maxMessages = 40, ackAttention = false, includeArtifacts = true, includeCapabilities = true, signal } = {}) {
+  const body = { name: sessionName }
+  if (preferredWindow != null && !Number.isNaN(preferredWindow)) body.preferred_window = Number(preferredWindow)
+  if (maxMessages) body.max_messages = Number(maxMessages)
+  if (ackAttention) body.ack_attention = true
+  if (includeArtifacts) body.include_artifacts = true
+  if (includeCapabilities) body.include_capabilities = true
+  const res = await apiFetch('/sessions/open', { method: 'POST', body: JSON.stringify(body), signal })
+  if (!res.ok) return null
+  const data = await res.json().catch(() => null)
+  if (!data || !(data.protocol >= 1) || (!Array.isArray(data.windows) && !data.repair)) {
+    return null
+  }
+  return data
+}
+
 export async function listSessionsWithSummary() {
-  const res = await apiFetch('/sessions')
+  const headers = sessionsCache.etag ? { 'If-None-Match': sessionsCache.etag } : {}
+  const res = await apiFetch('/sessions', { headers })
+  if (res.status === 304 && sessionsCache.data) {
+    return sessionsCache.data
+  }
   await requireOK(res, 'Failed to list sessions')
-  return res.json()
+  const data = await res.json()
+  const etag = res.headers?.get?.('ETag') || ''
+  if (etag) sessionsCache = { etag, data }
+  return data
 }
 
 export async function getStaleSummary(days) {
@@ -330,9 +375,20 @@ export async function login(token) {
 }
 
 export async function listWindows(sessionName, { signal } = {}) {
-  const res = await apiFetch('/windows?name=' + encodeURIComponent(sessionName), { signal })
+  const cached = windowsCache.get(sessionName)
+  const headers = cached?.etag ? { 'If-None-Match': cached.etag } : {}
+  const res = await apiFetch('/windows?name=' + encodeURIComponent(sessionName), { signal, headers })
+  if (res.status === 304 && cached) {
+    return cached.windows.slice()
+  }
   const data = await res.json()
-  return data.windows || []
+  const windows = data.windows || []
+  const etag = res.headers?.get?.('ETag') || ''
+  if (etag) {
+    if (windowsCache.size >= 32) windowsCache.delete(windowsCache.keys().next().value)
+    windowsCache.set(sessionName, { etag, windows })
+  }
+  return windows
 }
 
 export async function getActivePane(sessionName) {
@@ -391,6 +447,19 @@ export async function prewarmTerminal(sessionName) {
 }
 
 export async function recordSessionActivity(sessionName, attempt, stillCurrent = () => true) {
+  if (serverProtocol >= 1) {
+    const res = await apiFetch('/terminal/activity', {
+      method: 'POST',
+      body: JSON.stringify({ session: sessionName, attempt }),
+    })
+    try {
+      await requireOK(res, 'Terminal frame is not ready')
+    } catch (error) {
+      error.stage = 'receipt'
+      throw error
+    }
+    return true
+  }
   const receiptRes = await apiFetch('/terminal/activity-receipt', {
     method: 'POST',
     body: JSON.stringify({ session: sessionName, attempt }),
@@ -630,8 +699,10 @@ export function subscribeToEvents(handlers) {
 }
 
 
-export async function getPiChat(sessionName, windowIndex, { signal } = {}) {
+export async function getPiChat(sessionName, windowIndex, { signal, probe = false, maxMessages = 40 } = {}) {
   const params = new URLSearchParams({ name: sessionName, window: String(windowIndex) })
+  if (probe) params.set('probe', '1')
+  else if (maxMessages) params.set('max_messages', String(maxMessages))
   const res = await apiFetch('/pi-chat?' + params, { signal })
   await requireOK(res, 'Could not discover Pi Chat')
   return res.json()

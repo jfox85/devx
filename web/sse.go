@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // sseHub broadcasts server-sent events to all connected browser clients.
 type sseHub struct {
 	mu      sync.Mutex
+	seq     atomic.Uint64
 	clients map[chan string]struct{}
 }
 
@@ -37,9 +39,10 @@ func (h *sseHub) broadcast(data string) {
 }
 
 // broadcastEvent sends a named SSE event to all connected clients, dropping slow ones.
-// The message is formatted as "event: <name>\ndata: <data>\n\n".
+// The message is formatted as "event: <name>\nid: <seq>\ndata: <data>\n\n".
 func (h *sseHub) broadcastEvent(event, data string) {
-	msg := fmt.Sprintf("event: %s\ndata: %s\n\n", event, data)
+	id := h.seq.Add(1)
+	msg := fmt.Sprintf("event: %s\nid: %d\ndata: %s\n\n", event, id, data)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for ch := range h.clients {
@@ -61,11 +64,15 @@ func (h *sseHub) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
 
 	ch := h.subscribe()
 	defer h.unsubscribe(ch)
 
-	ticker := time.NewTicker(30 * time.Second)
+	fmt.Fprint(w, "retry: 1500\n\n")
+	flusher.Flush()
+
+	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 
 	for {

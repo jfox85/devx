@@ -1,5 +1,77 @@
 import {owner} from './worker.js'
 
+function createStore(initial) {
+  let value = initial
+  const listeners = new Set()
+  return {
+    subscribe(fn) {
+      listeners.add(fn)
+      fn(value)
+      return () => listeners.delete(fn)
+    },
+    set(next) {
+      value = next
+      for (const fn of listeners) fn(value)
+    },
+  }
+}
+
+export const leasesStore = createStore([])
+export const boatsErrorStore = createStore('')
+export const boatsLoadedStore = createStore(false)
+
+let boatSubscribers = 0
+let boatTimer = null
+let boatPollPending = false
+
+export function seedBoats(rows) {
+  if (Array.isArray(rows)) {
+    leasesStore.set(rows)
+    boatsLoadedStore.set(true)
+    boatsErrorStore.set('')
+  }
+}
+
+export async function refreshBoats() {
+  if (boatPollPending || (typeof document !== 'undefined' && document.hidden)) return
+  boatPollPending = true
+  try {
+    const rows = await owner('boat/state')
+    leasesStore.set(rows)
+    boatsLoadedStore.set(true)
+    boatsErrorStore.set('')
+  } catch {
+    let hadRows = false
+    const unsub = leasesStore.subscribe(v => { hadRows = v.length > 0 })
+    unsub()
+    if (hadRows) boatsErrorStore.set('Could not refresh Boat status.')
+  } finally {
+    boatPollPending = false
+  }
+}
+
+function handleBoatsVisibility() {
+  if (!document.hidden) refreshBoats()
+}
+
+export function startBoatPolling(intervalMs = 10000) {
+  boatSubscribers++
+  if (boatSubscribers === 1) {
+    boatTimer = setInterval(refreshBoats, intervalMs)
+    window.addEventListener('devx:boats', refreshBoats)
+    document.addEventListener('visibilitychange', handleBoatsVisibility)
+  }
+  return () => {
+    boatSubscribers = Math.max(0, boatSubscribers - 1)
+    if (boatSubscribers === 0) {
+      clearInterval(boatTimer)
+      boatTimer = null
+      window.removeEventListener('devx:boats', refreshBoats)
+      document.removeEventListener('visibilitychange', handleBoatsVisibility)
+    }
+  }
+}
+
 const stages = {paused:'Snapshot saved',resuming:'Restoring snapshot','resume-failed':'Resume unconfirmed',creating:'Creating private VM',installing:'Installing DevX and Pi',connected:'Waiting for worker enrollment',ready:'Ready',stopping:'Saving snapshot',failed:'Setup failed','stop-failed':'Stop unconfirmed'}
 export const stage = lease => stages[lease.State] || 'Checking worker'
 export const label = id => id.replace(/^Boat-([0-9a-f]{6})[0-9a-f]{18}$/,'Boat · $1')
