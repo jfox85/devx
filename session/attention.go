@@ -185,13 +185,18 @@ func SetAttention(sessionName, reason, source, kind string) error {
 // recorded. It is not when the session is already waiting on something that
 // this kind of flag must not replace (see attentionReplaces).
 func FlagAttention(sessionName, reason, source, kind string) (applied bool, err error) {
+	return SessionRef{Name: sessionName}.FlagAttention(reason, source, kind)
+}
+
+func (ref SessionRef) FlagAttention(reason, source, kind string) (applied bool, err error) {
+	sessionName := ref.Name
 	if kind == "" {
 		kind = InferAttentionKind(reason, source)
 	}
 	if !IsValidAttentionKind(kind) {
 		return false, fmt.Errorf("unknown attention kind %q", kind)
 	}
-	err = updateSessionQuietlyIf(sessionName, func(s *Session) bool {
+	err = ref.updateIf(func(s *Session) bool {
 		changed := false
 		if !s.DoneAt.IsZero() {
 			s.DoneAt = time.Time{}

@@ -587,6 +587,10 @@ devx session snooze my-feature --for 2h
 devx session snooze my-feature --until 2026-01-05T09:00:00-08:00
 devx session snooze my-feature --wake
 
+# Show, or turn off, continuing by itself when the agent's provider quota comes back
+devx session auto-resume my-feature
+devx session auto-resume my-feature off
+
 # Block until agents stop working; the exit code says how (0 finished, 2 blocked, 3 failed, 4 never started, 124 timed out)
 devx session wait worker-1 worker-2 --timeout 20m
 # Right after sending a prompt: wait for the new turn, ignoring what the last one left behind
@@ -644,6 +648,28 @@ repository its sessions are left alone that run. The web sidebar shows why a ses
 button that reopens it and keeps it out of automatic filing. With `auto_done:
 on` in the config, `devx web` runs this every six hours (`dry-run` only logs
 what it would file).
+
+When a Pi or Antigravity chat stops because its provider's quota ran out,
+`devx web` reads the reset time from the error, waits until a minute after it
+and sends the agent "Please continue". The sidebar shows the time, with a
+button to leave that session stopped (`devx session auto-resume <name> off`
+does the same). `auto_resume: off` in your own config turns it off everywhere.
+DevX sends one message per error. If the error names no reset time it tries
+after 15 minutes and doubles the wait each time; after five tries in a row
+that hit the limit again it stops and flags the session. Messages you had
+queued wait too: DevX resumes the queue instead of sending its own message. It
+does not continue a session that is filed Done, has moved on since the error,
+has a queue you paused or a draft in Pi's terminal, or whose quota came back
+more than 12 hours ago. An agent started before this version needs its chat
+connection updated for the queue to wait, and Pi for its errors to be
+recognised at all: `devx web` updates an idle Pi by itself, except in
+containers; restart `devx agy chat`. An `agy` chat that restarts before DevX
+has seen its error (it looks every minute) stays stopped. A container's chat is
+looked at only while its session is flagged with an error, so a plain Docker
+session usually is not continued. Errors that ask for payment are left to
+you, and so are agents without a DevX chat to send to: the `agy` terminal UI
+and agents managed through `devx mcp pi`. `devx web` has to be running and the
+Mac awake; a resume that came due in the meantime is sent when they are back.
 
 `done_command` in your own config file (`~/.config/devx/config.yaml`, or
 `done_commands: {<project alias>: ...}` for one project) runs in the worktree
@@ -1166,6 +1192,8 @@ session_name_prefix: ""                 # e.g. "jf-": prefix for branch names ma
 auto_done: ""                           # "on": devx web files finished sessions as Done every
                                         # six hours; "dry-run" only logs what it would file
 auto_done_idle_days: 7                  # quiet days before a session is filed (0: PRs only)
+auto_resume: on                         # "off": do not continue agents when their provider
+                                        # quota comes back (owner config only)
 done_command: ""                        # e.g. "docker compose stop": runs in the worktree when
                                         # a session is filed Done (owner config only)
 done_commands: {}                       # per project alias, e.g. {web: "docker compose stop"}

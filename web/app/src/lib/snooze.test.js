@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { snoozeChoices, snoozeLabel } from './snooze.js'
+import { quotaLabel, snoozeChoices, snoozeLabel } from './snooze.js'
 
 // Local-time constructor: the choices are about the owner's clock.
 const at = (y, m, d, h, min = 0) => new Date(y, m - 1, d, h, min)
@@ -49,6 +49,16 @@ test('on a Sunday, next week is not offered twice as tomorrow', () => {
   const choices = snoozeChoices(sunday)
   assert.deepEqual(choices.map(c => c.label), ['1 hour', 'This evening', 'Tomorrow'])
   assert.equal(new Set(choices.map(c => c.until.getTime())).size, choices.length)
+})
+
+test('a session out of quota says when it continues, or only when the quota is back', () => {
+  const now = at(2026, 12, 25, 0, 20)
+  const quota_resume_at = at(2026, 12, 25, 2, 24).toISOString()
+  assert.equal(quotaLabel({ quota_resume_at, auto_resume: true }, now), 'Out of quota · continues 2:24 AM')
+  assert.equal(quotaLabel({ quota_resume_at, auto_resume: false }, now), 'Out of quota until 2:24 AM')
+  assert.equal(quotaLabel({ quota_resume_at, auto_resume: true }, at(2026, 12, 25, 2, 25)), 'Out of quota · continues shortly')
+  assert.equal(quotaLabel({ quota_resume_at, auto_resume: false }, at(2026, 12, 25, 2, 25)), 'Stopped by a quota that is back now')
+  assert.equal(quotaLabel({}, now), '')
 })
 
 test('after midnight, this morning is offered before tomorrow', () => {

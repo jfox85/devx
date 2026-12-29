@@ -43,6 +43,7 @@ function atomic(path, value) {
   try { renameSync(temp, path); } finally { try { unlinkSync(temp); } catch {} }
 }
 
+const QUOTA_ERROR=/quota|usage limit|session limit|RESOURCE_EXHAUSTED|rate.?limit|model_cooldown/i;
 const DISPATCH_COMMAND='devx-chat-dispatch';
 const COMMAND_NAME=/^[A-Za-z0-9:._-]{1,160}$/;
 const THINKING_LEVELS=['off','minimal','low','medium','high','xhigh','max'];
@@ -269,7 +270,7 @@ export class ChatSession {
     this.imagePriorSources=this.imageSources;this.imageSources=new Map();
     this.history = this.ctx.sessionManager.getBranch().flatMap(entry => {
       const timestamp=timestampOf(undefined,entry.timestamp);
-      if(entry.type==='custom'&&entry.customType==='devx-command-result'&&typeof entry.data?.text==='string'&&typeof entry.data?.request_id==='string')return [{id:entry.id,role:'assistant',text:noticeString(entry.data.text,8192)||'',...(timestamp?{timestamp}:{})}];
+      if(entry.type==='custom'&&entry.customType==='devx-command-result'&&typeof entry.data?.text==='string'&&typeof entry.data?.request_id==='string')return [{id:entry.id,role:'assistant',notice:true,text:noticeString(entry.data.text,8192)||'',...(timestamp?{timestamp}:{})}];
       if (entry.type === 'message') return [this.message(entry.message, entry.id, entry.timestamp)];
       if (entry.type === 'custom_message' && entry.display) return [this.message({role:'custom',content:entry.content,customType:entry.customType,details:entry.details,display:entry.display},entry.id,entry.timestamp)];
       if (entry.type === 'compaction' || entry.type === 'branch_summary') return [{id:entry.id,role:'assistant',...(timestamp ? {timestamp} : {}),text:`[${entry.type === 'compaction' ? 'Context compacted' : 'Branch summary'}]\n${entry.summary ?? ''}`}];
@@ -290,7 +291,10 @@ export class ChatSession {
     }
     if(m.role==='user'&&id){const previous=this.imageSources.get(id)??this.imagePriorSources?.get(id);if(previous&&(previous.size!==sources.size||[...previous].some(([index,image])=>image.data!==sources.get(index)?.data||image.mimeType!==sources.get(index)?.mimeType)))this.historyGeneration++;if(sources.size)this.imageSources.set(id,sources);else this.imageSources.delete(id);}
 
-    return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(subagentNotice?{subagent_notice:subagentNotice}:{}),...(images.length?{images}:{}),...(timestamp ? {timestamp} : {}),...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
+    // A failed reply can hold partial text, which hides why it failed. Send the
+    // provider's own error separately. notice marks text the model did not write.
+    const errorMessage=m.stopReason==='error'?noticeString(m.errorMessage,2048):undefined;
+    return {id:tool ? `tool:${m.toolCallId}` : id,role:tool?'tool':m.role==='custom'?'assistant':m.role,text,...(m.role==='custom'?{notice:true}:{}),...(subagentNotice?{subagent_notice:subagentNotice}:{}),...(images.length?{images}:{}),...(timestamp ? {timestamp} : {}),...(tool ? {name:m.toolName ?? 'Tool',error:!!m.isError} : {}),...(m.stopReason==='error'?{error:true}:{}),...(errorMessage?{error_message:errorMessage}:{}),...(m.stopReason==='aborted'?{text:text+'\n[Stopped]'}:{})};
   }
   image(query) {
     this.snapshot();
@@ -327,7 +331,7 @@ export class ChatSession {
     if(snapshot.state==='running')snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
     snapshot.capabilities={commands:true,questions:this.questionWrappers.some(wrapper=>wrapper.kind!=='notify'),queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true,queue_edit:true,runtime_updates:false};
     if(this.readOnly){snapshot.read_only=true;snapshot.capabilities={commands:false,questions:false,queue:false,models:false,thinking:false,history:true,images:false,text_attachments:false,queue_edit:false};if(this.managedState)snapshot.managed={agent_id:this.managedState.agent_id,lease:this.managedState.lease};}
-    snapshot.queued_followups=this.followups.map(({id,version,text,status,error,command})=>({id,version,text,status,...(error?{error}:{}),image_count:command.images?.length??0,text_attachment_count:command.attachments?.length??0}));snapshot.queue_paused=this.queuePaused;snapshot.native_pending=!!this.ctx.hasPendingMessages();if(this.queueError)snapshot.queue_error=this.queueError;
+    snapshot.queued_followups=this.followups.map(({id,version,text,status,error,command})=>({id,version,text,status,...(error?{error}:{}),image_count:command.images?.length??0,text_attachment_count:command.attachments?.length??0}));snapshot.queue_paused=this.queuePaused;if(this.queuePaused&&this.quotaPaused)snapshot.queue_paused_by='quota';snapshot.native_pending=!!this.ctx.hasPendingMessages();if(this.queueError)snapshot.queue_error=this.queueError;
     if(this.runtimeVersion&&!this.readOnly&&!process.env.DEVX_PI_AGENT_ID&&!process.env.DEVX_PI_CHAT_CONTAINER_ID){snapshot.capabilities.runtime_updates=true;snapshot.bridge_update=this.runtimeUpdate;}
     else if(!this.readOnly)snapshot.bridge_update={state:'manual',reason:process.env.DEVX_PI_CHAT_CONTAINER_ID?'Container sessions require a manual bridge restart':'Automatic updates need a new launcher connection'};
     snapshot.thinking_level=this.pi.getThinkingLevel?.()??this.ctx.thinkingLevel??'off';
@@ -355,12 +359,16 @@ export class ChatSession {
       // queue request. Its eventual turn may run outside this async context.
       if(queued&&this.receipts[id]?.receipt.state==='unknown'){queued.status='accepted';this.complete(id,'accepted');}
     }
-    if(name==='session_tree'||name==='session_compact'){this.historyGeneration++;if(this.followups.length&&!this.readOnly){this.queuePaused=true;this.queueError='The conversation branch or context changed. Review and resume the queued follow-ups when ready.';try{this.persistQueue()}catch{this.queueError+=' The pause could not be saved.';}}}
-    if(name==='agent_start') {this.queueAdmission=null;this.settledReady=false;this.syncHistory();this.runId=randomUUID();this.activity='working';}
+    if(name==='session_tree'||name==='session_compact'){this.historyGeneration++;this.quotaPaused=false;if(this.followups.length&&!this.readOnly){this.queuePaused=true;this.queueError='The conversation branch or context changed. Review and resume the queued follow-ups when ready.';try{this.persistQueue()}catch{this.queueError+=' The pause could not be saved.';}}}
+    if(name==='agent_start') {this.quotaPaused=false;this.queueAdmission=null;this.settledReady=false;this.syncHistory();this.runId=randomUUID();this.activity='working';}
     if(['session_tree','session_compact','turn_end','agent_settled'].includes(name)) this.syncHistory();
     if(name==='agent_settled') {
       this.inputAdmissionPending=false;this.queueAdmission=null;this.settledReady=true;
       const unconfirmed=this.followups.find(item=>item.id===this.pending?.queued_id&&item.status==='dispatching');if(unconfirmed){unconfirmed.status='unknown';unconfirmed.version++;unconfirmed.error='Pi settled without confirming delivery. Check Terminal before dismissing.';this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue uncertainty could not be saved.';}}
+      // Do not spend waiting messages on a used-up quota. DevX resumes this
+      // queue once the quota is back.
+      const failed=this.history.findLast(m=>!m.notice);
+      if(!this.readOnly&&!e.aborted&&!this.queuePaused&&this.followups.length&&QUOTA_ERROR.test(failed?.error_message??'')){this.queuePaused=true;this.quotaPaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. The queue remains paused in this connection.';}}
       if(e.aborted&&this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. The queue remains paused in this connection.';}}
       this.runId=null;this.pending=null;this.activity=null;
       this.queue=this.queue.filter(q=>q.status!=='accepted').map(q=>{if(q.status==='queued'){q.status='unknown';const entry=this.receipts[q.request_id];if(entry?.receipt.state==='unknown')entry.receipt.error='Pi settled without a correlated receipt. Check the transcript before sending again.';}return q;});
@@ -627,6 +635,8 @@ export class ChatSession {
     const previous=this.receipts[c.request_id];
     if(previous)return previous.fingerprint===fingerprint?this.receipt(c.request_id):reject('Request id was already used for a different command');
     if(Object.keys(this.receipts).length>=2000)return reject('Command journal is full. Resume Pi to start a fresh connection.');
+    // DevX sends this by itself, for the conversation as it last saw it.
+    if(c.after_message!==undefined){this.snapshot();if([...this.history,...this.live].findLast(m=>!m.notice)?.id!==c.after_message||(c.action==='send'&&this.followups.length))return reject('The conversation has moved on. Nothing was sent.');}
     let content;
     const idle=()=>!this.waiting&&!this.pending&&!this.runId&&!this.controlPending&&this.ctx.isIdle()&&!this.ctx.hasPendingMessages()&&!(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim());
     try {
@@ -637,7 +647,7 @@ export class ChatSession {
         if(c.delivery){if(this.waiting||this.controlPending||this.pending||(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim()))return reject('Pi is waiting for input or admission');}
         else if(!idle())return reject('Pi is busy or has unsent terminal input. Use Terminal or wait until idle.');
       } else if(['queue_update','queue_remove','queue_resume'].includes(c.action)) {
-        if(c.action==='queue_resume'){if(!this.queuePaused||this.followups.some(item=>item.status!=='queued'))return reject('Resolve uncertain messages before resuming the queue');}
+        if(c.action==='queue_resume'){if(c.after_message!==undefined&&(!idle()||!this.quotaPaused||this.queueError))return reject('The queue is not waiting for a quota, or Pi is busy or has unsent terminal input. Nothing was sent.');if(!this.queuePaused||this.followups.some(item=>item.status!=='queued'))return reject('Resolve uncertain messages before resuming the queue');}
         else {const item=this.followups.find(item=>item.id===c.queue_id);if(!item||!Number.isSafeInteger(c.expected_version)||item.version!==c.expected_version)return reject('The queued message changed or has already left the queue. Refresh before editing.');
           if(item.status!=='queued'&&!(c.action==='queue_remove'&&item.status==='unknown'&&c.acknowledge_unknown===true))return reject('That message may already have been sent. Check Terminal before dismissing.');
           if(c.action==='queue_update'){if(typeof c.text!=='string'||Buffer.byteLength(c.text)>65536||c.text.trimStart().startsWith('/'))return reject('Queued follow-ups must be messages, not slash commands');sendContent({...item.command,text:c.text},this.ctx.model);}}
@@ -670,12 +680,12 @@ export class ChatSession {
         this.origin.run(c.request_id,()=>this.pi.sendUserMessage(content,c.delivery?{deliverAs:c.delivery}:undefined));
       } else if(['queue_update','queue_remove','queue_resume'].includes(c.action)){
         const before=this.followups,paused=this.queuePaused;let next=before;
-        if(c.action==='queue_resume')this.queuePaused=false;
+        if(c.action==='queue_resume')this.queuePaused=this.quotaPaused=false;
         else if(c.action==='queue_remove')next=before.filter(item=>item.id!==c.queue_id);
         else next=before.map(item=>item.id===c.queue_id?{...item,text:c.text,command:{...item.command,text:c.text},version:item.version+1}:item);
         try{this.persistQueue(next)}catch(error){this.queuePaused=paused;this.complete(c.request_id,'rejected',String(error.message));return this.receipt(c.request_id);}
-        this.followups=next;this.queueError=null;this.complete(c.request_id,'accepted');this.watchQueue();
-      } else if(c.action==='stop'){if(this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. It remains paused in this connection.';}}this.ctx.abort();receipt.state='accepted';this.persist();}
+        this.followups=next;this.queueError=null;this.complete(c.request_id,'accepted');this.watchQueue();if(c.action==='queue_resume')this.drainQueue();
+      } else if(c.action==='stop'){this.quotaPaused=false;if(this.followups.length){this.queuePaused=true;try{this.persistQueue()}catch{this.queueError='Queue pause could not be saved. It remains paused in this connection.';}}this.ctx.abort();receipt.state='accepted';this.persist();}
       else if(c.action==='answer'){this.question.answer(c.value);receipt.state='accepted';this.persist();}
       else {
         if(c.action==='command'){

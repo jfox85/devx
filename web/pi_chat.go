@@ -64,9 +64,13 @@ type piChatMessage struct {
 	Text           string                `json:"text"`
 	Name           string                `json:"name,omitempty"`
 	Error          bool                  `json:"error,omitempty"`
-	Streaming      bool                  `json:"streaming,omitempty"`
-	Timestamp      string                `json:"timestamp,omitempty"`
-	Truncated      bool                  `json:"truncated,omitempty"`
+	// ErrorMessage is Pi's error for a failed reply; Text may be a partial reply.
+	ErrorMessage string `json:"error_message,omitempty"`
+	// Notice marks a command result or extension message, not a model reply.
+	Notice    bool   `json:"notice,omitempty"`
+	Streaming bool   `json:"streaming,omitempty"`
+	Timestamp string `json:"timestamp,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 type piChatWaiting struct {
 	ID          string   `json:"id,omitempty"`
@@ -105,11 +109,13 @@ type piChatSubagents struct {
 	Items       []piChatSubagent `json:"items"`
 }
 type piChatSnapshot struct {
-	Agent             string              `json:"agent,omitempty"`
-	Subagents         *piChatSubagents    `json:"subagents,omitempty"`
-	BridgeUpdate      *piChatBridgeUpdate `json:"bridge_update,omitempty"`
-	QueuedFollowups   []piChatFollowup    `json:"queued_followups,omitempty"`
-	QueuePaused       bool                `json:"queue_paused,omitempty"`
+	Agent           string              `json:"agent,omitempty"`
+	Subagents       *piChatSubagents    `json:"subagents,omitempty"`
+	BridgeUpdate    *piChatBridgeUpdate `json:"bridge_update,omitempty"`
+	QueuedFollowups []piChatFollowup    `json:"queued_followups,omitempty"`
+	QueuePaused     bool                `json:"queue_paused,omitempty"`
+	// QueuePausedBy is "quota" when a provider limit paused the queue, not the owner.
+	QueuePausedBy     string              `json:"queue_paused_by,omitempty"`
 	NativePending     bool                `json:"native_pending,omitempty"`
 	QueueError        string              `json:"queue_error,omitempty"`
 	Instance          string              `json:"instance"`
@@ -142,23 +148,26 @@ type piChatFollowup struct {
 	TextAttachmentCount int    `json:"text_attachment_count"`
 }
 type piChatCommand struct {
-	QueueID            string                 `json:"queue_id,omitempty"`
-	ExpectedVersion    int64                  `json:"expected_version,omitempty"`
-	AcknowledgeUnknown bool                   `json:"acknowledge_unknown,omitempty"`
-	Instance           string                 `json:"instance"`
-	SessionID          string                 `json:"session_id"`
-	RequestID          string                 `json:"request_id"`
-	Action             string                 `json:"action"`
-	Text               string                 `json:"text"`
-	RunID              string                 `json:"run_id,omitempty"`
-	Delivery           string                 `json:"delivery,omitempty"`
-	Images             []piChatImage          `json:"images,omitempty"`
-	Attachments        []piChatTextAttachment `json:"attachments,omitempty"`
-	PromptID           string                 `json:"prompt_id,omitempty"`
-	Value              json.RawMessage        `json:"value,omitempty"`
-	Provider           string                 `json:"provider,omitempty"`
-	ModelID            string                 `json:"model_id,omitempty"`
-	Level              string                 `json:"level,omitempty"`
+	QueueID            string `json:"queue_id,omitempty"`
+	ExpectedVersion    int64  `json:"expected_version,omitempty"`
+	AcknowledgeUnknown bool   `json:"acknowledge_unknown,omitempty"`
+	Instance           string `json:"instance"`
+	SessionID          string `json:"session_id"`
+	RequestID          string `json:"request_id"`
+	Action             string `json:"action"`
+	// AfterMessage makes the bridge refuse the command unless this is still
+	// the conversation's last message.
+	AfterMessage string                 `json:"after_message,omitempty"`
+	Text         string                 `json:"text"`
+	RunID        string                 `json:"run_id,omitempty"`
+	Delivery     string                 `json:"delivery,omitempty"`
+	Images       []piChatImage          `json:"images,omitempty"`
+	Attachments  []piChatTextAttachment `json:"attachments,omitempty"`
+	PromptID     string                 `json:"prompt_id,omitempty"`
+	Value        json.RawMessage        `json:"value,omitempty"`
+	Provider     string                 `json:"provider,omitempty"`
+	ModelID      string                 `json:"model_id,omitempty"`
+	Level        string                 `json:"level,omitempty"`
 }
 type piChatReceipt struct {
 	RequestID string               `json:"request_id"`

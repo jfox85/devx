@@ -272,6 +272,13 @@ export async function wakeSession(name) {
   await requireOK(res, 'Failed to wake session')
 }
 
+// setAutoResume chooses whether DevX continues the session's agent when its
+// provider quota comes back.
+export async function setAutoResume(name, on) {
+  const res = await apiFetch('/sessions/auto-resume?name=' + encodeURIComponent(name), { method: on ? 'POST' : 'DELETE' })
+  await requireOK(res, 'Failed to change auto-resume')
+}
+
 // keepSession reopens a session DevX filed by itself and keeps it out of
 // automatic filing.
 export async function keepSession(name) {

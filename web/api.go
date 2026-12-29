@@ -77,6 +77,8 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/repair", handleRepairSession)
 	mux.HandleFunc("POST /api/sessions/auto-done", handleAutoDone)
 	mux.HandleFunc("DELETE /api/sessions/auto-done", handleAutoDone)
+	mux.HandleFunc("POST /api/sessions/auto-resume", handleAutoResume)
+	mux.HandleFunc("DELETE /api/sessions/auto-resume", handleAutoResume)
 	mux.HandleFunc("POST /api/sessions/snooze", handleSnoozeSession)
 	mux.HandleFunc("DELETE /api/sessions/snooze", handleSnoozeSession)
 	mux.HandleFunc("POST /api/sessions/undo", handleUndoSession)
@@ -395,6 +397,8 @@ type sessionResponse struct {
 	DoneReason          string                       `json:"done_reason,omitempty"`
 	AutoDone            bool                         `json:"auto_done"`
 	SnoozedUntil        *time.Time                   `json:"snoozed_until,omitempty"`
+	QuotaResumeAt       *time.Time                   `json:"quota_resume_at,omitempty"`
+	AutoResume          bool                         `json:"auto_resume"`
 	AgentCreated        bool                         `json:"agent_created,omitempty"`
 	HandoffFrom         string                       `json:"handoff_from,omitempty"`
 	Pinned              bool                         `json:"pinned"`
@@ -472,6 +476,8 @@ func buildSessionResponseWithArtifacts(sess *session.Session, artifactCount int,
 		DoneReason:          doneReason(sess),
 		AutoDone:            sess.AutoDone != session.AutoDoneNever,
 		SnoozedUntil:        snoozePtr(sess, time.Now()),
+		QuotaResumeAt:       quotaResumePtr(sess, time.Now()),
+		AutoResume:          sess.AutoResume != session.AutoResumeNever,
 		AgentCreated:        sess.IsLocalOnly(),
 		HandoffFrom:         sess.HandoffFrom,
 		Pinned:              sess.Pinned,

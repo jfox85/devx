@@ -48,6 +48,10 @@ breaking changes, which are always called out).
   where they are, with suggested `.gitignore` lines.
 - DevX's own files in a project folder are hidden from git through
   `.git/info/exclude`.
+- **New default:** Pi and Antigravity chats that stop on a provider quota
+  continue by themselves once it resets. Turn it off for one session with
+  `devx session auto-resume <name> off` or, while it waits, in the sidebar; or everywhere with
+  `auto_resume: off`.
 - `devx session close` lets an agent remove its own session when you ask it
   to. It refuses if work would be lost and waits for the agent's turn to end.
 - When the session open in the web UI is removed elsewhere, the UI moves on to

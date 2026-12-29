@@ -52,6 +52,17 @@ function clock(date) {
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+// quotaLabel says what happens to a session whose agent ran out of quota:
+// "Out of quota · continues 2:24 AM", or when the quota is back if DevX will
+// not continue it.
+export function quotaLabel(session, now = new Date()) {
+  const at = new Date(session?.quota_resume_at || NaN)
+  if (Number.isNaN(at.getTime())) return ''
+  if (at <= now) return session.auto_resume === false ? 'Stopped by a quota that is back now' : 'Out of quota · continues shortly'
+  const when = snoozeLabel(session.quota_resume_at, now).replace(/^until /, '')
+  return session.auto_resume === false ? `Out of quota until ${when}` : `Out of quota · continues ${when}`
+}
+
 // snoozeLabel says when a snoozed session comes back: "until 6 PM",
 // "until tomorrow 9 AM" or "until Mon 21 Dec".
 export function snoozeLabel(value, now = new Date()) {
