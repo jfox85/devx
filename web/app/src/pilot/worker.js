@@ -60,10 +60,36 @@ export class Events {
   }
 }
 
+const legacyOpenOrigins = new Set()
+
 export class WorkerClient {
   controller = new AbortController()
   constructor(id, onError) {this.id=id;this.onError=onError}
   close(){this.controller.abort()}
+  async openSession(name, { windowIndex = null, maxMessages = 40 } = {}) {
+    const grant = await this.authorize()
+    if (legacyOpenOrigins.has(grant.origin)) return null
+    const body = {
+      name,
+      ...(windowIndex != null ? { window: windowIndex } : {}),
+      max_messages: maxMessages,
+      include_capabilities: true,
+      include_artifacts: true,
+    }
+    const res = await this.fetch('/api/session/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (res.status === 403 || res.status === 404) {
+      legacyOpenOrigins.add(grant.origin)
+      return null
+    }
+    if (!res.ok) throw Error('Worker request failed ('+res.status+').')
+    const data = await res.json().catch(() => null)
+    if (!data || data.protocol !== 1 || !Array.isArray(data.windows)) return null
+    return data
+  }
   async authorize(){
     if(this.controller.signal.aborted) throw Error('Closed')
     if(this.grant && this.grant.expires*1000-Date.now()>30000) return this.grant

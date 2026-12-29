@@ -57,7 +57,7 @@ func NewManagedAccess(ctx context.Context, c managed.Config) (http.Handler, erro
 		go a.refreshCatalog(ctx)
 	}
 	go a.poll(ctx)
-	return a, nil
+	return GzipMiddleware(a), nil
 }
 func (a *accessServer) poll(ctx context.Context) {
 	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -143,7 +143,7 @@ func (a *accessServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "OPTIONS" {
 		h.Set("Access-Control-Allow-Methods", "GET, POST")
 		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		h.Set("Access-Control-Max-Age", "300")
+		h.Set("Access-Control-Max-Age", "7200")
 		w.WriteHeader(204)
 		return
 	}
@@ -181,6 +181,10 @@ func (a *accessServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if g.Scope == managed.Probe {
 		a.probe(w, req, g)
+		return
+	}
+	if req.Method == http.MethodPost && req.URL.Path == "/api/session/open" {
+		a.handleSessionOpen(w, req)
 		return
 	}
 	fn := managedRoutes[req.Method+" "+req.URL.Path]

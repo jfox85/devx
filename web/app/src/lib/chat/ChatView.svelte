@@ -33,6 +33,8 @@
   export let windowIndex
   /** Discovery result from GET /api/pi-chat ({available, binding?, snapshot?}) or null. */
   export let initial = null
+  export let initialArtifacts = null
+  export let artifactEvent = null
   export let onTerminal = () => {}
   export let showTerminal = true
   export let onBindingChange = null
@@ -45,7 +47,12 @@
   export let nextSession = null
   export let onSendNext = () => {}
   $: nextLabel = nextSession ? `Send, then open ${nextSession.display_name || nextSession.name}` : ''
-  let artifacts = [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
+  let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
+  let lastChatArtifactNonce = null
+  $: if (artifactEvent?.nonce && artifactEvent.nonce !== lastChatArtifactNonce && artifactEvent.session === sessionName) {
+    lastChatArtifactNonce = artifactEvent.nonce
+    refreshArtifacts()
+  }
   // Local files linked from a reply (file:///…), previewed through the chat
   // file endpoint. localViewer = {items, id} while that viewer is open.
   let localViewer = null
@@ -108,6 +115,7 @@
     sessionName,
     windowIndex,
     initial,
+    initialCatalog: initial?.capabilities || null,
     onBindingChange: binding => onBindingChange?.(binding),
     deps,
   })
@@ -610,8 +618,8 @@
 
   onMount(() => {
     artifactOrigin = window.location.origin
-    refreshArtifacts()
-    artifactTimer = window.setInterval(refreshArtifacts, 5000)
+    if (!Array.isArray(initialArtifacts)) refreshArtifacts()
+    artifactTimer = window.setInterval(refreshArtifacts, deps.managed ? 15000 : 30000)
     window.addEventListener('focus', wakeArtifacts)
     document.addEventListener('visibilitychange', wakeArtifacts)
     document.addEventListener('visibilitychange', handleVisibility)

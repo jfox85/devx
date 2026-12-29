@@ -1,6 +1,6 @@
 <!-- web/app/src/lib/SessionList.svelte -->
 <script>
-  import { readDirectory, linkedSession, boatGroup, managedBoat, locationMatches } from './directory.js'
+  import { readDirectory, parseDirectoryPage, linkedSession, boatGroup, managedBoat, locationMatches } from './directory.js'
   import { onMount, onDestroy, tick } from 'svelte'
   import { allRoutes } from './sessionRoutes.js'
   import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, setAutoResume, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
@@ -19,6 +19,9 @@
   export let directoryOnly = false
   export let directoryEnabled = false
   export let workerID = null
+  export let bootstrapPending = false
+  export let initialLoad = null
+  export let initialDirectory = null
   export let onOpenTerminal = null
   export let activeSessionName = null  // set by parent for desktop highlight
   export let onDeleteSession = null    // called when the currently-active session is deleted
@@ -105,7 +108,15 @@
       }
     }
     refreshDirectory = refresh
-    refresh()
+    if (initialDirectory?.sessions) {
+      remote = mergeChanges(parseDirectoryPage(initialDirectory, workerID, pilot))
+      activityNow = Date.now()
+      directoryFailed = false
+      if (directoryOnly) loading = false
+      if (initialDirectory.next_cursor) refresh()
+    } else {
+      refresh()
+    }
     const timer = setInterval(refresh, 15000)
     document.addEventListener('visibilitychange', refresh)
     return () => {
@@ -251,6 +262,39 @@
     editingName = null
   }
 
+  const SESSIONS_CACHE_KEY = 'devx_sessions_cache_v1'
+  let mounted = false
+  let bootstrapApplied = false
+  $: if (mounted && !directoryOnly && !bootstrapPending && !bootstrapApplied) {
+    bootstrapApplied = true
+    if (initialLoad?.sessions) {
+      applySessionData(initialLoad, performance.now())
+      loading = false
+    } else {
+      load()
+    }
+  }
+
+  function applySessionData(data, requestedAt) {
+    if (loadFailed) { error = ''; loadFailed = false }
+    sessions = data.sessions || []
+    // Safe here specifically because GET /api/sessions returns every session
+    // (session.LoadSessions() with no filter/pagination) — never a partial or
+    // recent-only view. If that ever changes, this prune call must move to
+    // wherever the client next holds a truly complete session list.
+    pruneComposerSessions(sessions.map(s => s.name))
+    // A prompt waiting for a session that is still being created must survive.
+    undeliveredPrompts.prune([...sessions.map(s => s.name), ...startingSessions.map(s => s.name)])
+    // Sessions this list is itself creating or deleting may be missing
+    // without having been closed elsewhere.
+    onSessionsLoaded?.(sessions, [...Object.keys(deletingSessions), ...startingSessions.filter(s => !s.error).map(s => s.name)], requestedAt)
+    staleSummary = data.stale_summary || null
+    if (!showStaleReview) staleReviewSummary = null
+    try {
+      sessionStorage.setItem(SESSIONS_CACHE_KEY, JSON.stringify({ sessions, stale_summary: staleSummary }))
+    } catch { /* ignore quota errors */ }
+  }
+
   let loadRequestID = 0
   async function load({ background = false } = {}) {
     if (directoryOnly) return refreshDirectory?.()
@@ -267,20 +311,7 @@
       // While an action is in flight its optimistic change is the truth; a
       // poll that read the server before the write landed would undo it.
       if (pendingMutations > 0) return
-      if (loadFailed) { error = ''; loadFailed = false }
-      sessions = data.sessions || []
-      // Safe here specifically because GET /api/sessions returns every session
-      // (session.LoadSessions() with no filter/pagination) — never a partial or
-      // recent-only view. If that ever changes, this prune call must move to
-      // wherever the client next holds a truly complete session list.
-      pruneComposerSessions(sessions.map(s => s.name))
-      // A prompt waiting for a session that is still being created must survive.
-      undeliveredPrompts.prune([...sessions.map(s => s.name), ...startingSessions.map(s => s.name)])
-      // Sessions this list is itself creating or deleting may be missing
-      // without having been closed elsewhere.
-      onSessionsLoaded?.(sessions, [...Object.keys(deletingSessions), ...startingSessions.filter(s => !s.error).map(s => s.name)], requestedAt)
-      staleSummary = data.stale_summary || null
-      if (!showStaleReview) staleReviewSummary = null
+      applySessionData(data, requestedAt)
     }
     catch (e) { if (requestID === loadRequestID) { error = e.message; loadFailed = true } }
     finally { if (requestID === loadRequestID) loading = false }
@@ -522,7 +553,24 @@
         clearTimeout(noticeTimer)
       }
     }
-    load()
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(SESSIONS_CACHE_KEY) || 'null')
+      if (Array.isArray(cached?.sessions) && cached.sessions.length) {
+        sessions = cached.sessions
+        staleSummary = cached.stale_summary || null
+        loading = false
+      }
+    } catch { /* ignore invalid cache */ }
+    mounted = true
+    if (!bootstrapPending && !bootstrapApplied) {
+      bootstrapApplied = true
+      if (initialLoad?.sessions) {
+        applySessionData(initialLoad, performance.now())
+        loading = false
+      } else {
+        load()
+      }
+    }
     // Starts that failed before a reload, still waiting for a retry.
     startingSessions = undeliveredPrompts.failures().map(start => ({ ...start, title: start.title || start.name }))
     // Starts this tab was following before a reload: find out how each ended.

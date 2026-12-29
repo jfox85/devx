@@ -27,6 +27,7 @@ import { piChatFetch, PiChatEventSource } from '../piChatTransport.js'
 import { classifySlash, slashName } from './chatCommands.js'
 import { attachmentPayload, validateAttachments } from './chatAttachments.js'
 import { createMessageImageCache } from './chatImages.js'
+import { applyPiChatDelta } from './chatDelta.js'
 
 export const MAX_TEXT_BYTES = 64 * 1024
 export const RECEIPT_GRACE_MS = 5000 // retained for consumers; never proves non-delivery
@@ -71,7 +72,7 @@ function mergeHistory(prefix, current) {
   return [...new Map([...prefix.filter(message => !currentIDs.has(message.id)), ...current].map(message => [message.id, message])).values()]
 }
 
-export function createPiChatController({ sessionName, windowIndex, initial = null, onBindingChange = null, deps = {} } = {}) {
+export function createPiChatController({ sessionName, windowIndex, initial = null, initialCatalog = null, onBindingChange = null, deps = {} } = {}) {
   const fetchFn = deps.fetch || piChatFetch
   const EventSourceImpl = deps.EventSource || PiChatEventSource
   const uuid = deps.uuid || defaultUuid
@@ -307,9 +308,52 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if (destroyed || !state.binding || !EventSourceImpl) return
     const q = baseQuery()
     q.set('instance', state.binding.instance)
+    q.set('delta', '1')
+    q.set('max_messages', '40')
+    if (state.snapshot && state.snapshot.instance === state.binding.instance) {
+      q.set('since_revision', String(state.snapshot.revision))
+      q.set('since_session_id', state.binding.session_id)
+    }
     const stream = new EventSourceImpl(`/api/pi-chat/events?${q}`, { withCredentials: true })
     es = stream
     const isCurrent = () => !destroyed && es === stream
+
+    stream.addEventListener('ready', event => {
+      if (!isCurrent()) return
+      let meta
+      try { meta = JSON.parse(event.data) } catch { return }
+      if (
+        !meta ||
+        meta.instance !== state.binding?.instance ||
+        meta.session_id !== state.binding?.session_id ||
+        meta.revision !== state.snapshot?.revision
+      ) {
+        closeStream()
+        set({ connected: false, phase: 'reconnecting' })
+        discover()
+        return
+      }
+      attempt = 0
+      set({ connected: true, phase: 'live', error: state.phase === 'live' ? state.error : '' })
+      if (state.pending?.status === 'unknown' || state.controlPending?.status === 'unknown') checkPending()
+    })
+
+    stream.addEventListener('delta', event => {
+      if (!isCurrent()) return
+      let delta
+      try { delta = JSON.parse(event.data) } catch { return }
+      const nextSnap = applyPiChatDelta(state.snapshot, delta)
+      if (!nextSnap) {
+        closeStream()
+        set({ connected: false, phase: 'reconnecting' })
+        discover()
+        return
+      }
+      acceptSnapshot(nextSnap)
+      attempt = 0
+      set({ connected: true, phase: 'live', error: state.phase === 'live' ? state.error : '' })
+      if (state.pending?.status === 'unknown' || state.controlPending?.status === 'unknown') checkPending()
+    })
 
     stream.addEventListener('snapshot', event => {
       if (!isCurrent()) return
@@ -366,7 +410,17 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       scheduleReconnect()
       return
     }
+    const providedCatalog = initialCatalog || data.capabilities || null
     adoptBinding(data.binding)
+    if (
+      providedCatalog &&
+      providedCatalog.instance === data.binding.instance &&
+      providedCatalog.session_id === data.binding.session_id &&
+      !state.catalog
+    ) {
+      catalogAttemptedInstance = data.binding.instance
+      set({ catalog: providedCatalog })
+    }
     acceptSnapshot(data.snapshot)
     if (state.phase !== 'offline') set({ phase: state.connected ? state.phase : (state.phase === 'connecting' ? 'connecting' : 'reconnecting') })
     openStream()
@@ -381,7 +435,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     let data = null
     let failure = ''
     try {
-      const res = await fetchFn(`/api/pi-chat?${baseQuery()}`, { credentials: 'same-origin', signal: controller.signal })
+      const q = baseQuery()
+      q.set('max_messages', '40')
+      const res = await fetchFn(`/api/pi-chat?${q}`, { credentials: 'same-origin', signal: controller.signal })
       if (res.status === 401) { onUnauthorized(); failure = 'Signed out' }
       else if (!res.ok) failure = `Chat discovery failed (${res.status})`
       else data = await res.json()
@@ -785,7 +841,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     wake() {
       if (destroyed || !started) return
       // A suspended mobile browser can retain a live-looking but dead socket.
-      // Replace it even without onerror and fetch an authoritative snapshot.
+      // Replace it even without onerror and rediscover with a bounded snapshot
+      // (max_messages=40); the replacement stream opens with since_revision so
+      // unchanged state responds with a tiny event: ready instead of resending.
       closeStream()
       cancelCatalog();historyAbort?.abort();historyAbort=null
       set({catalogLoading:false,historyLoading:false})

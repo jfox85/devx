@@ -1,10 +1,10 @@
 <script>
   import {onMount} from 'svelte'
   import {owner} from './worker.js'
-  import {label,deadline,stage,jobStatus} from './boat.js'
+  import {label,deadline,stage,jobStatus,leasesStore,boatsLoadedStore,boatsErrorStore,refreshBoats,seedBoats,startBoatPolling} from './boat.js'
   export let overview=false
   export let onReady=()=>{}
-  let jobs=[], loaded=false
+  let jobs=[]
   export let primary=false
   export let directoryRows=[]
   export let onSelect=null
@@ -22,45 +22,57 @@
     if(lease)confirm(lease,'stop',true)
   }
   export let active=''
-  let leases=[], error='', selected=null, busy=false, dialog, pending=false
-  async function update(){
-    if(pending || document.hidden)return
-    pending=true
+  let selected=null, busy=false, dialog, overviewError='', overviewPending=false
+  $: leases = $leasesStore
+  $: loaded = $boatsLoadedStore
+  $: error = overviewError || $boatsErrorStore
+  async function updateOverview(){
+    if(!overview || overviewPending || document.hidden)return
+    overviewPending=true
     try {
-      leases=await owner('boat/state')
-      if(overview){
-        jobs=await owner('boat/jobs')
-        for(const job of jobs)if(['sent','created'].includes(job.Stage))onReady(job)
-      }
-      loaded=true
-      error=''
+      await refreshBoats()
+      jobs=await owner('boat/jobs')
+      for(const job of jobs)if(['sent','created'].includes(job.Stage))onReady(job)
+      overviewError=''
+    } catch {
+      overviewError='Could not refresh Boat status.'
+    } finally {
+      overviewPending=false
     }
-    catch { if(leases.length || overview) error='Could not refresh Boat status.' }
-    finally {pending=false}
   }
   function confirm(lease, operation='stop', last=false){
     action=operation
     empty=last
     selected=lease
-    error=''
+    overviewError=''
     dialog.showModal()
   }
   async function finish(){
     busy=true
     try{
-      leases=await owner('boat/'+action,{Worker:selected.Worker})
+      seedBoats(await owner('boat/'+action,{Worker:selected.Worker}))
       if(location.hash.startsWith('#session='+selected.Worker+'~')) location.hash='#sessions'
       dialog.close()
-    }catch{error='Stop unconfirmed. Check Boat status before retrying.'}
+    }catch{overviewError='Stop unconfirmed. Check Boat status before retrying.'}
     finally{busy=false}
   }
   onMount(()=>{
     window.addEventListener('devx:empty-boat',lastRemoved)
-    update()
-    const timer=setInterval(update,overview?3500:10000)
-    window.addEventListener('devx:boats',update)
-    document.addEventListener('visibilitychange',update)
-    return ()=>{clearInterval(timer);window.removeEventListener('devx:empty-boat',lastRemoved);window.removeEventListener('devx:boats',update);document.removeEventListener('visibilitychange',update)}
+    const stopPoll=startBoatPolling(overview?3500:10000)
+    let timer=null
+    if(overview){
+      updateOverview()
+      timer=setInterval(updateOverview,3500)
+      document.addEventListener('visibilitychange',updateOverview)
+    } else if (!loaded) {
+      refreshBoats()
+    }
+    return ()=>{
+      stopPoll()
+      clearInterval(timer)
+      window.removeEventListener('devx:empty-boat',lastRemoved)
+      if(overview) document.removeEventListener('visibilitychange',updateOverview)
+    }
   })
 </script>
 {#if overview}

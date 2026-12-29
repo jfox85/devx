@@ -258,6 +258,19 @@ func (m *ttydManager) clientDisconnected(sessionName, attempt string) {
 	}
 }
 
+func (m *ttydManager) hasActiveAttempt(sessionName, attempt string) bool {
+	if attempt == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	inst, ok := m.sessions[sessionName]
+	if !ok {
+		return false
+	}
+	return inst.activeAttempt[attempt] > 0
+}
+
 func (m *ttydManager) issueActivityReceipt(sessionName, attempt string, now time.Time) (string, bool) {
 	var random [24]byte
 	if _, err := rand.Read(random[:]); err != nil {

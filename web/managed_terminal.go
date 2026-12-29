@@ -238,6 +238,7 @@ func bridgeTerminal(ctx context.Context, ws, tty *websocket.Conn, win terminalWi
 	send := func(kind int, data []byte) error {
 		writer.Lock()
 		defer writer.Unlock()
+		ws.EnableWriteCompression(len(data) >= 64)
 		_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		return ws.WriteMessage(kind, data)
 	}

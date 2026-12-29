@@ -63,7 +63,7 @@ func (a *accessServer) socket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "busy", 429)
 		return
 	}
-	up := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == a.Manager }}
+	up := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == a.Manager }, EnableCompression: true}
 	ws, err := up.Upgrade(w, r, nil)
 	if err != nil {
 		return

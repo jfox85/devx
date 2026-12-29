@@ -102,8 +102,8 @@ func runArtifactAdd(cmd *cobra.Command, args []string) error {
 		// A session already waiting on a question keeps that flag; the
 		// artifact still shows as unread, so only ask the browser to reload.
 		notifyWebServer(sess.Name, applied, "New artifact: "+artifactAddFlags.title)
-		notifyArtifactWebServer(sess.Name, added.ID)
 	}
+	notifyArtifactWebServer(sess.Name, added.ID)
 	fmt.Fprintln(cmd.OutOrStdout(), artifactpkg.WebPath(sess.Name, added.File))
 	return nil
 }

@@ -209,3 +209,77 @@ func TestPilotCreateBoundToAdvertisedProject(t *testing.T) {
 	p.beats["Boat"] = time.Now().Add(-time.Hour)
 	issue("new", "devx", 409)
 }
+
+func TestPilotBootstrapAndAssetCaching(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("pilot.json must have private POSIX file modes")
+	}
+	const origin = "https://manager.example:8444"
+	const owner = "owner@example.org"
+	dir := t.TempDir()
+	_, key, _ := ed25519.GenerateKey(nil)
+	ep := managed.Endpoint{Origin: "https://mac.example:9443", Enrollment: "first"}
+	data, _ := json.Marshal(pilotConfig{Manager: origin, Owner: owner, Workers: map[string]managed.Endpoint{"mac": ep}, Seed: key.Seed()})
+	if err := os.WriteFile(filepath.Join(dir, "pilot.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	access := fleet.Access{ViewerToken: managed.Random(), Workers: []fleet.WorkerKey{{ID: "mac", Token: managed.Random()}}, Origins: map[string]string{"mac": "https://mac.example"}}
+	dirAPI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		result(w, directory.Page{Sessions: []directory.Session{}})
+	})
+	h, err := withPilot(dirAPI, access, dir, fstest.MapFS{"index.html": {Data: []byte("test")}, "assets/app-123.js": {Data: []byte("console.log(1)")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Hashed asset gets immutable cache; shell stays no-store.
+	aw := httptest.NewRecorder()
+	h.ServeHTTP(aw, httptest.NewRequest(http.MethodGet, "/pilot/assets/app-123.js", nil))
+	if aw.Code != http.StatusOK || aw.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("expected immutable on /pilot/assets/*, got %d %v", aw.Code, aw.Header())
+	}
+	iw := httptest.NewRecorder()
+	h.ServeHTTP(iw, httptest.NewRequest(http.MethodGet, "/pilot/", nil))
+	if iw.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected no-store on /pilot/, got %v", iw.Header())
+	}
+
+	// Bootstrap requires login.
+	bw := httptest.NewRequest(http.MethodGet, "/pilot/api/bootstrap", nil)
+	bw.Header.Set("Tailscale-User-Login", owner)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, bw)
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected 401 no-store before login, got %d %v", rec.Code, rec.Header())
+	}
+
+	// Login then bootstrap.
+	lr := httptest.NewRequest(http.MethodPost, "/pilot/api/login", strings.NewReader(`{}`))
+	lr.Header.Set("Tailscale-User-Login", owner)
+	lr.Header.Set("Origin", origin)
+	lr.Header.Set("X-DevX-Pilot", "1")
+	lrec := httptest.NewRecorder()
+	h.ServeHTTP(lrec, lr)
+	cookie := lrec.Result().Cookies()[0]
+
+	br := httptest.NewRequest(http.MethodGet, "/pilot/api/bootstrap", nil)
+	br.Header.Set("Tailscale-User-Login", owner)
+	br.AddCookie(cookie)
+	brec := httptest.NewRecorder()
+	h.ServeHTTP(brec, br)
+	if brec.Code != http.StatusOK {
+		t.Fatalf("expected 200 bootstrap, got %d: %s", brec.Code, brec.Body.String())
+	}
+	var body struct {
+		Protocol  int            `json:"protocol"`
+		Ok        bool           `json:"ok"`
+		Directory map[string]any `json:"directory"`
+		Boats     []any          `json:"boats"`
+	}
+	if err := json.Unmarshal(brec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Protocol != 1 || !body.Ok || body.Directory == nil || body.Boats == nil {
+		t.Fatalf("unexpected pilot bootstrap payload: %#v", body)
+	}
+}
