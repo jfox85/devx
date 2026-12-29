@@ -1213,7 +1213,7 @@
         <svelte:fragment slot="footer">
             <div aria-label="Model controls" class="flex items-center justify-between gap-2">
               {#if flags.thinking && s.catalog?.thinking_levels?.length}
-                <EffortSelect levels={effortLevels} value={chosenThinking} defaultLabel={effortUnset ? 'Default' : ''} onChange={level=>pickedThinking=level} />
+                <EffortSelect levels={effortLevels} value={chosenThinking} defaultLabel={effortUnset || !chosenThinking ? 'Default' : ''} onChange={level=>pickedThinking=level||null} />
               {:else}<span class="text-[12px] text-gray-500">Model</span>{/if}
               <button type="button" aria-label="Apply settings" class="shrink-0 min-h-[44px] px-3 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog || (flags.models && !s.catalog.models?.some(model=>model.provider+'/'+model.id===chosenModel))} on:click={applySettings}>Apply</button>
             </div>

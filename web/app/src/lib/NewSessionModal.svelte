@@ -163,10 +163,10 @@
   $: effort = modelAgent === 'pi' && model && !managedStart ? effortChoice : ''
   $: modelList = modelLists[modelAgent] || {}
   $: pickedLevels = (!managedStart && modelList.efforts?.[pickedModel]) || []
-  // What the owner picked, as far as the model has it. Without a list of its
-  // levels, only the model the effort was chosen for keeps it.
+  // What the owner picked, as far as the model has it. A retried effort is
+  // kept while the levels are still loading; one that cannot be shown is not.
   $: shownEffort = !pickedEffort ? '' : pickedLevels.length > 1 ? fitEffort(pickedEffort, pickedLevels)
-    : !pickedLevels.length && pickedModel === model ? effort : ''
+    : modelList.loading && pickedModel === model ? effort : ''
   $: pickedDefault = modelList.default_efforts?.[pickedModel]
   $: models = modelList.models || []
   $: defaultModel = modelList.default || ''
