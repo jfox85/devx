@@ -167,6 +167,13 @@ func TestPiStartsOnTheChosenModelOnce(t *testing.T) {
 	if got := strings.Join(withStartModel(sess, []string{"-c"}), " "); got != "--model a/b -c" {
 		t.Fatalf("args = %q", got)
 	}
+	if err := store.UpdateSession("src", func(s *session.Session) { s.StartEffort = "high" }); err != nil {
+		t.Fatal(err)
+	}
+	sess = store.Sessions["src"]
+	if got := strings.Join(withStartModel(sess, []string{"-c"}), " "); got != "--model a/b --thinking high -c" {
+		t.Fatalf("args = %q", got)
+	}
 	// A Pi that cannot start leaves the choice for the next try.
 	if err := runAgentChild(exec.Command(filepath.Join(t.TempDir(), "no-pi")), sess, "a/b"); err == nil {
 		t.Fatal("expected a start error")
@@ -200,8 +207,23 @@ func TestPiStartsOnTheChosenModelOnce(t *testing.T) {
 	if err := runAgentChild(exec.Command("sleep", "0.5"), sess, "a/b"); err != nil {
 		t.Fatal(err)
 	}
-	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "" {
-		t.Fatal("the next launch would override a model the owner switched to")
+	if s, _ := session.LoadSessions(); s.Sessions["src"].StartModel != "" || s.Sessions["src"].StartEffort != "" {
+		t.Fatal("the next launch would override a model or effort the owner switched to")
+	}
+}
+
+func TestStartEffortNeedsPiAndAModel(t *testing.T) {
+	if got, err := resolveStartEffort("codex", "", ""); err != nil || got != "" {
+		t.Fatalf("no effort: %q, %v", got, err)
+	}
+	for _, c := range [][3]string{
+		{"agy-chat", "agy/x", "part of the model"},
+		{"codex", "", "Pi only"},
+		{"pi", "", "needs --model"},
+	} {
+		if _, err := resolveStartEffort(c[0], c[1], "high"); err == nil || !strings.Contains(err.Error(), c[2]) {
+			t.Errorf("%v: %v", c, err)
+		}
 	}
 }
 

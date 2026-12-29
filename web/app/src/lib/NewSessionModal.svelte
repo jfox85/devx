@@ -8,6 +8,8 @@
   import TidyPanel from './TidyPanel.svelte'
   import { tidySummary } from './tidySummary.js'
   import ModelPicker from './chat/ModelPicker.svelte'
+  import EffortSelect from './chat/EffortSelect.svelte'
+  import { effortLabel, fitEffort } from './chat/effort.js'
   import { modelFromRef } from './chat/modelDisplayName.js'
   import { providerLabel } from './chat/providerNames.js'
   import { providerLogo } from './chat/providerLogos.js'
@@ -21,7 +23,7 @@
   const YOLO_KEY = 'devx_agent_yolo'
 
   // What the box opens with: a handoff to review, or a failed start being
-  // retried. { prompt, project, agent, model, target, name, title, handoff,
+  // retried. { prompt, project, agent, model, effort, target, name, title, handoff,
   // files, fileCount }
   export let initial = {}
   export let managedStart = null
@@ -97,6 +99,9 @@
   let modelLists = {}          // { pi|agy: { models, names, default, error, loading } }
   let modelPickerOpen = false
   let pickedModel = ''
+  // The effort goes with Pi's chosen model; '' is that model's default.
+  let effortChoice = initial.effort || ''
+  let pickedEffort = ''
   let modelButton
   // A project the owner picked, or a handoff or retry came with, is never
   // changed. Otherwise the box follows a project named in the prompt, and
@@ -155,7 +160,10 @@
   // Only agy's host sessions can start on a chosen model.
   $: modelAgent = selectedAgent === 'pi' ? 'pi' : ['agy', 'agy-chat'].includes(selectedAgent) && selectedTarget === 'host' ? 'agy' : ''
   $: model = modelChoices[modelAgent] || ''
+  $: effort = modelAgent === 'pi' && model && !managedStart ? effortChoice : ''
   $: modelList = modelLists[modelAgent] || {}
+  $: pickedLevels = (!managedStart && modelList.efforts?.[pickedModel]) || []
+  $: if (pickedEffort && pickedLevels.length) pickedEffort = pickedLevels.length > 1 ? fitEffort(pickedEffort, pickedLevels) : ''
   $: models = modelList.models || []
   $: defaultModel = modelList.default || ''
   $: shownModel = model || defaultModel ? namedModel(model || defaultModel, modelList.names) : null
@@ -327,6 +335,7 @@
 
   function openModelPicker() {
     pickedModel = model || defaultModel
+    pickedEffort = effort
     pickerAgent = modelAgent
     if (modelList.error) loadModels(modelAgent)
     modelPickerOpen = true
@@ -335,8 +344,10 @@
     modelPickerOpen = false
     tick().then(() => modelButton?.focus())
   }
-  function useModel(ref) {
-    modelChoices = { ...modelChoices, [modelAgent]: ref === defaultModel ? '' : ref }
+  function useModel(ref, level = '') {
+    // An effort is only sent along with the model it was chosen for.
+    modelChoices = { ...modelChoices, [modelAgent]: ref === defaultModel && !level ? '' : ref }
+    if (modelAgent === 'pi') effortChoice = level
     closeModelPicker()
   }
   $: projectDisplay = projectListOpen ? projectQuery : (project || '')
@@ -493,13 +504,14 @@
       agent: agents.length || model ? selectedAgent : undefined,
       yolo: yoloAvailable && yolo,
       model: model.trim(),
+      effort,
     }
     try {
       if (managedStart) return await submitManaged(text, branch, open, options)
       if (text) {
         const started = await startSession(text, project || undefined, { ...options, ...attachmentPayload(files), name: branch || undefined, title: initial.title, handoff: initial.handoff })
         rememberChoices()
-        const again = { prompt: text, project, agent: agentOverride, model, target: targetOverride, name: branch, title: initial.title, handoff: initial.handoff, ...(files.length && { files, fileCount: files.length }) }
+        const again = { prompt: text, project, agent: agentOverride, model, ...(effort && { effort }), target: targetOverride, name: branch, title: initial.title, handoff: initial.handoff, ...(files.length && { files, fileCount: files.length }) }
         dispatch('started', { ...started, prompt: text, project, open, again })
       } else {
         const created = await createSession(branch, project || undefined, { ...options, onProgress: (msgs) => { progress = msgs } })
@@ -824,7 +836,7 @@
             {#if shownModel}
               <img src={providerLogo(shownModel.provider)} alt="" aria-hidden="true" class="shrink-0 w-4 h-4 brightness-0 invert opacity-70" />
               <span class="min-w-0 truncate">{shownModel.name}</span>
-              <span class="min-w-0 truncate text-[10px] text-gray-500">{[providerLabel(shownModel.provider), model ? '' : 'default'].filter(Boolean).join(' · ')}</span>
+              <span class="min-w-0 truncate text-[10px] text-gray-500">{[providerLabel(shownModel.provider), model ? '' : 'default', effort && `${effortLabel(effort)} effort`].filter(Boolean).join(' · ')}</span>
             {:else}<span>{modelAgent === 'agy' ? 'Antigravity' : 'Pi'}'s default</span>{/if}
             <span aria-hidden="true" class="ml-auto shrink-0 text-gray-600 text-[10px]">▾</span>
           </button>
@@ -979,9 +991,10 @@
       <ModelPicker bind:chosen={pickedModel} models={models.map(ref => namedModel(ref, modelList.names))} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" isPi={modelAgent === 'pi'} busy={!!(modelList.loading || modelList.error)} onClose={closeModelPicker}>
         <svelte:fragment slot="status">{#if modelList.loading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{:else if modelList.error}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{modelList.error}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={() => loadModels(modelAgent)}>Try again</button>{/if}</svelte:fragment>
         <svelte:fragment slot="footer">
+          {#if pickedLevels.length}<div class="flex"><EffortSelect levels={pickedLevels} defaultLevel={modelList.default_efforts?.[pickedModel]} bind:value={pickedEffort} /></div>{/if}
           <div class="flex items-center justify-between gap-2">
             <button type="button" class="min-h-[44px] px-3 rounded-lg text-[13px] text-gray-400 hover:text-gray-200" on:click={() => useModel('')}>Use default</button>
-            <button type="button" class="min-h-[44px] px-4 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!pickedModel} on:click={() => useModel(pickedModel)}>Use model</button>
+            <button type="button" class="min-h-[44px] px-4 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!pickedModel} on:click={() => useModel(pickedModel, pickedEffort)}>Use model</button>
           </div>
         </svelte:fragment>
       </ModelPicker>

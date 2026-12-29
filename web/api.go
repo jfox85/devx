@@ -633,6 +633,7 @@ type createSessionRequest struct {
 	Agent   string `json:"agent"`
 	Yolo    bool   `json:"yolo"`
 	Model   string `json:"model"`
+	Effort  string `json:"effort"`
 	// NewBranchOnly makes the create fail rather than reuse an existing
 	// branch or worktree. Set by the server for names it picked itself.
 	NewBranchOnly bool `json:"-"`
@@ -704,7 +705,7 @@ func handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) {
+	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) || !checkStartEffort(w, &req.Effort, req.Model, req.Agent) {
 		return
 	}
 	if !startSessionCreateJob(req, "", nil) {
@@ -751,6 +752,9 @@ func startSessionCreateJob(req createSessionRequest, displayName string, after f
 	}
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model)
+	}
+	if req.Effort != "" {
+		args = append(args, "--effort="+req.Effort)
 	}
 	if req.NewBranchOnly {
 		args = append(args, "--new-branch-only")

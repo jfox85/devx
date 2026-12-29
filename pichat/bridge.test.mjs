@@ -371,6 +371,17 @@ test('native model/thinking/name controls never become LLM messages',async t=>{
  assert.equal(f.name,'New title');
  assert.ok(!f.calls.some(x=>typeof x.content==='string'&&(/^\/model|^\/thinking|^\/name/).test(x.content)));
 });
+test('effort levels are reported per model and a level the model lacks is refused',async t=>{
+ const f=richFixture(t);
+ assert.ok(!('thinking_levels' in f.chat.capabilities().models[0]),'unknown levels are left out');
+ f.chat.supportedThinkingLevels=model=>model.reasoning?['low','high']:['off'];
+ assert.deepEqual(f.chat.capabilities().models.map(m=>m.thinking_levels),[['low','high'],['off']]);
+ const bad=action('set_thinking',{level:'max'});
+ f.chat.command(bad);await turn();
+ assert.equal(f.chat.receipt(bad.request_id).state,'rejected');
+ assert.match(f.chat.receipt(bad.request_id).error,/low, high/);
+ assert.equal(f.ctx.thinkingLevel,undefined);
+});
 test('inline question answers arbitrate with the terminal and stale answers cannot run twice',async t=>{
  const f=richFixture(t);let terminalResolve,aborted=false;
  f.ctx.ui.confirm=(title,message,opts)=>new Promise(resolve=>{terminalResolve=resolve;opts.signal.addEventListener('abort',()=>{aborted=true;resolve(false)})});

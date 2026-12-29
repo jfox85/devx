@@ -57,6 +57,8 @@ type piChatModelInfo struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	SupportsImages bool   `json:"supports_images"`
+	// ThinkingLevels is absent for bridges that only report the current model's.
+	ThinkingLevels []string `json:"thinking_levels,omitempty"`
 }
 type piChatCapabilities struct {
 	AgentVersion      string              `json:"agent_version,omitempty"`

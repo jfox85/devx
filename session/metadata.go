@@ -93,6 +93,9 @@ type Session struct {
 	// It is dropped once used: later launches resume the conversation, which
 	// remembers its own model, including one the owner switched to.
 	StartModel string `json:"start_model,omitempty"`
+	// StartEffort is the effort level chosen with StartModel, and is dropped
+	// with it.
+	StartEffort string `json:"start_effort,omitempty"`
 	// HandoffFrom names the session whose agent wrote the prompt this
 	// session was started with.
 	HandoffFrom string `json:"handoff_from,omitempty"`

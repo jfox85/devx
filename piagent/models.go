@@ -77,6 +77,12 @@ type modelCatalog struct {
 	models []string
 }
 
+type thinkingCatalog struct {
+	mu     sync.Mutex
+	at     time.Time
+	levels map[string][]string
+}
+
 // AvailableModels returns the provider/model refs the owner's Pi can use,
 // sorted. Successful listings are cached briefly; failures are not cached.
 func (m *Manager) AvailableModels() ([]string, error) {
@@ -315,8 +321,8 @@ func reportedModel(a *Agent, b *Bridge) string {
 }
 
 // NewModelCatalog lists and resolves the models a Pi command offers, without
-// a managed-agent store. It can only be used for AvailableModels and
-// ResolveModel.
+// a managed-agent store. It can only be used for AvailableModels,
+// ResolveModel, ThinkingLevels and ResolveEffort.
 func NewModelCatalog(piCommand string, piArgs []string) *Manager {
 	return NewManager(nil, Tmux{}, nil, Config{PiCommand: piCommand, PiArgs: piArgs})
 }

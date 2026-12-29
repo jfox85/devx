@@ -6,6 +6,12 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Effort levels
+- Choose Pi's effort when starting a session, in the start box's model picker
+  or with `devx session create --model ... --effort ...`.
+- The Chat model picker offers the levels of the model you pick, not those of
+  the current one, and unsupported levels are refused instead of replaced.
+
 ### Managed agents over MCP
 - `pi_start_task` can start Antigravity as well as Pi. The harness follows
   from the model: Gemini models run in Antigravity, others in Pi.

@@ -458,9 +458,13 @@ export class ChatSession {
     }
     return builtins;
   }
+  thinkingLevels(model) {
+    if(model&&this.supportedThinkingLevels)return this.supportedThinkingLevels(model);
+    return model?.reasoning?THINKING_LEVELS:['off'];
+  }
   capabilities() {
-    const commands=this.commands(), models=(this.ctx.modelRegistry?.getAvailable?.()??[]).map(model=>({provider:String(model.provider),id:String(model.id),name:String(model.name??model.id).slice(0,256),supports_images:!!model.input?.includes('image')}));
-    const result={instance:this.instance,session_id:this.sessionId,...(this.agentVersion?{agent_version:this.agentVersion}:{}),commands:[],models:[],thinking_levels:this.ctx.model&&this.supportedThinkingLevels?this.supportedThinkingLevels(this.ctx.model):this.ctx.model?.reasoning?['off','minimal','low','medium','high','xhigh','max']:['off']};
+    const commands=this.commands(), models=(this.ctx.modelRegistry?.getAvailable?.()??[]).map(model=>({provider:String(model.provider),id:String(model.id),name:String(model.name??model.id).slice(0,256),supports_images:!!model.input?.includes('image'),...(this.supportedThinkingLevels?{thinking_levels:this.thinkingLevels(model)}:{})}));
+    const result={instance:this.instance,session_id:this.sessionId,...(this.agentVersion?{agent_version:this.agentVersion}:{}),commands:[],models:[],thinking_levels:this.thinkingLevels(this.ctx.model)};
     let bytes=Buffer.byteLength(JSON.stringify(result))+128;
     for(const key of ['commands','models']) {
       const items=key==='commands'?commands:models;
@@ -601,10 +605,12 @@ export class ChatSession {
       return;
     }
     if(c.action==='set_thinking'||command?.name==='thinking') {
-      const levels=this.capabilities().thinking_levels;
+      const levels=this.thinkingLevels(this.ctx.model);
       const level=c.action==='set_thinking'?c.level:command.args||await ctx.ui.select('Thinking level',levels);
       if(level===undefined)return;
       if(!THINKING_LEVELS.includes(level))throw new Error('Invalid thinking level');
+      // Pi would quietly use another level instead.
+      if(this.supportedThinkingLevels&&!levels.includes(level))throw new Error(`This model supports these effort levels: ${levels.join(', ')}`);
       this.pi.setThinkingLevel(level);return;
     }
     if(command) {

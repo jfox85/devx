@@ -628,6 +628,13 @@ paths don't count) and otherwise stays on the last one used. Session type, branc
 permission prompts are under **advanced**. The model applies to the first
 launch; after that the conversation keeps whatever model it is on.
 
+For Pi, the model picker also sets the **Effort**, offering only the levels the
+chosen model supports (`devx session create --model <provider/model> --effort
+high` does the same). The default comes from `modelThinkingLevels` or
+`defaultThinkingLevel` in Pi's `settings.json`. In an open chat, change it by
+clicking the model name. A model that Pi's `models.json` declares with
+`"reasoning": false` has no effort to change, and Pi sends none.
+
 Paste or drop images and text files in the start box, or add them with **+**,
 to send them with the first prompt. (In the desktop app only images can be
 dropped; add text files with **+**.) The limits are those of an open Pi chat: up to four images

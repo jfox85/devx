@@ -480,6 +480,16 @@ describe('compact model picker',()=>{
  it('shows provider navigation, selected model rows and effort without issuing commands',async()=>{
   const m=await ready();expect(byLabel(m.target,'Model providers')).toBeTruthy();expect(byLabel(m.target,'Pi version').textContent).toBe('Pi 1.6.1');expect(byLabel(m.target,'Provider Anthropic').querySelector('img')).toBeTruthy();expect(byLabel(m.target,'Model controls').contains(buttonByText(m.target,'Apply'))).toBe(true);expect(byLabel(m.target,'Claude Opus · Anthropic').checked).toBe(true);expect(byLabel(m.target,'Search models')).toBeTruthy();expect(byLabel(m.target,'Thinking level').value).toBe('medium');byLabel(m.target,'Provider OpenAI').click();await flush();expect(byLabel(m.target,'GPT Codex · OpenAI')).toBeTruthy();expect(byLabel(m.target,'Claude Opus · Anthropic')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
  })
+ it('offers the effort levels of the chosen model, and sets them after switching to it',async()=>{
+  const own=[{...models[0],thinking_levels:['off','low','medium','high']},{...models[1],thinking_levels:['off']},{...models[2],thinking_levels:['medium','xhigh']}]
+  const m=await ready(req=>json(req.path.endsWith('capabilities')?{...BINDING,models:own,commands:[],thinking_levels:['off','low','medium','high']}:{request_id:req.body?.request_id,state:'accepted'}))
+  byLabel(m.target,'Claude Sonnet · Anthropic').click();await flush()
+  expect(byLabel(m.target,'Thinking level')).toBeNull();expect(byLabel(m.target,'Model controls').textContent).toContain('can’t be changed')
+  byLabel(m.target,'Provider OpenAI').click();await flush();byLabel(m.target,'GPT Codex · OpenAI').click();await flush()
+  const select=byLabel(m.target,'Thinking level');expect([...select.options].map(o=>o.value)).toEqual(['medium','xhigh']);expect(select.value).toBe('medium')
+  buttonByText(m.target,'Apply').click();await flush();await flush();await flush()
+  expect(m.fetchFn.calls.filter(c=>c.method==='POST').map(c=>[c.body.action,c.body.model_id||c.body.level])).toEqual([['set_model','codex'],['set_thinking','medium']])
+ })
  it('refreshes the Pi catalog on reopen and finds new Claude and Astra models across providers',async()=>{
   let available=models
   const m=await ready(()=>json({...BINDING,models:available,commands:[],thinking_levels:['medium']}))
