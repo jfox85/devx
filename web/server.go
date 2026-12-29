@@ -365,7 +365,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Prompt-first start needs the terminal service (to start the agent) and
 	// the SSE hub (to refresh the list as the session comes up).
 	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
-	mux.HandleFunc("GET /api/sessions/open", s.handleOpenSession)
+	mux.HandleFunc("POST /api/sessions/open", s.handleOpenSession)
 	mux.HandleFunc("POST /api/sessions/start", s.handleStartSession)
 	mux.HandleFunc("POST /api/sessions/flag", s.handleFlagSession)
 	mux.HandleFunc("DELETE /api/sessions/flag", s.handleUnflagSession)

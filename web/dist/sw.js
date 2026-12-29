@@ -1,4 +1,4 @@
-const CACHE = 'devx-static-v1'
+const CACHE = 'devx-static-v2'
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -12,10 +12,13 @@ self.addEventListener('activate', (event) => {
   )
 })
 
-function isCacheableStatic(url) {
+function isImmutableAsset(url) {
+  return url.origin === self.location.origin && url.pathname.startsWith('/assets/')
+}
+
+function isRevalidatedStatic(url) {
   if (url.origin !== self.location.origin) return false
   const p = url.pathname
-  if (p.startsWith('/assets/')) return true
   if (p.startsWith('/service-icons/')) return true
   return (
     p === '/HackNerdFontMono-Regular.ttf' ||
@@ -25,18 +28,73 @@ function isCacheableStatic(url) {
   )
 }
 
+function isCacheableResponse(url, res) {
+  if (!res || !res.ok || res.type !== 'basic') return false
+  const cacheControl = (res.headers.get('cache-control') || '').toLowerCase()
+  if (cacheControl.includes('no-store')) return false
+  const contentType = (res.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase()
+  if (!contentType || contentType === 'text/html') return false
+
+  const p = url.pathname.toLowerCase()
+  if (p.endsWith('.js') || p.endsWith('.mjs')) return contentType.includes('javascript')
+  if (p.endsWith('.css')) return contentType === 'text/css'
+  if (p.endsWith('.svg')) return contentType === 'image/svg+xml'
+  if (p.endsWith('.png')) return contentType === 'image/png'
+  if (p.endsWith('.ttf') || p.endsWith('.woff2')) {
+    return contentType.startsWith('font/') || contentType === 'application/octet-stream'
+  }
+  return true
+}
+
+function shouldEvictResponse(res) {
+  if (!res) return false
+  if (res.status === 404 || res.status === 410) return true
+  const contentType = (res.headers.get('content-type') || '').toLowerCase()
+  return contentType.includes('text/html')
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return
   const url = new URL(event.request.url)
-  if (!isCacheableStatic(url)) return
 
-  event.respondWith(
-    caches.open(CACHE).then(async (cache) => {
-      const cached = await cache.match(event.request)
-      if (cached) return cached
-      const res = await fetch(event.request)
-      if (res.ok) cache.put(event.request, res.clone())
-      return res
-    })
-  )
+  if (isImmutableAsset(url)) {
+    event.respondWith(
+      caches.open(CACHE).then(async (cache) => {
+        const cached = await cache.match(event.request)
+        if (cached) return cached
+        const res = await fetch(event.request)
+        if (isCacheableResponse(url, res)) {
+          await cache.put(event.request, res.clone())
+        }
+        return res
+      })
+    )
+    return
+  }
+
+  if (isRevalidatedStatic(url)) {
+    event.respondWith(
+      caches.open(CACHE).then(async (cache) => {
+        const cached = await cache.match(event.request)
+        if (cached) {
+          const revalidate = fetch(event.request, { cache: 'no-cache' })
+            .then(async (fresh) => {
+              if (isCacheableResponse(url, fresh)) {
+                await cache.put(event.request, fresh.clone())
+              } else if (shouldEvictResponse(fresh)) {
+                await cache.delete(event.request)
+              }
+            })
+            .catch(() => {})
+          event.waitUntil(revalidate)
+          return cached
+        }
+        const res = await fetch(event.request)
+        if (isCacheableResponse(url, res)) {
+          await cache.put(event.request, res.clone())
+        }
+        return res
+      })
+    )
+  }
 })

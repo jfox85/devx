@@ -131,8 +131,8 @@ func TestOpenSessionPiChatCapabilitiesAndAck(t *testing.T) {
 
 	_, mux := newTestServerForAPI(t)
 	w := httptest.NewRecorder()
-	target := "/api/sessions/open?name=" + f.sess.Name + "&ack_attention=1&include_artifacts=1&include_capabilities=1&max_messages=40"
-	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+	body := `{"name":"` + f.sess.Name + `","ack_attention":true,"include_artifacts":true,"include_capabilities":true,"max_messages":40}`
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sessions/open", bytes.NewBufferString(body)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
@@ -175,7 +175,7 @@ func TestOpenSessionMissingWorktreeReturnsRepair(t *testing.T) {
 
 	_, mux := newTestServerForAPI(t)
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/sessions/open?name=gone", nil))
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sessions/open", bytes.NewBufferString(`{"name":"gone"}`)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
@@ -207,5 +207,57 @@ func TestTerminalActivitySingleStep(t *testing.T) {
 	w = serveServerRequest(t, s, http.MethodPost, "/api/terminal/activity", bytes.NewBufferString(body), true)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":true`) {
 		t.Fatalf("expected 200 recorded=true, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOpenSessionRejectsCrossOriginCookieAndGET(t *testing.T) {
+	setupEmptySessionStoreForTest(t)
+	store := &session.SessionStore{Sessions: map[string]*session.Session{
+		"s1": {Name: "s1", Branch: "main", Path: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()},
+	}, NumberedSlots: map[int]string{}}
+	if err := store.Overwrite(); err != nil {
+		t.Fatal(err)
+	}
+	oldOut := execTmuxOutput
+	execTmuxOutput = func(args ...string) ([]byte, error) { return []byte("0\tpi\t1\n"), nil }
+	t.Cleanup(func() { execTmuxOutput = oldOut })
+
+	s, mux := newTestServerForAPI(t)
+	handler := authMiddleware(s.token, mux)
+
+	// GET must be rejected (404 via /api/ catch-all) so cookies cannot trigger side effects on GET.
+	reqGet := httptest.NewRequest(http.MethodGet, "http://localhost:7777/api/sessions/open?name=s1", nil)
+	reqGet.Host = "localhost:7777"
+	reqGet.AddCookie(&http.Cookie{Name: "devx_token", Value: s.token})
+	wGet := httptest.NewRecorder()
+	handler.ServeHTTP(wGet, reqGet)
+	if wGet.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for GET /api/sessions/open, got %d: %s", wGet.Code, wGet.Body.String())
+	}
+
+	// Cookie-authenticated POST without matching Origin must be rejected (403).
+	for _, origin := range []string{"", "http://localhost:9999"} {
+		req := httptest.NewRequest(http.MethodPost, "http://localhost:7777/api/sessions/open", bytes.NewBufferString(`{"name":"s1"}`))
+		req.Host = "localhost:7777"
+		req.AddCookie(&http.Cookie{Name: "devx_token", Value: s.token})
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for Origin=%q, got %d: %s", origin, w.Code, w.Body.String())
+		}
+	}
+
+	// Cookie-authenticated POST with matching Origin must succeed (200).
+	reqOK := httptest.NewRequest(http.MethodPost, "http://localhost:7777/api/sessions/open", bytes.NewBufferString(`{"name":"s1"}`))
+	reqOK.Host = "localhost:7777"
+	reqOK.Header.Set("Origin", "http://localhost:7777")
+	reqOK.AddCookie(&http.Cookie{Name: "devx_token", Value: s.token})
+	wOK := httptest.NewRecorder()
+	handler.ServeHTTP(wOK, reqOK)
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-origin POST /api/sessions/open, got %d: %s", wOK.Code, wOK.Body.String())
 	}
 }

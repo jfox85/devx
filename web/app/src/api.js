@@ -56,13 +56,13 @@ export async function getBootstrap() {
 }
 
 export async function openSession(sessionName, { preferredWindow = null, maxMessages = 40, ackAttention = false, includeArtifacts = true, includeCapabilities = true, signal } = {}) {
-  const params = new URLSearchParams({ name: sessionName })
-  if (preferredWindow != null && !Number.isNaN(preferredWindow)) params.set('preferred_window', String(preferredWindow))
-  if (maxMessages) params.set('max_messages', String(maxMessages))
-  if (ackAttention) params.set('ack_attention', '1')
-  if (includeArtifacts) params.set('include_artifacts', '1')
-  if (includeCapabilities) params.set('include_capabilities', '1')
-  const res = await apiFetch('/sessions/open?' + params.toString(), { signal })
+  const body = { name: sessionName }
+  if (preferredWindow != null && !Number.isNaN(preferredWindow)) body.preferred_window = Number(preferredWindow)
+  if (maxMessages) body.max_messages = Number(maxMessages)
+  if (ackAttention) body.ack_attention = true
+  if (includeArtifacts) body.include_artifacts = true
+  if (includeCapabilities) body.include_capabilities = true
+  const res = await apiFetch('/sessions/open', { method: 'POST', body: JSON.stringify(body), signal })
   if (!res.ok) return null
   const data = await res.json().catch(() => null)
   if (!data || !(data.protocol >= 1) || (!Array.isArray(data.windows) && !data.repair)) {

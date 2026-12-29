@@ -10,13 +10,25 @@ import (
 	"github.com/jfox85/devx/session"
 )
 
+type directOpenRequest struct {
+	Name                string `json:"name"`
+	PreferredWindow     *int   `json:"preferred_window,omitempty"`
+	MaxMessages         int    `json:"max_messages,omitempty"`
+	AckAttention        bool   `json:"ack_attention,omitempty"`
+	IncludeCapabilities bool   `json:"include_capabilities,omitempty"`
+	IncludeArtifacts    bool   `json:"include_artifacts,omitempty"`
+}
+
 func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	name := r.URL.Query().Get("name")
-	if name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name query param required"})
+	var in directOpenRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || dec.Decode(&struct{}{}) != io.EOF || in.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
+	name := in.Name
 	if !requireValidSession(w, name) {
 		return
 	}
@@ -36,7 +48,7 @@ func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 		"session":  name,
 	}
 
-	if r.URL.Query().Get("ack_attention") == "1" && sess.AttentionFlag {
+	if in.AckAttention && sess.AttentionFlag {
 		stillFlagged, ackErr := session.AcknowledgeAttention(name)
 		if ackErr == nil {
 			invalidateSessionListCache()
@@ -54,27 +66,29 @@ func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	windows := listSessionWindows(name)
-	if prefRaw := r.URL.Query().Get("preferred_window"); prefRaw != "" {
-		if prefIdx, parseErr := strconv.Atoi(prefRaw); parseErr == nil && prefIdx >= 0 {
-			for _, win := range windows {
-				if win.Index == prefIdx {
-					if !win.Active {
-						if execTmuxRun("select-window", "-t", exactTmuxWindowTarget(name, strconv.Itoa(prefIdx))) == nil {
-							for i := range windows {
-								windows[i].Active = windows[i].Index == prefIdx
-							}
+	if in.PreferredWindow != nil && *in.PreferredWindow >= 0 {
+		prefIdx := *in.PreferredWindow
+		for _, win := range windows {
+			if win.Index == prefIdx {
+				if !win.Active {
+					if execTmuxRun("select-window", "-t", exactTmuxWindowTarget(name, strconv.Itoa(prefIdx))) == nil {
+						for i := range windows {
+							windows[i].Active = windows[i].Index == prefIdx
 						}
 					}
-					break
 				}
+				break
 			}
 		}
 	}
 	resp["windows"] = windows
 
-	maxMessages := parsePiChatMaxMessages(r.URL.Query().Get("max_messages"))
-	includeCaps := r.URL.Query().Get("include_capabilities") == "1"
-	includeArtifacts := r.URL.Query().Get("include_artifacts") == "1"
+	maxMessages := 0
+	if in.MaxMessages > 0 {
+		maxMessages = parsePiChatMaxMessages(strconv.Itoa(in.MaxMessages))
+	}
+	includeCaps := in.IncludeCapabilities
+	includeArtifacts := in.IncludeArtifacts
 
 	activeIdx := -1
 	for _, win := range windows {
