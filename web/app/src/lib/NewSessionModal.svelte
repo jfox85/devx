@@ -1,6 +1,6 @@
 <!-- web/app/src/lib/NewSessionModal.svelte -->
 <script>
-  import { onMount, createEventDispatcher, tick } from 'svelte'
+  import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte'
   import { createSession, startSession, getSettings, getTidyPlan, listModels, listProjects } from '../api.js'
   import { trapTab } from './focusTrap.js'
   import { portal } from './portal.js'
@@ -12,6 +12,8 @@
   import { providerLabel } from './chat/providerNames.js'
   import { providerLogo } from './chat/providerLogos.js'
   import { agentHotkeyIndex, filterProjects } from './projectFilter.js'
+  import { attachmentPayload, prepareAttachment, validateAttachments } from './chat/chatAttachments.js'
+  import { DESKTOP_EVENTS, claimFiles, clipboardImageFile, fileFromBase64, isDesktop } from './desktopBridge.js'
 
   const dispatch = createEventDispatcher()
 
@@ -19,7 +21,8 @@
   const YOLO_KEY = 'devx_agent_yolo'
 
   // What the box opens with: a handoff to review, or a failed start being
-  // retried. { prompt, project, agent, model, target, name, title, handoff }
+  // retried. { prompt, project, agent, model, target, name, title, handoff,
+  // files, fileCount }
   export let initial = {}
   export let managedStart = null
   export let preferredWorker = ''
@@ -107,7 +110,14 @@
   let yolo = localStorage.getItem(YOLO_KEY) === '1'
   let projectsLoading = true
   let projectLoadError = ''
-  let error = ''
+  // Images and text files sent along with the prompt, with the same limits as
+  // in an open chat. Their contents do not survive a page reload.
+  let files = initial.files || []
+  let preparing = 0
+  let photoInput, cameraInput, fileInput
+  let addOpen = false
+  let addButton
+  let error = initial.fileCount > files.length ? 'The attached files were lost when the page reloaded. Add them again.' : ''
   let loading = false
   let progress = []
   let nameInputEl
@@ -197,9 +207,123 @@
     const alias = project
     const started = await startSession(text, alias, { name: branch || undefined })
     dispatch('started', { ...started, prompt: text, project: alias, open: true, aside: true, again: { prompt: text, project: alias, name: branch } })
-    if (hasPrompt || name.trim()) reviewStarted = started.display_name || started.name
+    if (hasPrompt || files.length || name.trim()) reviewStarted = started.display_name || started.name
     else dismiss()
   }
+
+  // A start on a managed worker sends text only. Say so rather than drop files.
+  const NO_MANAGED_FILES = 'Files cannot be sent with a new session on a managed worker yet. Add them in the session once it is open.'
+  // Files are not taken while a start is under way or waiting to be confirmed,
+  // or behind a dialog opened from this box. An error set then would also take
+  // away the button that confirms a managed start.
+  const filesPaused = () => loading || !!prepared || !!createdID || !!submission || tidyOpen || modelPickerOpen
+  async function addFiles(list) {
+    const chosen = Array.from(list || [])
+    if (!chosen.length || filesPaused()) return
+    if (managedStart) { error = NO_MANAGED_FILES; return }
+    error = ''
+    preparing += chosen.length
+    const failures = new Set()
+    for (const file of chosen) {
+      try {
+        const added = await prepareAttachment(file)
+        // Read after the wait: another add or a removal may have changed it.
+        const next = [...files, added]
+        const problem = validateAttachments(next)
+        if (problem) failures.add(problem)
+        else files = next
+      } catch (e) {
+        failures.add(e.message || 'Could not add this file.')
+      } finally {
+        preparing--
+      }
+    }
+    // Added to what is there: a drop the desktop app refused may be shown.
+    if (failures.size) error = [...new Set([error, ...failures])].filter(Boolean).join(' ')
+  }
+  function removeFile(id) {
+    files = files.filter(file => file.id !== id)
+    promptEl?.focus()
+  }
+  // The picker opens over the page; focus waits on the plus button, since the
+  // option that was clicked is gone.
+  function pickFrom(input) {
+    input?.click()
+    closeAdd()
+  }
+  function closeAdd() {
+    addOpen = false
+    addButton?.focus()
+  }
+  function chooseFiles(e) {
+    const chosen = Array.from(e.currentTarget.files || [])
+    e.currentTarget.value = '' // so the same file can be chosen again
+    addFiles(chosen)
+  }
+  // WKWebView leaves images out of the paste event, so ask the host. It counts
+  // as a file being read, so a start waits for it.
+  async function pasteFromDesktop() {
+    if (filesPaused()) return
+    if (managedStart) { error = NO_MANAGED_FILES; return }
+    preparing++
+    try {
+      const file = await clipboardImageFile()
+      if (file) await addFiles([file])
+    } catch {
+      error = 'Could not read the image on the clipboard.'
+    } finally {
+      preparing--
+    }
+  }
+  // On window, because a paste with no text field focused fires at the body.
+  // The page's own handler leaves pastes alone while this box is open.
+  function handlePaste(e) {
+    const pasted = Array.from(e.clipboardData?.files || [])
+    if (pasted.length) {
+      e.preventDefault()
+      addFiles(pasted)
+    } else if (isDesktop() && !e.clipboardData?.getData('text/plain')) {
+      e.preventDefault()
+      pasteFromDesktop()
+    }
+  }
+  const dragsFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files')
+  function handleDragOver(e) { if (dragsFiles(e)) e.preventDefault() }
+  function handleDrop(e) {
+    if (!dragsFiles(e)) return // dragged text goes into the field as usual
+    e.preventDefault()
+    addFiles(e.dataTransfer.files)
+  }
+  // The desktop app reports file drops and its Paste Image menu item on
+  // window. The claim keeps them from the session behind this box.
+  function handleDesktopDrop(e) {
+    if (filesPaused()) return
+    const dropped = []
+    let unreadable = false
+    for (const payload of Array.isArray(e.detail) ? e.detail : []) {
+      try { dropped.push(fileFromBase64(payload)) } catch { unreadable = true }
+    }
+    addFiles(dropped)
+    if (unreadable) error = 'Could not read a dropped file.'
+  }
+  function handleDesktopDropRejected() {
+    if (filesPaused()) return
+    // The desktop app hands over dropped images only.
+    error = managedStart ? NO_MANAGED_FILES : "Couldn't add a dropped file. Only images can be dropped in the desktop app; add text files with the plus button."
+  }
+  function handleDesktopPasteImage() {
+    pasteFromDesktop()
+  }
+  const releaseFiles = claimFiles()
+  window.addEventListener('devx:pasteImage', handleDesktopPasteImage)
+  window.addEventListener(DESKTOP_EVENTS.fileDrop, handleDesktopDrop)
+  window.addEventListener(DESKTOP_EVENTS.fileDropRejected, handleDesktopDropRejected)
+  onDestroy(() => {
+    releaseFiles()
+    window.removeEventListener('devx:pasteImage', handleDesktopPasteImage)
+    window.removeEventListener(DESKTOP_EVENTS.fileDrop, handleDesktopDrop)
+    window.removeEventListener(DESKTOP_EVENTS.fileDropRejected, handleDesktopDropRejected)
+  })
 
   function openModelPicker() {
     pickedModel = model || defaultModel
@@ -336,16 +460,21 @@
   })
 
   $: hasPrompt = prompt.trim() !== ''
-  $: emptySession = !hasPrompt && name.trim() !== ''
+  $: emptySession = !hasPrompt && !files.length && name.trim() !== ''
 
   // With a prompt, the server names the session from it, creates it, starts
   // the agent and sends the prompt; the dialog closes at once and the list
   // shows the session starting. open=false leaves it running in the background.
   // With only a branch name it creates an empty session, as before.
   async function handleSubmit(open = true) {
-    if (loading || createdID && error) return
+    if (loading || preparing || createdID && error) return
     const text = prompt.trim()
     const branch = name.trim()
+    if (!text && files.length) {
+      error = 'Enter a prompt to go with the attached files.'
+      promptEl?.focus()
+      return
+    }
     if (!text && !branch) {
       error = 'Enter a prompt to start. A branch name alone creates an empty session.'
       promptEl?.focus()
@@ -368,9 +497,9 @@
     try {
       if (managedStart) return await submitManaged(text, branch, open, options)
       if (text) {
-        const started = await startSession(text, project || undefined, { ...options, name: branch || undefined, title: initial.title, handoff: initial.handoff })
+        const started = await startSession(text, project || undefined, { ...options, ...attachmentPayload(files), name: branch || undefined, title: initial.title, handoff: initial.handoff })
         rememberChoices()
-        const again = { prompt: text, project, agent: agentOverride, model, target: targetOverride, name: branch, title: initial.title, handoff: initial.handoff }
+        const again = { prompt: text, project, agent: agentOverride, model, target: targetOverride, name: branch, title: initial.title, handoff: initial.handoff, ...(files.length && { files, fileCount: files.length }) }
         dispatch('started', { ...started, prompt: text, project, open, again })
       } else {
         const created = await createSession(branch, project || undefined, { ...options, onProgress: (msgs) => { progress = msgs } })
@@ -428,7 +557,8 @@
   }
   function handleModalKeydown(e) {
     if (e.key === 'Escape') {
-      dismiss()
+      if (addOpen) closeAdd()
+      else dismiss()
       return
     }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -451,6 +581,7 @@
   }
 </script>
 
+<svelte:window on:paste={handlePaste} />
 <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
 <div
   bind:this={modalEl}
@@ -460,6 +591,8 @@
   on:pointerdown={event => { pressedBackdrop = event.target === event.currentTarget }}
   on:click|self={() => { if (pressedBackdrop) dismiss() }}
   on:keydown={handleModalKeydown}
+  on:dragover={handleDragOver}
+  on:drop={handleDrop}
 >
   <div class="w-full max-w-xl max-h-[90dvh] overflow-y-auto bg-[#0d1117] border border-[#1e2d4a] rounded-lg">
     <!-- Modal title bar -->
@@ -482,23 +615,61 @@
         <label for="session-prompt" class="block text-gray-200 text-lg font-sans font-semibold mb-2">
           {initial.handoff ? initial.title : 'What do you want to work on?'}
         </label>
-        <textarea
-          id="session-prompt"
-          bind:this={promptEl}
-          bind:value={prompt}
-          on:keydown={onPromptKeydown}
-          rows={initial.handoff ? 12 : 5}
-          aria-describedby="session-prompt-hint"
-          placeholder="Describe a task, a bug, or a question…"
-          class="
-            w-full bg-[#101a29] border border-[#34435b] focus:border-cyan-600 rounded-lg
-            text-gray-100 text-base lg:text-sm font-sans leading-relaxed px-3.5 py-3
-            outline-none transition-colors placeholder-gray-500 resize-y min-h-28
-          "
-        ></textarea>
+        <div class="bg-[#101a29] border border-[#34435b] focus-within:border-cyan-600 rounded-lg transition-colors">
+          <textarea
+            id="session-prompt"
+            bind:this={promptEl}
+            bind:value={prompt}
+            on:keydown={onPromptKeydown}
+            rows={initial.handoff ? 12 : 5}
+            aria-describedby="session-prompt-hint"
+            placeholder="Describe a task, a bug, or a question…"
+            class="
+              block w-full bg-transparent
+              text-gray-100 text-base lg:text-sm font-sans leading-relaxed px-3.5 pt-3 pb-1
+              outline-none placeholder-gray-500 resize-y min-h-28
+            "
+          ></textarea>
+          {#if !managedStart}
+          <div class="flex items-center gap-1 px-1 pb-1">
+            <button
+              type="button"
+              id="session-attach"
+              bind:this={addButton}
+              aria-label="Add photos or files"
+              title="Add photos or files"
+              aria-expanded={addOpen}
+              on:click={() => { addOpen = !addOpen }}
+              class="shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="w-5 h-5"><path d="M12 4v16M4 12h16" /></svg></button>
+            {#if addOpen}
+              <div role="group" aria-label="Add to prompt" class="flex flex-wrap gap-1.5">
+                {#each [['Photo library', () => photoInput], ['Take photo', () => cameraInput], ['Choose file', () => fileInput]] as [label, input]}
+                  <button type="button" on:click={() => pickFrom(input())} class="min-h-11 lg:min-h-8 px-2.5 rounded-lg border border-white/10 text-[12px] font-sans text-gray-300 hover:text-white hover:bg-white/5">{label}</button>
+                {/each}
+              </div>
+            {/if}
+            <span role="status" class="text-gray-500 text-[11px] font-sans">{preparing ? 'Reading files…' : ''}</span>
+          </div>
+          {/if}
+        </div>
+        <input id="session-photos" bind:this={photoInput} type="file" multiple class="hidden" aria-label="Choose images" accept="image/png,image/jpeg,image/gif,image/webp" on:change={chooseFiles} />
+        <input id="session-camera" bind:this={cameraInput} type="file" capture="environment" class="hidden" aria-label="Take a photo" accept="image/*" on:change={chooseFiles} />
+        <input id="session-files" bind:this={fileInput} type="file" multiple class="hidden" aria-label="Choose files" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.csv,.log,.yaml,.yml" on:change={chooseFiles} />
         <p id="session-prompt-hint" class="mt-1 text-gray-500 text-[11px] font-sans">
           The agent starts on this.{initial.handoff ? '' : ' The session is named from it.'} <span class="hidden lg:inline">Shift+Enter adds a line.</span>
         </p>
+        {#if files.length}
+          <ul aria-label="Attached files" class="mt-2 flex flex-wrap gap-2">
+            {#each files as file (file.id)}
+              <li class="flex items-center gap-2 max-w-full rounded-lg bg-[#141b2b] pl-2 text-[12px] font-sans text-gray-300">
+                {#if file.kind === 'image'}<img src={`data:${file.mimeType};base64,${file.data}`} alt="" class="w-9 h-9 my-1 rounded object-cover" />{/if}
+                <span class="min-w-0 max-w-[11rem] truncate" title={file.name}>{file.name}</span>
+                <button type="button" aria-label={`Remove ${file.name}`} disabled={loading} on:click={() => removeFile(file.id)} class="shrink-0 min-w-11 min-h-11 text-gray-500 hover:text-gray-200">×</button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
 
       {#if managedStart}
@@ -780,7 +951,7 @@
         {#if !prepared}
         <button
           type="button"
-          disabled={loading || !hasPrompt}
+          disabled={loading || preparing > 0 || !hasPrompt}
           title="Start it and stay where you are (Cmd/Ctrl+Enter)"
           on:click={() => handleSubmit(false)}
           class="flex-1 border border-[#2d3c51] hover:border-[#405572] text-gray-300 hover:text-white py-2 min-h-11 lg:min-h-0 text-xs font-mono transition-colors disabled:opacity-40 rounded-md"
@@ -788,7 +959,7 @@
         {/if}
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || preparing > 0}
           class="flex-1 bg-cyan-400 hover:bg-cyan-300 text-[#06222b] py-2 min-h-11 lg:min-h-0 text-xs font-mono font-bold transition-colors disabled:opacity-40 rounded-md"
         >{loading ? 'starting...' : prepared ? 'confirm start' : boat && hasPrompt ? (workers[worker]?.fresh ? 'start Boat VM and send' : 'start on Boat and send') : workers[worker]?.fresh ? 'create Boat VM' : emptySession ? 'create empty session' : managedStart ? 'review startup' : 'start'}</button>
         {/if}

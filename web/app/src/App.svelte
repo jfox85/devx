@@ -15,7 +15,7 @@
   import ShareTarget from './lib/ShareTarget.svelte'
   import AskApprovalModal from './lib/AskApprovalModal.svelte'
   import UsageDetailModal from './lib/usage/UsageDetailModal.svelte'
-  import { DESKTOP_EVENTS, isDesktop } from './lib/desktopBridge.js'
+  import { DESKTOP_EVENTS, isDesktop, filesClaimed } from './lib/desktopBridge.js'
 
   // view is only used on mobile to toggle between sessions and terminal.
   // On desktop, both panels are always visible.
@@ -112,7 +112,7 @@
   // Desktop "Paste Image" accelerator (Cmd/Ctrl+Shift+V): pull the clipboard
   // image from the native host even while the cross-origin terminal iframe has
   // focus, where a normal paste event never reaches the SPA.
-  const pasteImageHandler = () => terminalComponent?.handleDesktopClipboardPaste?.()
+  const pasteImageHandler = () => !filesClaimed() && terminalComponent?.handleDesktopClipboardPaste?.()
 
   onMount(() => {
     window.addEventListener('pointerdown',claimKeyboardFocus,true)
@@ -358,7 +358,7 @@
   // iframe has focus is handled by the bridge script injected into the ttyd
   // page, which forwards to Terminal.svelte via postMessage.
   function handleGlobalPaste(e) {
-    if(e.defaultPrevented)return
+    if(e.defaultPrevented || filesClaimed())return
     if (!activeSession || !terminalComponent) return
     for (const item of (e.clipboardData?.items || [])) {
       if (item.kind === 'file' && item.type.startsWith('image/')) {
@@ -380,7 +380,7 @@
   // before the DOM drop event fires. Decoding lives in the terminal component
   // so there is a single base64→File path shared with clipboard paste.
   function handleDesktopFileDrop(e) {
-    if (!activeSession || !terminalComponent) return
+    if (filesClaimed() || !activeSession || !terminalComponent) return
     const payloads = Array.isArray(e.detail) ? e.detail : []
     // Decode per-payload so one malformed entry can't abort the whole drop.
     const files = []
@@ -396,7 +396,7 @@
   // or unsupported type) — including partial multi-drops where others uploaded.
   // Surface it through the terminal's upload error toast.
   function handleDesktopFileDropRejected(e) {
-    if (!activeSession || !terminalComponent) return
+    if (filesClaimed() || !activeSession || !terminalComponent) return
     const names = Array.isArray(e.detail) ? e.detail : []
     const detail = names.length === 1 ? names[0] : `${names.length} files`
     terminalComponent.showUploadError(`Couldn't add ${detail}: unsupported, too large, or unreadable`)
