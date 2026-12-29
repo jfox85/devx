@@ -104,6 +104,8 @@ directory; project files cannot select executable update code.
   default `al` CLI profile. Credentials stay on the host; previews are limited
   to 32 MB and use pinned revisions. HTML scripts and external resources are
   blocked, so interactive reports or remotely hosted images may be incomplete.
+- **Last response ↑** appears when the start of the newest agent response is
+  above the visible area, and jumps to it. **Jump to latest ↓** returns to the end.
 - Select model and thinking level from session settings.
 - Add images and text files with the attachment picker or paste/drop. Images
   require a model supporting image input: PNG/JPEG/GIF/WebP, up to four images,
