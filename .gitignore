@@ -26,3 +26,9 @@ web/dist/
 .DS_Store
 .playwright-mcp/
 .gstack/
+
+__pycache__/
+*.pyc
+.boat-test/
+
+/web/pilot-dist/

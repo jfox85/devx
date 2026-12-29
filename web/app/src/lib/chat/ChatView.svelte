@@ -10,7 +10,7 @@
   import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
   import LibraryGallery from '../artifacts/LibraryGallery.svelte'
   import TableScroll from './TableScroll.svelte'
-  import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
+  import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
@@ -47,7 +47,7 @@
   // Local files linked from a reply (file:///…), previewed through the chat
   // file endpoint. localViewer = {items, id} while that viewer is open.
   let localViewer = null
-  $: localFileQuery = s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
+  $: localFileQuery = !deps.managed && s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
   function replyFiles(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
   function openLocalFile(items,id){if(!items.length)return;localViewer={items,id};onViewerOpened()}
   // An inline chip opens the reply's whole file set, so prev/next work as in
@@ -61,11 +61,11 @@
   function closeLocalFile(){if(!localViewer)return;localViewer=null;onViewerClosed()}
   let artifactOrigin = '', artifactTimer
   async function refreshArtifacts() {
-    if (artifactsLoading || disposed || document.visibilityState === 'hidden') return
+    if ((deps.managed && (!deps.listArtifacts || artifactViewerID)) || artifactsLoading || disposed || document.visibilityState === 'hidden') return
     artifactsLoading = true
     try {
-      const listed = await listArtifacts(sessionName)
-      if (!disposed) artifacts = listed
+      const listed = await (deps.listArtifacts || listArtifacts)(sessionName)
+      if (!disposed && !(deps.managed && artifactViewerID)) artifacts = listed
     } catch { /* Keep the last gallery available during reconnect. */ }
     finally { artifactsLoading = false }
   }
@@ -92,7 +92,7 @@
   function openChatArtifact(artifact) {
     artifactViewerID = artifact.id
     onViewerOpened()
-    markArtifactsSeen(sessionName).catch(() => {})
+    if (!deps.managed) markArtifactsSeen(sessionName).catch(() => {})
   }
   export function closeViewer() { artifactViewerID = null; localViewer = null; libraryCloseNonce++ }
   function closeChatArtifact() {
@@ -143,7 +143,12 @@
     if(next.size>256)next.delete(next.values().next().value)
     if(failed)failedLinkIcons=next;else loadedLinkIcons=next
   }
-  function presentedLink(token){return linkPresentation(token)||{href:safeHref(token.href),label:token.text}}
+  function presentedLink(token) {
+    const link = linkPresentation(token) || {href:safeHref(token.href),label:token.text}
+    if (!deps.managed) return link
+    // Keep the pilot on its own asset prefix and avoid third-party icon requests.
+    return {...link, iconURL:link.iconURL?.startsWith('/service-icons/') ? '/pilot'+link.iconURL : null}
+  }
   let historyNotice=''
   let promptHistoryOpen=false, promptHistoryElement, promptHistoryFilter='', promptHistoryClearArmed=false, historyCaret=null
   $: promptHistoryEntries=(s.promptHistory || []).map((entry,index)=>({...entry,index,time:promptTime(entry.at)})).filter(entry=>entry.text.toLowerCase().includes(promptHistoryFilter.toLowerCase()))
@@ -224,9 +229,14 @@
     ? 'Waiting for a live connection'
     : waiting ? (inlineQuestion ? 'Answer the question above to continue' : 'Answer '+agentLabel+' in the terminal first')
     : preparing ? 'Preparing attachments…'
+    : s.pending?.status==='unknown' ? 'Resolve the previous message first'
+    : s.tooLong ? 'Message is over 64 KiB'
+    : s.busyReason==='command' ? 'Commands are available when '+agentLabel+' is idle'
+    : s.busyReason==='stopping' ? agentLabel+' is stopping. Queue the message, or wait a moment.'
+    : s.busyReason==='switching' ? agentLabel+' is applying a change…'
+    : running && !isPi && queueInsteadOfStop && s.delivery==='steer' ? agentLabel+' sees this after its current tool call'
     : running ? (flags.queue ? 'Queue a follow-up or redirect '+agentLabel+' now.' : agentLabel+' is working')
     : s.pending ? 'Resolve the previous message first'
-    : s.tooLong ? 'Message is over 64 KiB'
     : s.promptHistoryIndex>=0 ? 'History '+(s.promptHistoryIndex+1)+' of '+(s.promptHistory?.length || 0)+' · Esc restores your draft' : ''
 
   // Keep the view pinned to the newest message unless the reader scrolled up.
@@ -296,8 +306,10 @@
     stickToBottom = true
     const sending = $chat.draft
     const from = sessionName
-    const accepted = await chat.send()
-    if (accepted) undeliveredPrompts.sent(from, sending)
+    const key = promptKey()
+    const store = promptStore()
+    const accepted = next === true ? await chat.send({waitForAcceptance:true}) : await chat.send()
+    if (accepted && key) store.sent(key, sending)
     // Move on only once Pi has taken the message; if it did not, stay here so
     // the owner sees why.
     if (next === true && accepted && !disposed) { onSendNext(from); return }
@@ -390,25 +402,35 @@
   // A handed-back prompt DevX could not confirm may already be in Pi's queue
   // or conversation: say so before the owner sends it again.
   let undeliveredWarning = false
+  const promptKey = () => deps.managed ? deps.promptKey : sessionName
+  const promptStore = () => deps.managed ? managedPrompts : undeliveredPrompts
   function takeUndelivered() {
-    if ($chat.binding && undeliveredPrompts.takeBack(sessionName, $chat.draft)) {
+    const key = promptKey()
+    const store = promptStore()
+    if (!key) return
+    if ($chat.binding && store.takeBack(key, $chat.draft)) {
       chat.setDraft('')
       undeliveredWarning = false
       tick().then(autoGrow)
       return
     }
-    const waiting = undeliveredPrompts.get(sessionName)
-    if (!waiting || !$chat.binding || $chat.draft) return
-    undeliveredWarning = undeliveredPrompts.unconfirmed(sessionName)
-    chat.setDraft(waiting)
-    undeliveredPrompts.clear(sessionName)
+    const waiting = store.get(key)
+    if (!waiting || !$chat.binding || $chat.pending) return
+    if ($chat.draft && $chat.draft !== waiting) return
+    undeliveredWarning = store.unconfirmed(key)
+    if (!$chat.draft) chat.setDraft(waiting)
+    store.clear(key)
     tick().then(autoGrow)
   }
-  const handleUndelivered = event => { if (event.detail?.name === sessionName) takeUndelivered() }
+  const handleUndelivered = event => { if (event.detail?.name === promptKey()) takeUndelivered() }
   // Once when the chat is first ready, then only on the event: re-running on
   // every change would refill the box the moment the owner sends or clears it.
   let tookOnBinding = false
-  $: if ($chat.binding && !tookOnBinding) { tookOnBinding = true; takeUndelivered() }
+  $: if ($chat.binding && !tookOnBinding) {
+    tookOnBinding = true
+    // Wait for the editor to mount before writing to its controller.
+    tick().then(() => { if (!disposed) takeUndelivered() })
+  }
   function chooseFiles(event){const files=Array.from(event.currentTarget.files || []);event.currentTarget.value='';actionsOpen=false;addFiles(files)}
   function handlePaste(event){
     const files=Array.from(event.clipboardData?.files || [])
@@ -561,14 +583,14 @@
 <svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
 {#snippet artifactCard(artifact)}
-  <button type="button" class="chat-artifact-card" title={new URL(artifact.url,artifactOrigin).href} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
+  <button type="button" class="chat-artifact-card" title={new URL(artifact.linkURL || artifact.url,artifactOrigin).href} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
     <ArtifactThumbnail {artifact} compact />
     <span class="chat-artifact-caption"><span class="truncate font-medium">{artifact.title}</span><span class="text-[11px] text-gray-400 truncate">{artifact.file?.split('/').pop() || artifact.type}</span></span>
   </button>
 {/snippet}
 
 {#snippet messageArtifactCards(text,user=false,streaming=false)}
-  {#if !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
+  {#if !deps.managed && !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
   {@const files=!user && !streaming ? replyFiles(text) : []}
@@ -592,6 +614,8 @@
   {@const artifact=artifactForHref(token.href,artifacts,artifactOrigin)}
   {#if artifact}
     <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title={new URL(token.href,artifactOrigin).href} on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
+  {:else if deps.managed && link.href?.startsWith('/sessions/')}
+    <button type="button" class="chat-link" on:click={deps.openFiles}>{link.label} · Files</button>
   {:else if link.href}
     <a href={link.href} title={link.href} target="_blank" rel="noopener noreferrer nofollow" class="chat-link">
       <span class="chat-link-icon" aria-hidden="true">
@@ -980,10 +1004,10 @@
   {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure {agentLabel} finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
   {#if flags.queue_edit && (followups.length || queueEdit)}
     <section aria-label="Queued messages" class="shrink-0 px-4 py-2 border-t border-white/10 text-[13px] max-h-[45vh] overflow-auto">
+      {#if snap.queue_paused}<div class="flex items-center gap-3"><span role="status" class="text-amber-200">Queue paused</span><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/15 disabled:opacity-40" disabled={!s.connected || !!s.controlPending || (!isPi && running)} on:click={()=>chat.resumeQueue()}>Resume queue</button></div>{/if}
       <details bind:open={queueOpen}>
-        <summary class="min-h-[44px] flex items-center justify-between cursor-pointer"><span>Queued messages ({followups.length})</span><span class="text-gray-400">{snap.queue_paused?'Paused':'After this turn'} ▾</span></summary>
-        <p class="text-gray-400 pb-2">Follow-ups wait here until Pi is ready. You can edit them before they start. Stopping Pi also pauses this queue.</p>
-        {#if snap.queue_paused}<div class="flex items-center gap-3 mb-2"><span role="status">Queue paused</span><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/15" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.resumeQueue()}>Resume queue</button></div>{/if}
+        <summary class="min-h-[44px] flex items-center justify-between cursor-pointer"><span>Queued messages ({followups.length})</span><span class={snap.queue_paused?'text-amber-200':'text-gray-400'}>{snap.queue_paused?'Paused':'After this turn'} ▾</span></summary>
+        <p class="text-gray-400 pb-2">Follow-ups wait here until {agentLabel} is ready. You can edit them before they start. Stopping {agentLabel} also pauses this queue.</p>
         {#each followups as queued,index (queued.id)}
           <article aria-label={'Queued message '+(index+1)} class="py-3 border-t border-white/10">
             <p class="text-gray-400">{index+1} · {queued.status==='queued'?'Queued':queued.status==='dispatching'?'Starting · cannot edit':'Delivery uncertain · check Terminal'}</p>
@@ -1010,7 +1034,7 @@
       {/if}
     </section>
   {/if}
-  {#if snap?.queue_error}<p role="alert" class="shrink-0 px-4 py-2 text-[13px] text-amber-200">{snap.queue_error} Check Terminal before repeating an uncertain message.</p>{/if}
+  {#if snap?.queue_error}<p role="alert" class="shrink-0 px-4 py-2 text-[13px] text-amber-200">{snap.queue_error}{isPi ? ' Check Terminal before repeating an uncertain message.' : ''}</p>{/if}
   {#if snap?.native_pending}<p class="shrink-0 px-4 py-2 text-[13px] text-gray-400">Pi also has pending input. Manage messages queued in Terminal there.</p>{/if}
   {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Redirect delivery ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'}</span><br />{queued.text}</p>{/each}</details>{/if}
   {#if s.attachments.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each s.attachments as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
@@ -1045,7 +1069,7 @@
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
-  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400">While Pi works</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300" disabled={!s.canStop} on:click={()=>chat.stop()}>Stop</button></div>{/if}
+  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400 shrink-0">While working</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300 disabled:opacity-40" disabled={!s.canStop} on:click={()=>chat.stop()}>{s.stopping?'Stopping…':'Stop'}</button></div>{/if}
 
   <!-- Composer -->
   <form

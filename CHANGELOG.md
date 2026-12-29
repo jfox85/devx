@@ -6,6 +6,33 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Managed agents over MCP
+- `pi_start_task` can start Antigravity as well as Pi. The harness follows
+  from the model: Gemini models run in Antigravity, others in Pi.
+- **Changed:** a Gemini model from a Pi provider now starts Antigravity
+  instead of Pi, and `pi_send` refuses to switch a Pi agent to Gemini.
+- New `pi_list_models` tool lists each harness and its models.
+- `host: "boat"` starts Pi on a boat.dev VM when `pi_mcp.boat` names a DevX
+  manager with agent access. `pi_finish_host` stops the VM.
+- Agents stopped at an Antigravity permission prompt report `needs_human`.
+  `pi_mcp.agy_args` sets extra `agy acp` arguments.
+
+### Go package cleanup
+
+- **Breaking for Go importers.** Removed unused helpers from the CLI's
+  supporting packages. For tmux handoff, use `target.EnsureTmuxSession`,
+  then `target.StartReadyTmuxSession` and call the returned waiter.
+  The blocking attach helpers and `session.LaunchTmuxSession` are gone.
+- Use `session.AllocatePorts` instead of `AllocatePortsLegacy` and
+  `session.RunCleanupCommandForShell` for trusted shell commands. The removed
+  `RunCleanupCommand` split arguments without shell evaluation.
+  `session.TerminateEditor` is now `ClearEditorPID` to describe its effect.
+- Also removed `session.AttachEditorToSession`, `session.IsEditorAvailable`,
+  `session.GetProjectRoot`, `tui.RunIfNoArgs`, `artifact.ReferencedAssets`,
+  `ask.Store.Approvals`, `piagent.WriteBridge`, `piagent.Tmux.HasSession`,
+  `target.BuildImage` and `update.UpdateAvailable`. CLI commands, HTTP routes
+  and stored session formats are unchanged.
+
 ### Sessions
 - **Changed default:** new session branches start from the latest default
   branch on origin, not from whatever the project folder has checked out.

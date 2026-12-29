@@ -62,9 +62,8 @@ function render(props = {}, handler = () => json({ request_id: 'req-1', state: '
       windowIndex: 0,
       initial: { available: true, binding: BINDING, snapshot: snapshot() },
       onTerminal,
-      deps: { fetch: fetchFn, EventSource: ES, localStorage: fakeStorage(), sessionStorage: fakeStorage(), uuid: () => 'req-1', logger: { warn() {} } },
       ...props,
-      deps: {fetch:fetchFn,EventSource:ES,localStorage:fakeStorage(),sessionStorage:fakeStorage(),uuid:()=> 'req-1',logger:{warn(){}},...props.deps},
+      deps: {listArtifacts:async()=>[],fetch:fetchFn,EventSource:ES,localStorage:fakeStorage(),sessionStorage:fakeStorage(),uuid:()=> 'req-1',logger:{warn(){}},...props.deps},
     },
   })
   flushSync()
@@ -86,6 +85,21 @@ function type(el, value) {
 describe('expanded ChatView', () => {
   const capabilities={commands:true,questions:true,queue:true,models:true,thinking:true,history:true,images:true,text_attachments:true}
   const catalog={...BINDING,commands:[{name:'help',description:'Help',native:true},{name:'editor',description:'Terminal editor',native:false}],models:[{provider:'faux',id:'one',name:'One'}],thinking_levels:['off','high']}
+  it('advances from the managed composer only after acceptance',async()=>{
+    const onSendNext = vi.fn()
+    const {target,ES,fetchFn}=render({
+      nextSession:{display_name:'Next · Boat'}, onSendNext,
+      deps:{managed:true,promptKey:'~Boat~session'}
+    },req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities}))
+    await flush()
+    type(byLabel(target,'Message Pi'),'continue')
+    byLabel(target,'Send, then open Next · Boat').click()
+    expect(onSendNext).not.toHaveBeenCalled()
+    await flush()
+    expect(onSendNext).toHaveBeenCalledWith('alpha')
+    expect(fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(1)
+  })
   it('offers slash commands and queues a busy message through an explicit delivery choice',async()=>{
     const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
     ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities,state:'running',run_id:'run'}));await flush()
@@ -110,7 +124,7 @@ describe('expanded ChatView', () => {
 })
 
 describe('Antigravity ChatView', () => {
-  const capabilities={commands:true,questions:true,queue:false,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
+  const capabilities={commands:true,questions:true,queue:true,queue_edit:true,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
   const catalog={...BINDING,agent_version:'Antigravity 1.6.0',commands:[{name:'mode',description:'Switch agent mode',native:true,source:'devx'}],models:[{provider:'agy',id:'gemini-4-neon-high',name:'Gemini 4 Neon (High)'}],thinking_levels:[]}
   it('labels the agent, answers a permission prompt and hides Pi-only controls',async()=>{
     const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
@@ -124,10 +138,43 @@ describe('Antigravity ChatView', () => {
     allow.click();flushSync()
     buttonByText(target,'Choose').click();await flush()
     expect(fetchFn.calls.find(call=>call.method==='POST').body).toMatchObject({action:'answer',prompt_id:'prompt-one',value:'Allow'})
-    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:3,capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}));await flush()
+  })
+  it('queues or redirects a message while agy works',async()=>{
+    const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    const running={agent:'agy',capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}
+    const sends=()=>fetchFn.calls.filter(call=>call.method==='POST').map(call=>[call.body.text,call.body.delivery])
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:3}));await flush()
     type(byLabel(target,'Message Antigravity'),'follow up')
-    // No follow-up queue for agy: a busy agent offers Stop, never Queue.
-    expect(buttonByText(target,'Queue')).toBeFalsy()
+    const delivery=byLabel(target,'Message delivery')
+    expect(delivery.closest('div').textContent).toContain('While working')
+    buttonByText(target,'Queue').click();await flush()
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:4,queued_followups:[{id:'queued-1',version:1,text:'follow up',status:'queued',image_count:0,text_attachment_count:0}]}));await flush()
+    expect(byLabel(target,'Queued messages').textContent).toContain('until Antigravity is ready')
+    type(byLabel(target,'Message Antigravity'),'change of plan')
+    const select=byLabel(target,'Message delivery')
+    select.value='steer';select.dispatchEvent(new Event('change',{bubbles:true}));flushSync()
+    buttonByText(target,'Redirect').click();await flush()
+    expect(sends()).toEqual([['follow up','followUp'],['change of plan','steer']])
+  })
+  it('offers only what Antigravity accepts while it works, and keeps Resume in view',async()=>{
+    const {target,ES}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    const running={agent:'agy',capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:3}));await flush()
+    type(byLabel(target,'Message Antigravity'),'/mode plan')
+    expect(target.querySelector('button.composer-send').disabled).toBe(true)
+    expect(target.textContent).toContain('Commands are available when Antigravity is idle')
+    type(byLabel(target,'Message Antigravity'),'change of plan')
+    const select=byLabel(target,'Message delivery')
+    select.value='steer';select.dispatchEvent(new Event('change',{bubbles:true}));flushSync()
+    expect(target.querySelector('button.composer-send').disabled).toBe(false)
+    buttonByText(target,'Stop').click();await flush()
+    expect(target.querySelector('button.composer-send').disabled).toBe(true)
+    const queued=[{id:'queued-1',version:1,text:'later',status:'queued',image_count:0,text_attachment_count:0}]
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:4,capabilities,state:'idle',queued_followups:queued,queue_paused:true,queue_error:'It was not sent.'}));await flush()
+    const resume=buttonByText(target,'Resume queue')
+    expect(resume.closest('details')).toBeNull()
+    expect(resume.disabled).toBe(false)
+    expect(target.textContent).not.toContain('Check Terminal before repeating')
   })
   it('turns local file links into previews and never into raw file:// hrefs',async()=>{
     const {target,ES}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
@@ -547,4 +594,21 @@ it('keeps the desktop native image-paste fallback when WebKit omits DOM files',a
   const m=render();await flush();const event=new Event('paste',{bubbles:true,cancelable:true});Object.defineProperty(event,'clipboardData',{value:{files:[],getData:()=>'',types:[]}})
   byLabel(m.target,'Message Pi').dispatchEvent(event);await flush();expect(native).toHaveBeenCalledOnce();expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
  }finally{delete window.__DEVX_DESKTOP;window.removeEventListener('devx:pasteImage',native)}
+})
+
+it('recovers only a matching worker draft with an explicit warning and no automatic send', async () => {
+  const {WorkerClient} = await import('../../pilot/worker.js')
+  const boat = new WorkerClient('Boat~si_one').deps(0)
+  const mac = new WorkerClient('Mac~si_one').deps(0)
+  const {managedPrompts} = await import(/* @vite-ignore */ resolve(here, '../undeliveredPrompt.js'))
+  const key = '~Boat~si_one'
+  managedPrompts.set(key, 'review task', {unconfirmed:true})
+  const other = render({deps:{managed:true, promptKey:mac.promptKey}})
+  const match = render({deps:{managed:true, promptKey:boat.promptKey}})
+  await flush()
+  expect(byLabel(other.target,'Message Pi').value).toBe('')
+  expect(byLabel(match.target,'Message Pi').value).toBe('review task')
+  expect(byLabel(match.target,'dismiss may-already-have-been-sent warning')).toBeTruthy()
+  expect(match.fetchFn.calls.filter(c => c.method==='POST')).toHaveLength(0)
+  expect(managedPrompts.get(key)).toBe('')
 })

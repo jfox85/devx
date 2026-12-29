@@ -8,9 +8,9 @@
 </script>
 
 <span class="artifact-thumbnail" class:compact aria-hidden="true">
-  {#if kind === 'image' && !failed}
+  {#if kind === 'image' && artifact.url && !failed}
     <img src={artifact.url} alt="" loading="lazy" decoding="async" on:error={() => failedURL = artifact.url} />
-  {:else if kind === 'video' && !failed}
+  {:else if kind === 'video' && artifact.url && !failed}
     <!-- svelte-ignore a11y_media_has_caption -->
     <video src={artifact.url} preload="metadata" muted playsinline tabindex="-1" on:error={() => failedURL = artifact.url}></video>
     <span class="play">▶</span>

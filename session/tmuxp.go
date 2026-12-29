@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,7 +20,8 @@ import (
 const DefaultTmuxMouse = "off"
 const DefaultTmuxHistoryLimit = 50000
 
-const tmuxpTemplate = `session_name: {{.Name}}
+// DefaultTmuxpTemplate is used by both config init and sessions with no custom template.
+const DefaultTmuxpTemplate = `session_name: {{.Name}}
 start_directory: {{.Path}}
 options:
   mouse: {{defaultTmuxMouse}}
@@ -37,8 +39,8 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $serviceName, $port := .Ports}}
-      - export {{toPortVar $serviceName}}={{$port}}{{end}}{{if .Routes}}{{range $serviceName, $hostname := .Routes}}
-      - export {{toHostVar $serviceName}}=https://{{$hostname}}{{end}}{{end}}
+      - export {{toPortVar $serviceName}}={{$port}}{{end}}{{range $serviceName, $hostname := .Routes}}
+      - export {{toHostVar $serviceName}}={{localRouteURL $hostname}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Backend window - Session: {{.Name}}"
@@ -48,8 +50,8 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $serviceName, $port := .Ports}}
-      - export {{toPortVar $serviceName}}={{$port}}{{end}}{{if .Routes}}{{range $serviceName, $hostname := .Routes}}
-      - export {{toHostVar $serviceName}}=https://{{$hostname}}{{end}}{{end}}
+      - export {{toPortVar $serviceName}}={{$port}}{{end}}{{range $serviceName, $hostname := .Routes}}
+      - export {{toHostVar $serviceName}}={{localRouteURL $hostname}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Frontend window - Session: {{.Name}}"
@@ -89,25 +91,11 @@ func GenerateTmuxpConfig(worktreePath string, data TmuxpData, projectPath string
 
 	// Create template with helper functions
 	funcMap := template.FuncMap{
-		"toPortVar": func(serviceName string) string {
-			// Convert service name to PORT variable name
-			// e.g., "ui" -> "UI_PORT", "auth-service" -> "AUTH_SERVICE_PORT"
-			upper := strings.ToUpper(serviceName)
-			return strings.ReplaceAll(upper, "-", "_") + "_PORT"
-		},
-		"toHostVar": func(serviceName string) string {
-			// Convert service name to HOST variable name
-			// e.g., "ui" -> "UI_HOST", "auth-service" -> "AUTH_SERVICE_HOST"
-			upper := strings.ToUpper(serviceName)
-			return strings.ReplaceAll(upper, "-", "_") + "_HOST"
-		},
-		"toExternalHostVar": func(serviceName string) string {
-			// Convert service name to EXTERNAL_HOST variable name
-			// e.g., "frontend" -> "FRONTEND_EXTERNAL_HOST"
-			upper := strings.ToUpper(serviceName)
-			return strings.ReplaceAll(upper, "-", "_") + "_EXTERNAL_HOST"
-		},
-		"yamlQuote": yamlQuote,
+		"toPortVar":         func(name string) string { return ServiceEnvPrefix(name) + "_PORT" },
+		"toHostVar":         func(name string) string { return ServiceEnvPrefix(name) + "_HOST" },
+		"toExternalHostVar": func(name string) string { return ServiceEnvPrefix(name) + "_EXTERNAL_HOST" },
+		"localRouteURL":     LocalRouteURL,
+		"yamlQuote":         yamlQuote,
 		"defaultTmuxMouse": func() string {
 			return DefaultTmuxMouse
 		},
@@ -155,7 +143,20 @@ func loadTmuxpTemplate(projectPath string) (string, error) {
 		}
 	}
 
-	// 2. Global template: ~/.config/devx/session.yaml.tmpl (or configured path)
+	// Resolve relative paths against the selected project, even for --project.
+	configured, err := config.ConfiguredTmuxTemplate(projectPath)
+	if err != nil {
+		return "", err
+	}
+	if configured != "" {
+		if content, err := os.ReadFile(configured); err == nil {
+			return string(content), nil
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+
+	// Global template: ~/.config/devx/session.yaml.tmpl
 	globalTemplatePath := config.GetGlobalTmuxTemplatePath()
 	if globalTemplatePath != "" {
 		if content, err := os.ReadFile(globalTemplatePath); err == nil {
@@ -164,11 +165,10 @@ func loadTmuxpTemplate(projectPath string) (string, error) {
 	}
 
 	// 3. Fall back to embedded template
-	return tmuxpTemplate, nil
+	return DefaultTmuxpTemplate, nil
 }
 
-// launchTmuxDetached is the shared core of EnsureTmuxSession and
-// LaunchTmuxSession. It checks for tmuxp, loads the .tmuxp.yaml in detached
+// launchTmuxDetached checks for tmuxp, loads the .tmuxp.yaml in detached
 // mode, waits for panes to initialise, and removes a stray index-0 window if
 // tmuxp left one behind in addition to the template windows.
 //
@@ -186,7 +186,13 @@ func launchTmuxDetached(worktreePath, sessionName string) error {
 
 	_ = exec.Command("tmux", "set-option", "-g", "default-size", "120x40").Run()
 
-	cmd := exec.Command("tmuxp", "load", "-d", tmuxpConfigPath, "-s", sessionName)
+	return LoadDetachedLayout(context.Background(), "tmuxp", tmuxpConfigPath, worktreePath, sessionName)
+}
+
+// LoadDetachedLayout loads an already selected configuration. The managed
+// worker passes a private snapshot of the layout approved by the owner.
+func LoadDetachedLayout(ctx context.Context, tmuxp, tmuxpConfigPath, worktreePath, sessionName string) error {
+	cmd := exec.CommandContext(ctx, tmuxp, "load", "-d", tmuxpConfigPath, "-s", sessionName)
 	cmd.Dir = worktreePath
 	if output, err := cmd.CombinedOutput(); err != nil {
 		err = tmuxpLoadError(err, output)
@@ -279,39 +285,6 @@ func EnsureTmuxSession(sessionName, worktreePath string) error {
 	return nil
 }
 
-// LaunchTmuxSession launches a tmux session using tmuxp
-func LaunchTmuxSession(worktreePath, sessionName string) error {
-	// Check if tmux is available (tmuxp check is inside launchTmuxDetached)
-	if _, err := exec.LookPath("tmux"); err != nil {
-		return fmt.Errorf("tmux not found in PATH")
-	}
-
-	// Kill any existing session first
-	// "=name" forces exact matching so "/" in session names is not treated as a
-	// pane separator in tmux target syntax.
-	_ = exec.Command("tmux", "kill-session", "-t", "="+sessionName).Run()
-
-	if err := launchTmuxDetached(worktreePath, sessionName); err != nil {
-		return err
-	}
-
-	// Attach to the session (switch-client when already inside tmux, attach otherwise)
-	cmd := attachOrSwitchCmd(sessionName)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	// Run in the current terminal
-	if err := cmd.Run(); err != nil {
-		// If attach fails, it might be because we're not in a terminal
-		// or the session doesn't exist. Don't treat this as fatal.
-		fmt.Printf("Note: Could not attach to tmux session '%s': %v\n", sessionName, err)
-		fmt.Printf("You can manually attach with: tmux attach -t %s\n", sessionName)
-	}
-
-	return nil
-}
-
 // IsTmuxRunning checks if we're already inside a tmux session
 func IsTmuxRunning() bool {
 	return os.Getenv("TMUX") != ""
@@ -325,22 +298,6 @@ func attachOrSwitchCmd(sessionName string) *exec.Cmd {
 		return exec.Command("tmux", "switch-client", "-t", sessionName)
 	}
 	return exec.Command("tmux", "attach", "-t", sessionName)
-}
-
-// AttachTmuxSession attaches to an existing tmux session
-func AttachTmuxSession(sessionName string) error {
-	// Check if tmux is available
-	if _, err := exec.LookPath("tmux"); err != nil {
-		return fmt.Errorf("tmux not found in PATH")
-	}
-
-	// Check if session exists ("=name" forces exact matching)
-	cmd := exec.Command("tmux", "has-session", "-t", "="+sessionName)
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("tmux session '%s' does not exist", sessionName)
-	}
-
-	return AttachReadyTmuxSession(sessionName)
 }
 
 // StartReadyTmuxSession starts the terminal handoff and returns a waiter. Callers
@@ -359,13 +316,4 @@ func StartReadyTmuxSession(sessionName string) (func() error, error) {
 		}
 		return nil
 	}, nil
-}
-
-// AttachReadyTmuxSession performs a complete already-ensured handoff.
-func AttachReadyTmuxSession(sessionName string) error {
-	wait, err := StartReadyTmuxSession(sessionName)
-	if err != nil {
-		return err
-	}
-	return wait()
 }

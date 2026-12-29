@@ -557,8 +557,7 @@ func ClearRegistry() error {
 
 // RemoveSession removes a single session completely (helper for commands)
 func RemoveSession(name string, sess *Session) error {
-	// Terminate editor if it's running
-	_ = TerminateEditor(name) // Don't fail on editor termination errors
+	_ = ClearEditorPID(name) // Best effort, like tmux cleanup below.
 
 	// Kill tmux session if it exists
 	_ = killTmuxSession(name) // Don't fail on tmux errors

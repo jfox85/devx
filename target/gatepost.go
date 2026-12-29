@@ -535,7 +535,7 @@ func (g *GatepostTarget) cleanupWithRunner(ctx context.Context, meta session.Tar
 		errs = append(errs, fmt.Sprintf("stop gatepost logs: %v", err))
 	}
 	cleanup := func(args ...string) {
-		if err := run(args...); err != nil && !isDockerAlreadyGone(err) {
+		if err := run(args...); err != nil && !isDockerNotFound(err) {
 			errs = append(errs, fmt.Sprintf("docker %s: %v", strings.Join(args, " "), err))
 		}
 	}
@@ -558,11 +558,6 @@ func (g *GatepostTarget) cleanupWithRunner(ctx context.Context, meta session.Tar
 		return fmt.Errorf("gatepost runtime cleanup failed: %s", strings.Join(errs, "; "))
 	}
 	return nil
-}
-
-func isDockerAlreadyGone(err error) bool {
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "no such") || strings.Contains(msg, "not found")
 }
 
 func gatepostCleanupMeta(r gatepostRuntime, logsPID int) session.TargetMeta {

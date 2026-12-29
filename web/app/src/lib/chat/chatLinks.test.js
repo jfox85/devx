@@ -1,6 +1,6 @@
 import { describe,it,expect } from 'vitest'
 import { linkPresentation,webLinkHref } from './chatLinks.js'
-import { parseInline,parseMarkdown,parseUserText,extractDraftLinks } from './chatMarkdown.js'
+import { parseInline,parseMarkdown,parseUserText } from './chatMarkdown.js'
 const links=tokens=>tokens.filter(token=>token.type==='link')
 const exact='https://agentlibrary.croutonhq.com/documents/01234567-89ab?view=full&x=a%2Fb#section/one?extra=1'
 describe('safe readable chat links',()=>{
@@ -66,9 +66,7 @@ describe('safe readable chat links',()=>{
   expect(tokens.map(token=>token.text||'').join('')).toBe(source)
   expect(links(tokens)).toEqual([])
  })
- it('bounds unique composer previews and never links HTML as executable markup',()=>{
-  const text=Array.from({length:12},(_,i)=>`https://example.com/${i}`).join(' ')
-  expect(extractDraftLinks(text+' '+text)).toHaveLength(8)
+ it('never links HTML as executable markup',()=>{
   expect(parseUserText('<img onerror=alert(1)> https://example.com')).toEqual([{type:'text',text:'<img onerror=alert(1)> '},{type:'link',text:'https://example.com',href:'https://example.com/'}])
  })
 })

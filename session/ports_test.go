@@ -63,25 +63,6 @@ func TestAllocatePorts(t *testing.T) {
 	}
 }
 
-func TestAllocatePortsLegacy(t *testing.T) {
-	fePort, apiPort, err := AllocatePortsLegacy()
-	if err != nil {
-		t.Fatalf("failed to allocate ports: %v", err)
-	}
-
-	if fePort == apiPort {
-		t.Errorf("allocated same port for frontend and API: %d", fePort)
-	}
-
-	if fePort < 1024 || fePort > 65535 {
-		t.Errorf("frontend port %d out of valid range", fePort)
-	}
-
-	if apiPort < 1024 || apiPort > 65535 {
-		t.Errorf("API port %d out of valid range", apiPort)
-	}
-}
-
 func TestValidatePort(t *testing.T) {
 	tests := []struct {
 		port    int

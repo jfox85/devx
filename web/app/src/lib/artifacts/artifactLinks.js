@@ -5,7 +5,7 @@ export function artifactForHref(href, artifacts, origin) {
     const target = new URL(href, origin)
     if (!['http:', 'https:'].includes(target.protocol) || target.origin !== origin) return null
     return artifacts.find(artifact => {
-      const registered = new URL(artifact.url, origin)
+      const registered = new URL(artifact.linkURL || artifact.url, origin)
       return registered.origin === origin && target.pathname === registered.pathname && target.search === registered.search
     }) || null
   } catch { return null }

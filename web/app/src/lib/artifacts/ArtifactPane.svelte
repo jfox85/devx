@@ -1,12 +1,15 @@
 <script>
   import { onMount, onDestroy } from 'svelte'
   import { listArtifacts, markArtifactsSeen, uploadArtifacts, createTextArtifact, renameArtifact, archiveArtifact, removeArtifact } from '../../api.js'
+  import MarkdownPreview from './MarkdownPreview.svelte'
+  import PDFPreview from './PDFPreview.svelte'
   import ArtifactViewer from './ArtifactViewer.svelte'
   import ArtifactThumbnail from './ArtifactThumbnail.svelte'
   import { renderKind as artifactRenderKind, isViewable } from './artifactKinds.js'
   import { openArtifactExternally, downloadArtifactFile } from './artifactActions.js'
 
   export let session
+  export let readOnlyList = null
   export let selectedArtifactID = null
   export let pasteArtifactNonce = 0
   export let fullScreen = false
@@ -49,7 +52,7 @@
   async function runAction(action) {
     if (!selected) return
     try {
-      const message = await action(session.name, selected)
+      const message = await action(session.name, {...selected, url:selectedURL})
       showNotice(message)
     } catch (e) {
       error = e?.message || String(e) || 'Action failed'
@@ -113,7 +116,8 @@
 
   let lastPasteArtifactNonce = pasteArtifactNonce
 
-  $: selectedURL = selected?.url || ''
+  $: resource = selected?.resource || null
+  $: selectedURL = resource ? $resource?.url : selected?.url
   $: selectedExt = selected?.file?.split('.').pop()?.toLowerCase() || ''
   $: sortedArtifacts = sortArtifacts(artifacts, artifactSort)
   $: artifactGroups = groupArtifactsByFolder(sortedArtifacts, artifactSort)
@@ -140,10 +144,10 @@
     if (!sessionName) return
     loading = true
     try {
-      const listed = await listArtifacts(sessionName)
+      const listed = await (readOnlyList || listArtifacts)(sessionName)
       if (session?.name !== sessionName) return
       artifacts = listed
-      if (listed.length) markArtifactsSeen(sessionName).catch(() => {})
+      if (!readOnlyList && listed.length) markArtifactsSeen(sessionName).catch(() => {})
       if (selectedArtifactID) selected = artifacts.find(a => a.id === selectedArtifactID) || selected
       if (!selected && artifacts.length) selected = artifacts.find(a => a.focus) || artifacts[0]
       if (selected) selected = artifacts.find(a => a.id === selected.id) || artifacts[0] || null
@@ -217,6 +221,7 @@
 
   function previewKind(a = selected) {
     const kind = renderKind(a)
+    if (readOnlyList) return kind
     if ((kind === 'text' || kind === 'iframe') && looksLikeJSX(textPreview)) return 'jsx'
     return kind
   }
@@ -224,7 +229,7 @@
   async function loadPreview() {
     textPreview = ''
     htmlPreview = ''
-    if (!selected) return
+    if (!selected || readOnlyList) return
     previewLoading = true
     const kind = renderKind(selected)
     try {
@@ -248,7 +253,7 @@
   }
 
   async function handleFiles(files) {
-    if (!files?.length) return
+    if (readOnlyList || !files?.length) return
     try {
       const added = await uploadArtifacts(session.name, Array.from(files))
       artifacts = await listArtifacts(session.name)
@@ -260,6 +265,7 @@
   }
 
   function openTextModal(defaultText = '') {
+    if (readOnlyList) return
     textModalTitle = ''
     textModalText = defaultText
     textModalFormat = looksLikeJSX(defaultText) ? 'jsx' : looksLikeHTML(defaultText) ? 'html' : 'md'
@@ -419,7 +425,7 @@
   function insertSelected() { if (selected) onInsert(selected.path || `.artifacts/${selected.file}`) }
   function handleDrop(e) { e.preventDefault(); dragOver = false; handleFiles(e.dataTransfer?.files) }
   function handlePaste(e) {
-    if (textModalOpen) return
+    if (readOnlyList || textModalOpen) return
     const items = Array.from(e.clipboardData?.items || [])
     const files = items.filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean)
     if (files.length) { e.preventDefault(); handleFiles(files); return }
@@ -448,7 +454,7 @@
 
 <svelte:window on:click={handleWindowClick} />
 
-<div class="h-full min-h-0 flex flex-col bg-[#0b1020] text-gray-200 relative outline-none border-l border-[#1e2d4a]" tabindex="0" role="application" aria-label="artifacts panel" on:paste={handlePaste} on:dragenter={(e) => { if (Array.from(e.dataTransfer?.items || []).some(i => i.kind === 'file')) dragOver = true }} on:dragover={(e) => e.preventDefault()} on:dragleave={() => { dragOver = false }} on:drop={handleDrop}>
+<div class="h-full min-h-0 flex flex-col bg-[#0b1020] text-gray-200 relative outline-none border-l border-[#1e2d4a]" tabindex="0" role="application" aria-label="artifacts panel" on:paste={handlePaste} on:dragenter={(e) => { if (!readOnlyList && Array.from(e.dataTransfer?.items || []).some(i => i.kind === 'file')) dragOver = true }} on:dragover={(e) => e.preventDefault()} on:dragleave={() => { dragOver = false }} on:drop={handleDrop}>
   <div class="min-h-[44px] shrink-0 flex items-center gap-2 border-b border-[#1e2d4a] px-2 bg-[#0a0e1a]">
     <div class="text-xs font-mono text-cyan-300 flex-1 truncate">artifacts {artifacts.length ? `(${artifacts.length})` : ''}</div>
 
@@ -468,8 +474,10 @@
       </label>
       <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="show or hide artifact list" on:click={() => { listCollapsed = !listCollapsed }}>{listCollapsed ? '[show list]' : '[hide list]'}</button>
       <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="use full browser window" on:click={onToggleFullScreen}>{fullScreen ? '[exit full]' : '[full screen]'}</button>
-      <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="upload artifact files" on:click={() => fileInput?.click()}>[upload]</button>
-      <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="create artifact from pasted text" on:click={() => openTextModal()}>[new]</button>
+      {#if !readOnlyList}
+        <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="upload artifact files" on:click={() => fileInput?.click()}>[upload]</button>
+        <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="create artifact from pasted text" on:click={() => openTextModal()}>[new]</button>
+      {/if}
       <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="refresh artifact list" on:click={load}>[refresh]</button>
       <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="close artifacts and clear focus" on:click={onClose}>[close]</button>
     </div>
@@ -487,13 +495,19 @@
         <div class="absolute right-0 top-8 z-30 w-56 bg-[#0b1020] border border-[#1e2d4a] rounded-lg shadow-2xl overflow-hidden" role="menu">
           <button class="w-full text-left px-4 py-2.5 text-sm font-mono text-gray-200 hover:bg-cyan-950/30 border-b border-[#111a2e]" role="menuitem" on:click={() => { mobileMenuOpen = false; artifactSort = artifactSort === 'newest' ? 'oldest' : artifactSort === 'oldest' ? 'title' : 'newest' }}>Sort: {artifactSort}</button>
           <button class="w-full text-left px-4 py-2.5 text-sm font-mono text-gray-200 hover:bg-cyan-950/30 border-b border-[#111a2e]" role="menuitem" on:click={() => { mobileMenuOpen = false; listCollapsed = !listCollapsed }}>{listCollapsed ? 'Show list' : 'Hide list'}</button>
-          <button class="w-full text-left px-4 py-2.5 text-sm font-mono text-gray-200 hover:bg-cyan-950/30 border-b border-[#111a2e]" role="menuitem" on:click={() => { mobileMenuOpen = false; fileInput?.click() }}>Upload files</button>
-          <button class="w-full text-left px-4 py-2.5 text-sm font-mono text-gray-200 hover:bg-cyan-950/30 border-b border-[#111a2e]" role="menuitem" on:click={() => { mobileMenuOpen = false; openTextModal() }}>New text artifact</button>
+          {#if !readOnlyList}
+            <button class="w-full text-left px-4 py-2.5 text-sm font-mono text-gray-200 hover:bg-cyan-950/30 border-b border-[#111a2e]" role="menuitem" on:click={() => { mobileMenuOpen = false; fileInput?.click() }}>Upload files</button>
+            <button class="w-full text-left px-4 py-2.5 text-sm font-mono text-gray-200 hover:bg-cyan-950/30 border-b border-[#111a2e]" role="menuitem" on:click={() => { mobileMenuOpen = false; openTextModal() }}>New text artifact</button>
+          {/if}
           <button class="w-full text-left px-4 py-2.5 text-sm font-mono text-gray-200 hover:bg-cyan-950/30" role="menuitem" on:click={() => { mobileMenuOpen = false; load() }}>Refresh</button>
         </div>
       {/if}
     </div>
-    <input bind:this={fileInput} class="hidden" type="file" multiple on:change={(e) => { handleFiles(e.target.files); e.target.value = '' }} />
+    {#if readOnlyList}
+      <button class="lg:hidden text-cyan-300 min-h-11 min-w-11" aria-label="Close artifacts" on:click={onClose}>✕</button>
+    {:else}
+      <input bind:this={fileInput} class="hidden" type="file" multiple on:change={(e) => { handleFiles(e.target.files); e.target.value = '' }} />
+    {/if}
   </div>
 
   {#if dragOver}
@@ -512,7 +526,7 @@
       {#if loading}
         <div class="p-3 text-xs font-mono text-gray-500">loading…</div>
       {:else if artifacts.length === 0}
-        <div class="p-3 text-xs font-mono text-gray-500">No artifacts — drop files, paste text, or click [upload]/[new].</div>
+        <div class="p-3 text-xs font-mono text-gray-500">{readOnlyList ? 'No registered artifacts.' : 'No artifacts — drop files, paste text, or click [upload]/[new].'}</div>
       {:else}
         {#each artifactGroups as group}
           <div class="sticky top-0 z-10 bg-[#0a0e1a] border-b border-[#1e2d4a] px-3 py-1 text-[10px] uppercase tracking-wide font-mono text-cyan-500 truncate">{group.name} ({group.items.length})</div>
@@ -551,14 +565,16 @@
       {#if isViewable(selected)}
         <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="view fullscreen in this window" on:click={() => openViewer()}>[view]</button>
       {/if}
-      <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="open in a new tab, or the default app in the desktop app" on:click={() => runAction(openArtifactExternally)}>[open]</button>
-      <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="download artifact file" on:click={() => runAction(downloadArtifactFile)}>[download]</button>
-      <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" on:click={insertSelected}>[insert]</button>
-      <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" on:click={openRenameModal}>[edit]</button>
-      <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" on:click={archiveSelected}>[archive]</button>
-      <button class="text-[11px] font-mono text-red-700 hover:text-red-400" on:click={removeSelected}>[remove]</button>
+      <button disabled={!selectedURL} class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="open in a new tab, or the default app in the desktop app" on:click={() => runAction(openArtifactExternally)}>[open]</button>
+      <button disabled={!selectedURL} class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" title="download artifact file" on:click={() => runAction(downloadArtifactFile)}>[download]</button>
+      {#if !readOnlyList}
+        <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" on:click={insertSelected}>[insert]</button>
+        <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" on:click={openRenameModal}>[edit]</button>
+        <button class="text-[11px] font-mono text-gray-500 hover:text-cyan-300" on:click={archiveSelected}>[archive]</button>
+        <button class="text-[11px] font-mono text-red-700 hover:text-red-400" on:click={removeSelected}>[remove]</button>
+      {/if}
     </div>
-    {#if selected.handoff}
+    {#if !readOnlyList && selected.handoff}
       <div class="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 border-b border-cyan-900/60 bg-[#0f2a36]" role="group" aria-label="Handoff">
         <div class="flex-1 min-w-[12rem] text-[12px] text-[#c2d0e6]">
           <div>A side task for a new session. Nothing runs until you start it.</div>
@@ -572,12 +588,18 @@
     {/if}
     <div class="flex-1 min-h-0 overflow-auto bg-[#0f1117] border-t border-[#101827] relative">
       {#if previewLoading}<div class="absolute top-2 right-3 z-10 text-[11px] font-mono text-gray-500">loading preview…</div>{/if}
-      {#if previewKind(selected) === 'image'}
+      {#if resource && !selectedURL}
+        <div class="p-4 text-sm text-gray-400" role="status">{$resource?.error || 'Loading preview…'}</div>
+      {:else if resource && previewKind(selected) === 'iframe'}
+        {#key selectedURL}<PDFPreview url={selectedURL}/>{/key}
+      {:else if previewKind(selected) === 'image'}
         <div class="h-full flex items-center justify-center p-4"><button class="max-w-full max-h-full cursor-zoom-in" title="view fullscreen" aria-label="view {selected.title} fullscreen" on:click={() => openViewer()}><img src={selectedURL} alt={selected.title} class="max-w-full max-h-full object-contain" /></button></div>
       {:else if previewKind(selected) === 'video'}
         <div class="p-4"><video src={selectedURL} controls playsinline class="max-w-full rounded border border-[#1e2d4a]"></video></div>
+      {:else if resource?.markdown}
+        <MarkdownPreview text={$resource.text}/>
       {:else if previewKind(selected) === 'text'}
-        <pre class="text-xs font-mono whitespace-pre-wrap p-4 text-gray-200">{textPreview}</pre>
+        <pre class="text-xs font-mono whitespace-pre-wrap p-4 text-gray-200">{resource ? $resource?.text : textPreview}</pre>
       {:else if previewKind(selected) === 'jsx'}
         {#if jsxPreviewMode === 'code'}
           <pre class="text-xs font-mono whitespace-pre-wrap p-4 text-gray-200">{textPreview}</pre>

@@ -45,7 +45,7 @@
   {#if showModels && providers.length}
     <nav aria-label="Model providers" class="shrink-0 w-[52px] flex flex-col items-center gap-1 overflow-y-auto bg-black/25 py-3 border-r border-white/5">
       {#each providers as p}
-        <button type="button" aria-label={'Provider '+providerLabel(p)} aria-pressed={active===p && !query.trim()} aria-description={'Pi provider '+p} title={providerLabel(p)+' · '+p} class={'relative shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(active===p && !query.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{provider=p;query=''}}><img src={providerLogo(p)} alt="" aria-hidden="true" class={'w-5 h-5 mx-auto brightness-0 invert '+(active===p && !query.trim() ? 'opacity-100' : 'opacity-60')} />{#if p==='anthropic-cli'}<span aria-hidden="true" class="absolute right-0 bottom-0 text-[8px] leading-3 px-0.5 rounded bg-[#303035] text-gray-300">CLI</span>{/if}</button>
+        <button type="button" aria-label={'Provider '+providerLabel(p)} aria-pressed={active===p && !query.trim()} aria-description={isPi ? 'Pi provider '+p : undefined} title={providerLabel(p)+' · '+p} class={'relative shrink-0 w-10 h-11 rounded-xl text-[14px] font-semibold transition-colors '+(active===p && !query.trim() ? 'bg-white/10 text-white ring-1 ring-inset ring-white/10' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5')} on:click={()=>{provider=p;query=''}}><img src={providerLogo(p)} alt="" aria-hidden="true" class={'w-5 h-5 mx-auto brightness-0 invert '+(active===p && !query.trim() ? 'opacity-100' : 'opacity-60')} />{#if p==='anthropic-cli'}<span aria-hidden="true" class="absolute right-0 bottom-0 text-[8px] leading-3 px-0.5 rounded bg-[#303035] text-gray-300">CLI</span>{/if}</button>
       {/each}
     </nav>
   {/if}
@@ -62,7 +62,7 @@
         <fieldset class="min-w-0 border-0 p-0 m-0"><legend class="sr-only">Model</legend>
           {#each visible as model (model.provider+'/'+model.id)}
             <label class={'flex items-center gap-2.5 px-2 py-2 min-h-[44px] rounded-lg cursor-pointer hover:bg-white/5 '+(chosen===model.provider+'/'+model.id ? 'text-white' : 'text-gray-300')}>
-              <input type="radio" aria-description={'Pi provider '+model.provider} name={groupName} aria-label={modelDisplayName(model)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosen} class="shrink-0 w-4 h-4 accent-white" />
+              <input type="radio" aria-description={isPi ? 'Pi provider '+model.provider : undefined} name={groupName} aria-label={modelDisplayName(model)+' · '+providerLabel(model.provider)} value={model.provider+'/'+model.id} bind:group={chosen} class="shrink-0 w-4 h-4 accent-white" />
               <span class="min-w-0 flex-1"><span class="block text-[14px] leading-5 break-words">{modelDisplayName(model)}</span>{#if query.trim()}<span class="block text-[11px] text-gray-500 break-words">{providerLabel(model.provider)} · <code>{model.provider}</code></span>{/if}</span>
               {#if model.provider+'/'+model.id===current}<span class="shrink-0 text-[10px] text-gray-500">{currentLabel}</span>{/if}
             </label>

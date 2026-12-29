@@ -22,6 +22,10 @@ func createNoWorktreeSession(name, projectAlias string, project *config.Project,
 	if agentFlag != "" && agentFlag != config.DefaultAgentName {
 		return fmt.Errorf("project '%s' is a no-worktree project; only Pi can run there, not %q", projectAlias, agentFlag)
 	}
+	startModel, err := resolveAgentModel(config.DefaultAgentName, startModel)
+	if err != nil {
+		return err
+	}
 	info, err := os.Stat(project.Path)
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("project directory %s is not available", project.Path)

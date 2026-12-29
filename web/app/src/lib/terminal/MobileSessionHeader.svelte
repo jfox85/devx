@@ -9,7 +9,11 @@
   import { renameSession } from '../../api.js'
   import SidebarIcon from '../SidebarIcon.svelte'
 
+  export let rename = renameSession
+  export let onStatus = null
   export let session
+  export let readOnly = false
+  export let workerID = ''
   export let onBack = () => {}
   export let onTogglePin = () => {}
   export let pinPending = false
@@ -48,7 +52,7 @@
     saving = true
     error = ''
     try {
-      await renameSession(name, displayName || null)
+      await rename(name, displayName || null)
       onRenamed(name, displayName)
       if (editing === name) await close()
     } catch (e) {
@@ -99,6 +103,9 @@
         aria-label="Back to session list"
         title="back to session list"
       >←</button>
+      {#if readOnly}
+        <span class="flex-1 truncate text-[15px] font-sans font-semibold text-gray-100">{title}</span>
+      {:else}
       <button
         type="button"
         bind:this={titleEl}
@@ -110,6 +117,10 @@
         <span class="truncate text-[15px] font-sans font-semibold text-gray-100">{title}</span>
         <SidebarIcon name="pencil" size={13} class="text-[#8597b2]" />
       </button>
+      {/if}
+      {#if workerID}<span class="max-w-[30%] truncate text-[11px] text-cyan-300" class:mr-3={readOnly} title={workerID}>{workerID}</span>{/if}
+      {#if onStatus}<button class="min-h-11 px-2 text-cyan-300 text-xs" on:click={onStatus}>Status</button>{/if}
+      {#if !readOnly}
       <button
         type="button"
         on:click={onTogglePin}
@@ -119,6 +130,7 @@
         title={session.pinned ? 'unpin session' : 'pin session'}
         class="grid place-items-center min-w-11 h-11 shrink-0 {session.pinned ? 'text-cyan-300' : 'text-[#8597b2] hover:text-cyan-300'}"
       >{#if pinPending}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="pin" size={16} />{/if}</button>
+      {/if}
     </div>
   {/if}
 </div>

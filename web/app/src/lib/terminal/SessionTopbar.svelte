@@ -10,6 +10,8 @@
   import { edgeFade } from '../edgeFade.js'
 
   export let session
+  export let workerID = ''
+  export let readOnly = false
   export let statusOpen = false
   export let onToggleStatus = () => {}
   export let usage = null            // provider usage state, owned by App
@@ -58,6 +60,7 @@
       </div>
     {/if}
     <div class="flex items-center gap-2 min-w-0">
+      {#if !readOnly}
       <button
         on:click={onTogglePin}
         disabled={pinPending}
@@ -66,6 +69,7 @@
         title={session.pinned ? 'unpin session' : 'pin session'}
         class="font-mono text-[11px] shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500 {session.pinned ? 'text-cyan-300' : 'text-gray-600 hover:text-cyan-400'}"
       ><span aria-hidden="true">{pinPending ? '…' : session.pinned ? '●' : '○'}</span></button>
+      {/if}
       <span class="text-sm font-mono font-bold text-gray-100 truncate" title={title}>{title}</span>
       {#if status?.label}
         <span class="text-[10px] font-mono shrink-0 {pillColor[status.color] || 'text-gray-500'}" title={[status.label, ...(status.reasons || [])].filter(Boolean).join(': ')}>
@@ -80,6 +84,7 @@
        strip to nothing at narrow lg widths; the usage strip scrolls instead.
        Overflow fades out at the edge rather than showing a scrollbar. -->
   <div use:edgeFade class="edge-fade-strip flex items-center gap-0 min-w-[25%] flex-1 overflow-x-auto overflow-y-hidden whitespace-nowrap px-2" aria-label="Session facts">
+    {#if workerID}<span class="text-cyan-300 text-[11px] font-mono shrink-0 mr-3">{workerID}</span>{/if}
     {#each facts as fact, i (fact.key)}
       {#if i > 0}<span class="text-gray-800 px-2 select-none" aria-hidden="true">|</span>{/if}
       <span class="text-[11px] font-mono {fact.tone} shrink-0">{fact.label}</span>
@@ -92,6 +97,7 @@
     <UsageHeaderPill {usage} />
   {/if}
 
+  {#if !readOnly}
   <button
     on:click={onToggleStatus}
     aria-expanded={statusOpen}
@@ -101,4 +107,5 @@
   >
     <span aria-hidden="true">〰</span><span>Status</span>
   </button>
+  {/if}
 </div>

@@ -24,7 +24,7 @@ import { createPromptHistory } from './promptHistory.js'
 import { createDraftStore, createPendingStore, createAttachmentStore } from './chatStorage.js'
 
 import { piChatFetch, PiChatEventSource } from '../piChatTransport.js'
-import { classifySlash } from './chatCommands.js'
+import { classifySlash, slashName } from './chatCommands.js'
 import { attachmentPayload, validateAttachments } from './chatAttachments.js'
 import { createMessageImageCache } from './chatImages.js'
 
@@ -146,11 +146,17 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const pending = s.pending
       ? { ...s.pending, instanceChanged: !!s.binding && s.pending.command.instance !== s.binding.instance }
       : null
+    // What the agy bridge refuses mid-turn: slash commands, a redirect once
+    // Stop was pressed, and anything while it switches model or conversation.
+    const busyAgy = snap?.agent === 'agy' && snap.state === 'running'
+    const stopRequested = s.stopping || (!!snap?.run_id && stopRequestedFor === snap.run_id)
+    const busyReason = !busyAgy ? '' : !snap.run_id ? 'switching' : slashName(s.draft) !== null ? 'command' : stopRequested && s.delivery === 'steer' ? 'stopping' : ''
     return {
       ...s,
       pending,
       tooLong,
-      canSend: live && !snap.waiting && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
+      busyReason,
+      canSend: !busyReason && live && !snap.waiting && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
       canStop: live && snap.state !== 'idle' && typeof snap.run_id === 'string' && snap.run_id !== ''
         && !s.stopping && stopRequestedFor !== snap.run_id,
     }
@@ -494,7 +500,14 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     receiptTimer = setTimeout(() => { receiptTimer = null; checkPending() }, wait)
   }
 
-  async function send() {
+  function waitForReceipt(command) {
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{completionWaiters.delete(command.request_id);resolve(false)},30000)
+      completionWaiters.set(command.request_id,{resolve,timer})
+    })
+  }
+
+  async function send({waitForAcceptance = false} = {}) {
     if (destroyed || !state.canSend) return false
     const text = state.draft
     const binding = state.binding
@@ -520,6 +533,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if(!pendingStore.save(sessionName,windowIndex,record)) {
       set({error:'Could not save this send safely. Nothing was sent. Free browser storage or reload and try again.'});return false
     }
+    // Send + next also needs the eventual receipt when the POST is ambiguous.
+    // Never repeat the send. A session switch or timeout cancels navigation.
+    const completion = waitForAcceptance ? waitForReceipt(command) : null
     echoBaseline = new Set(state.messages.filter(m => m?.role === 'user').map(m => m.id))
     drafts.clear(binding.session_id)
     resetPromptNavigation()
@@ -532,7 +548,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       outcome = { state: 'unknown', error: '' }
     }
     settle(record, outcome)
-    return outcome.state === 'accepted'
+    return completion ?? (outcome.state === 'accepted')
   }
 
   async function stop() {
@@ -626,10 +642,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const command={instance:state.binding.instance,session_id:state.binding.session_id,request_id:uuid(),...fields}
     const record={command,draft:'',createdAt:now(),channel:'control'}
     if(!pendingStore.save(sessionName,controlKey,record)) {set({error:'Could not save this request safely. Nothing was sent. Free browser storage or reload and try again.'});return false}
-    const completion=new Promise(resolve=>{
-      const timer=setTimeout(()=>{completionWaiters.delete(command.request_id);resolve(false)},30000)
-      completionWaiters.set(command.request_id,{resolve,timer})
-    })
+    const completion = waitForReceipt(command)
     set({controlPending:{...record,status:'sending'},error:''})
     let outcome
     try{outcome=await postCommand(command)}catch{outcome={state:'unknown'}}

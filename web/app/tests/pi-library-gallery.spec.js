@@ -1,5 +1,6 @@
+import { captureEvidence } from './evidence.js'
 import { test, expect } from '@playwright/test'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 const previewPDF=readFileSync(new URL('./fixtures/library-preview.pdf',import.meta.url))
 
 const binding = { instance: 'launch-1', session_id: 'pi-1', pane_id: '%1', window_id: '@1' }
@@ -65,9 +66,9 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
  await expect(page.locator('[data-testid="artifact-viewer-title"]')).toHaveText('Screenshot')
  await page.getByRole('button',{name:'View Report',exact:true}).click()
  await expect(page.getByRole('table')).toBeVisible()
- mkdirSync('.artifacts',{recursive:true});await page.screenshot({path:'.artifacts/library-overlay.png'})
+ await captureEvidence(page, {path:'.artifacts/library-overlay.png'})
  await page.keyboard.press('Escape');await expect(page.getByRole('dialog',{name:'artifact viewer'})).toHaveCount(0)
- await page.screenshot({path:'.artifacts/library-response.png'})
+ await captureEvidence(page, {path:'.artifacts/library-response.png'})
  })
 
  test('HTML sandbox, rendered PDF canvas, browser Back and narrow layout',async({page})=>{
@@ -87,7 +88,7 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
  await expect(dialog.getByRole('img',{name:'PDF page 1',exact:true})).toBeVisible()
  await expect(dialog.getByText('Page 1 of 1',{exact:true})).toBeVisible()
  await expect.poll(()=>dialog.locator('canvas').evaluate(c=>{const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let ink=0;for(let i=0;i<d.length;i+=4)if(d[i]<100&&d[i+3]>0)ink++;return ink})).toBeGreaterThan(100)
- await page.screenshot({path:'.artifacts/library-pdf-320.png'})
+ await captureEvidence(page, {path:'.artifacts/library-pdf-320.png'})
  await expect(dialog.getByRole('button',{name:'Open',exact:true})).toBeVisible()
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
  await page.goBack()
@@ -97,7 +98,7 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
  test('failed metadata can be retried without submitting a message',async({page})=>{
  const requests=await setup(page,{failOnce:true,conversation:{...snapshot,messages:[{id:'a1',role:'assistant',text:'[Report](https://agentlibrary.croutonhq.com/team/demo/a/art_report)'}]}})
  await expect(page.getByRole('button',{name:'Retry preview',exact:true})).toBeVisible()
- await page.screenshot({path:'.artifacts/library-failure.png'})
+ await captureEvidence(page, {path:'.artifacts/library-failure.png'})
  await page.getByRole('button',{name:'Retry preview',exact:true}).click()
  await page.getByRole('button',{name:'Preview Report',exact:true}).click()
  await expect(page.getByRole('table')).toBeVisible()
@@ -135,7 +136,7 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
  const preview=dialog.getByLabel('Plain text document preview')
  expect((await preview.textContent()).length).toBeLessThanOrEqual(128*1024)
  expect((await preview.textContent()).split('\n').length).toBeLessThanOrEqual(2000)
- mkdirSync('.artifacts',{recursive:true});await page.screenshot({path:'.artifacts/library-markdown-budget-390.png'})
+ await captureEvidence(page, {path:'.artifacts/library-markdown-budget-390.png'})
  await page.keyboard.press('Escape');await expect(dialog).toBeHidden()
  })
 

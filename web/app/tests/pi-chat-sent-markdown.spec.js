@@ -1,6 +1,6 @@
+import { captureEvidence } from './evidence.js'
 import { expectComposerValue } from './composer-value.js'
 import { test, expect } from '@playwright/test'
-import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const binding = { instance: 'launch-1', session_id: 'pi-1', pane_id: '%1', window_id: '@1' }
@@ -58,7 +58,7 @@ for(const width of [320,390,1280])test(`sent Markdown from session log renders t
  if(width<400){const region=message.getByRole('region',{name:'Table',exact:true});expect(await region.evaluate(el=>el.scrollWidth>el.clientWidth)).toBe(true);await region.evaluate(el=>el.scrollLeft=el.scrollWidth);expect(await region.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);await region.evaluate(el=>el.scrollLeft=0)}
  await message.getByRole('button',{name:'Copy message',exact:true}).click();expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(fixture.text)
  expect(requests.commandPosts).toHaveLength(0)
- const dir=resolve(process.cwd(),'../../.artifacts/pi-rich-responses');mkdirSync(dir,{recursive:true});await message.screenshot({path:resolve(dir,`sent-markdown-${width}.png`)});await page.screenshot({path:resolve(dir,`sent-markdown-viewport-${width}.png`)});if(width<400){await message.getByRole('region',{name:'Table',exact:true}).evaluate(el=>el.scrollLeft=el.scrollWidth);await page.screenshot({path:resolve(dir,`sent-markdown-scrolled-${width}.png`)})}
+ const dir=resolve(process.cwd(),'../../.artifacts/pi-rich-responses');await captureEvidence(message, {path:resolve(dir,`sent-markdown-${width}.png`)});await captureEvidence(page, {path:resolve(dir,`sent-markdown-viewport-${width}.png`)});if(width<400){await message.getByRole('region',{name:'Table',exact:true}).evaluate(el=>el.scrollLeft=el.scrollWidth);await captureEvidence(page, {path:resolve(dir,`sent-markdown-scrolled-${width}.png`)})}
 })
 
 test('optimistic sent message renders Markdown table while preserving send payload',async({page})=>{
@@ -87,9 +87,9 @@ test('table scroll control stays visible and hint stays fixed while scrolling',a
  await expect.poll(()=>region.evaluate(el=>el.scrollLeft)).toBeGreaterThan(100)
  expect((await hint.boundingBox()).x).toBe(before.x);await expect(hint).toBeVisible();await expect(bar).toBeVisible()
  await region.evaluate(el=>el.scrollLeft=0);await expect.poll(()=>bar.inputValue()).toBe('0')
- await bar.press('End');await page.screenshot({path:'.artifacts/table-persistent-scroll-mobile.png'})
+ await bar.press('End');await captureEvidence(page, {path:'.artifacts/table-persistent-scroll-mobile.png'})
  await page.setViewportSize({width:1280,height:900});await expect(hint).toBeVisible();await expect(bar).toBeVisible()
- await page.screenshot({path:'.artifacts/table-persistent-scroll-desktop.png'})
+ await captureEvidence(page, {path:'.artifacts/table-persistent-scroll-desktop.png'})
 })
 
 test('fitting tables omit scroll chrome and detect later content growth',async({page})=>{
@@ -117,6 +117,6 @@ test('touch table scroll control has a full-height target and percentage label',
   const box=await bar.boundingBox();await page.touchscreen.tap(box.x+box.width-10,box.y+box.height/2)
   await expect.poll(async()=>Number(await bar.inputValue())).toBeGreaterThan(100)
   await expect(bar).toHaveAttribute('aria-valuetext',/\d+% scrolled/)
-  await page.screenshot({path:'.artifacts/table-persistent-scroll-touch.png'})
+  await captureEvidence(page, {path:'.artifacts/table-persistent-scroll-touch.png'})
  }finally{await context.close()}
 })

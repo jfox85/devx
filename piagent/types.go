@@ -143,11 +143,17 @@ type Agent struct {
 	// it whenever the session's model changes (pi_send model, /model), so a
 	// relaunch resumes on the model the session last used.
 	Model string `json:"model,omitempty"`
+	// Harness is the agent program this agent runs: HarnessAgy, or "" for Pi
+	// (every record from before harnesses could be chosen).
+	Harness string `json:"harness,omitempty"`
 	// LaunchModel is the model the current Pi process was launched with
 	// (--model; "" = Pi's default), stamped by DevX with each launch's
 	// nonce. Unlike Model, the bridge never writes it.
 	LaunchModel string `json:"launch_model,omitempty"`
 }
+
+// HarnessName is the agent's harness, HarnessPi unless recorded otherwise.
+func (a *Agent) HarnessName() string { return harnessOrPi(a.Harness) }
 
 // adoptedPaneUnlaunched reports whether a is adopted and its bound pane
 // still runs the human's original Pi because DevX has not completed a launch
@@ -331,6 +337,9 @@ type Bridge struct {
 	// Model is the session's current model as "provider/model-id"
 	// (protocol >= 4; "" if Pi has none selected or an older bridge).
 	Model string `json:"model,omitempty"`
+	// NeedsHuman is a question only a person at the pane can answer, such as
+	// an Antigravity permission prompt ("" = none).
+	NeedsHuman string `json:"needs_human,omitempty"`
 }
 
 // BridgeProtocol is the control protocol of the bridge embedded in this

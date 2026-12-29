@@ -14,8 +14,6 @@ type SessionOperator interface {
 	IsRunning(meta session.TargetMeta) bool
 	// EnsureTmuxSession ensures the session's tmux environment exists.
 	EnsureTmuxSession(name string, sess *session.Session) error
-	// AttachTmuxSession ensures readiness and attaches the current terminal.
-	AttachTmuxSession(name string, sess *session.Session) error
 	// StartReadyTmuxSession starts an already-ensured handoff and returns its waiter.
 	StartReadyTmuxSession(name string, sess *session.Session) (func() error, error)
 	// KillTmuxServer stops any target-owned tmux server; no-op when not applicable.
@@ -58,17 +56,6 @@ func (hostSessionOperator) EnsureTmuxSession(name string, sess *session.Session)
 	return session.EnsureTmuxSession(name, sess.Path)
 }
 
-func (op hostSessionOperator) AttachTmuxSession(name string, sess *session.Session) error {
-	if err := op.EnsureTmuxSession(name, sess); err != nil {
-		return err
-	}
-	wait, err := op.StartReadyTmuxSession(name, sess)
-	if err != nil {
-		return err
-	}
-	return wait()
-}
-
 func (hostSessionOperator) StartReadyTmuxSession(name string, _ *session.Session) (func() error, error) {
 	return session.StartReadyTmuxSession(name)
 }
@@ -82,17 +69,6 @@ func (dockerSessionOperator) EnsureTmuxSession(name string, sess *session.Sessio
 		return fmt.Errorf("docker session %q has no runtime container", name)
 	}
 	return session.EnsureTmuxSessionInContainer(name, sess.Target.ContainerName, sess)
-}
-
-func (op dockerSessionOperator) AttachTmuxSession(name string, sess *session.Session) error {
-	if err := op.EnsureTmuxSession(name, sess); err != nil {
-		return err
-	}
-	wait, err := op.StartReadyTmuxSession(name, sess)
-	if err != nil {
-		return err
-	}
-	return wait()
 }
 
 func (dockerSessionOperator) StartReadyTmuxSession(name string, _ *session.Session) (func() error, error) {
@@ -113,17 +89,6 @@ func (gatepostSessionOperator) EnsureTmuxSession(name string, sess *session.Sess
 		return fmt.Errorf("gatepost session %q has no runtime container", name)
 	}
 	return session.EnsureTmuxSessionInContainer(name, sess.Target.ContainerName, sess)
-}
-
-func (op gatepostSessionOperator) AttachTmuxSession(name string, sess *session.Session) error {
-	if err := op.EnsureTmuxSession(name, sess); err != nil {
-		return err
-	}
-	wait, err := op.StartReadyTmuxSession(name, sess)
-	if err != nil {
-		return err
-	}
-	return wait()
 }
 
 func (gatepostSessionOperator) StartReadyTmuxSession(name string, _ *session.Session) (func() error, error) {
@@ -151,18 +116,6 @@ func EnsureTmuxSession(name string, sess *session.Session) error {
 		return err
 	}
 	return op.EnsureTmuxSession(name, sess)
-}
-
-// AttachTmuxSession attaches the current terminal to the target's tmux session.
-func AttachTmuxSession(name string, sess *session.Session) error {
-	if sess == nil {
-		return fmt.Errorf("nil session")
-	}
-	op, err := ResolveSessionOperator(sess.Target)
-	if err != nil {
-		return err
-	}
-	return op.AttachTmuxSession(name, sess)
 }
 
 // StartReadyTmuxSession starts a handoff without repeating target readiness checks.

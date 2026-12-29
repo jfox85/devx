@@ -36,6 +36,7 @@ const (
 // its provider has no auth configured). Nothing was started or queued.
 type ModelError struct {
 	Requested   string
+	Agent       string   // harness the model was checked for; "" = Pi
 	Reason      string   // "unknown_or_unavailable" or "ambiguous"
 	Candidates  []string // ambiguous: the matching provider/model refs
 	Suggestions []string // close matches
@@ -48,8 +49,14 @@ func (e *ModelError) Error() string {
 			e.Requested, strings.Join(e.Candidates, ", "))
 	}
 	msg := fmt.Sprintf("model %q is unknown or unavailable (not listed by `pi --list-models`; its provider may have no auth configured). Nothing was started or queued. Pass one of valid_models as provider/model", e.Requested)
+	if e.Agent == HarnessAgy {
+		msg = fmt.Sprintf("model %q is not one Antigravity offers. Nothing was started or queued. Pass one of valid_models", e.Requested)
+	}
 	if len(e.Suggestions) > 0 {
 		msg += "; closest: " + strings.Join(e.Suggestions, ", ")
+	}
+	if e.Agent == HostBoat {
+		msg = fmt.Sprintf("model %q is not available on Boat VMs. Nothing was started. Pass one of valid_models, or use host \"local\"", e.Requested)
 	}
 	return msg
 }

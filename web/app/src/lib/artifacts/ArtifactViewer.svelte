@@ -39,12 +39,14 @@
   let failedURL = ''
   $: failed = current?.url === failedURL
 
-  $: current = items[index] || null
+  $: item = items[index] || null
+  $: resource = item?.resource || null
+  $: current = resource ? {...item, url:$resource?.url} : item
   $: kind = renderKind(current)
   $: prevIndex = neighborIndex(items, index, -1)
   $: nextIndex = neighborIndex(items, index, 1)
   $: hasNeighbors = prevIndex !== -1 && prevIndex !== index
-  $: if (current && kind === 'text' && textFor !== current.id+'|'+current.url) loadText(current)
+  $: if (!resource && current?.url && kind === 'text' && textFor !== current.id+'|'+current.url) loadText(current)
 
   async function loadText(a) {
     const request=++textRequest
@@ -137,8 +139,8 @@
     {#if kind === 'image'}
       <button class="viewer-btn" title={actualSize ? 'fit to screen' : 'show actual size'} on:click={() => actualSize = !actualSize}>{actualSize ? 'Fit' : '1:1'}</button>
     {/if}
-    <button class="viewer-btn" title="open in new tab or default app" on:click={() => run(openArtifactExternally)}>Open</button>
-    <button class="viewer-btn" title="download artifact" on:click={() => run(downloadArtifactFile)}>Download</button>
+    <button disabled={!current?.url} class="viewer-btn" title="open in new tab or default app" on:click={() => run(openArtifactExternally)}>Open</button>
+    <button disabled={!current?.url} class="viewer-btn" title="download artifact" on:click={() => run(downloadArtifactFile)}>Download</button>
     <button class="viewer-btn" title="close viewer (Esc)" aria-label="close viewer" on:click={onClose}>✕</button>
   </div>
 
@@ -147,7 +149,9 @@
   {/if}
 
   <div class="relative flex-1 min-h-0">
-    {#if !current || !isViewable(current)}
+    {#if resource && !current?.url}
+      <div class="p-6 text-sm text-gray-400" role="status">{$resource?.error || 'Loading preview…'}</div>
+    {:else if !current || !isViewable(current)}
       <div class="h-full flex items-center justify-center p-6 text-sm text-gray-400">No fullscreen preview for this artifact. Use Open or Download.</div>
     {:else if failed && (kind === 'image' || kind === 'video')}
       <div class="h-full flex flex-col items-center justify-center gap-3 p-8 text-center text-gray-400" role="status"><p>Preview couldn’t be loaded.</p><button class="viewer-btn" on:click={() => run(openArtifactExternally)}>Open original file</button></div>
@@ -171,10 +175,12 @@
           <video on:error={() => failedURL=current.url} src={current.url} controls playsinline class="max-w-full max-h-full"></video>
         </div>
       {/key}
-    {:else if current.externalLibrary && current.file?.toLowerCase().endsWith('.pdf')}
+    {:else if (resource || current.externalLibrary) && current.file?.toLowerCase().endsWith('.pdf')}
       {#key current.id}<PDFPreview url={current.url}/>{/key}
     {:else if kind === 'html' || kind === 'iframe'}
       {#key current.id}<iframe title={current.title} src={current.url} sandbox="" class="absolute inset-0 w-full h-full border-0 bg-white"></iframe>{/key}
+    {:else if resource && kind === 'text'}
+      {#if resource.markdown}<div class="absolute inset-0 overflow-auto"><MarkdownPreview text={$resource.text}/></div>{:else}<pre class="absolute inset-0 overflow-auto text-xs sm:text-sm font-mono whitespace-pre-wrap p-4 text-gray-200">{$resource.text}</pre>{/if}
     {:else if kind === 'text' && textError}
       <div class="h-full flex flex-col items-center justify-center gap-3 p-6" role="status"><p>{textError}</p><button class="viewer-btn" on:click={()=>loadText(current)}>Retry preview</button><button class="viewer-btn" on:click={()=>run(openArtifactExternally)}>Open original file</button></div>
     {:else if kind === 'text'}

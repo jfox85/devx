@@ -235,8 +235,6 @@ func (s *Store) AllowFuture(fromSession, toSession, fromPath, toPath string) err
 	})
 }
 
-func (s *Store) Approvals() (*ApprovalStore, error) { return s.loadApprovals() }
-
 func (s *Store) path(id string) string { return filepath.Join(s.dir, id+".json") }
 
 func validateRequestID(id string) error {
