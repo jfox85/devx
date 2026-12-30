@@ -106,6 +106,8 @@ export function evictGrant(id) {
 
 export function prefetchSessionOpen(id, name, { grantFn = owner, fetchFn = globalThis.fetch } = {}) {
   if (!id || !name || typeof fetchFn !== 'function') return null
+  // Boat relay POSTs call markOwnerUse; never run speculative opens against Boats.
+  if (/^Boat-[a-f0-9]{24}~/.test(id)) return null
   const existing = openPrefetches.get(id)
   if (existing && Date.now() - existing.at <= OPEN_PREFETCH_TTL_MS) return existing.promise
   if (existing) {
@@ -117,7 +119,7 @@ export function prefetchSessionOpen(id, name, { grantFn = owner, fetchFn = globa
   const grantSource = peekGrant(id) || prefetchGrant(id, { grantFn })
   const promise = Promise.resolve(grantSource).then(async (grant) => {
     const sessionName = grant?.session?.name || name
-    if (!grant?.origin || !grant?.token || !sessionName) return null
+    if (!grant?.origin || !grant?.token || !sessionName || grant.origin.includes('/pilot/relay/')) return null
     const res = await fetchFn(grant.origin + '/api/session/open', {
       method: 'POST',
       headers: {

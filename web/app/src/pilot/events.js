@@ -30,7 +30,6 @@ export function createPilotEvents({
   let hiddenTimer = null
   let unloadTimer = null
   let reconnectNeeded = false
-  let hadOpen = false
 
   function closeStream() {
     if (es) {
@@ -46,15 +45,16 @@ export function createPilotEvents({
     if (!running || es || !EventSourceImpl) return
     const stream = new EventSourceImpl('/pilot/api/events', { withCredentials: true })
     es = stream
+    let settledOpen = false
     const markLive = () => {
-      if (es !== stream) return
+      if (es !== stream || settledOpen) return
+      settledOpen = true
       pilotEventsConnected.set(true)
-      if (reconnectNeeded || hadOpen) {
+      if (reconnectNeeded) {
         reconnectNeeded = false
         onDirectory()
         onBoats()
       }
-      hadOpen = true
     }
     stream.onopen = markLive
     stream.addEventListener('ready', markLive)
@@ -66,6 +66,7 @@ export function createPilotEvents({
     })
     stream.onerror = () => {
       if (es !== stream) return
+      settledOpen = false
       pilotEventsConnected.set(false)
       reconnectNeeded = true
     }
@@ -120,7 +121,6 @@ export function createPilotEvents({
   function start() {
     if (running) return
     running = true
-    hadOpen = false
     reconnectNeeded = false
     doc?.addEventListener('visibilitychange', handleVisibility)
     win?.addEventListener('pagehide', handlePageHide)

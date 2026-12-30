@@ -7,6 +7,7 @@ export function getServerProtocol() { return serverProtocol }
 
 let sessionsCache = { etag: '', data: null }
 const windowsCache = new Map()
+let legacyDirectToolSummary = false
 
 // handle401 clears the auth marker and reloads so the login form reappears.
 function handle401() {
@@ -56,14 +57,23 @@ export async function getBootstrap() {
 }
 
 export async function openSession(sessionName, { preferredWindow = null, maxMessages = 40, ackAttention = false, includeArtifacts = true, includeCapabilities = true, toolSummary = true, signal } = {}) {
-  const body = { name: sessionName }
-  if (preferredWindow != null && !Number.isNaN(preferredWindow)) body.preferred_window = Number(preferredWindow)
-  if (maxMessages) body.max_messages = Number(maxMessages)
-  if (ackAttention) body.ack_attention = true
-  if (includeArtifacts) body.include_artifacts = true
-  if (includeCapabilities) body.include_capabilities = true
-  if (toolSummary) body.tool_summary = true
-  const res = await apiFetch('/sessions/open', { method: 'POST', body: JSON.stringify(body), signal })
+  const sendOpen = (withSummary) => {
+    const body = { name: sessionName }
+    if (preferredWindow != null && !Number.isNaN(preferredWindow)) body.preferred_window = Number(preferredWindow)
+    if (maxMessages) body.max_messages = Number(maxMessages)
+    if (ackAttention) body.ack_attention = true
+    if (includeArtifacts) body.include_artifacts = true
+    if (includeCapabilities) body.include_capabilities = true
+    if (withSummary) body.tool_summary = true
+    return apiFetch('/sessions/open', { method: 'POST', body: JSON.stringify(body), signal })
+  }
+  const useSummary = toolSummary && !legacyDirectToolSummary
+  let res = await sendOpen(useSummary)
+  if (res.status === 400 && useSummary) {
+    await res.body?.cancel?.()
+    legacyDirectToolSummary = true
+    res = await sendOpen(false)
+  }
   if (!res.ok) return null
   const data = await res.json().catch(() => null)
   if (!data || !(data.protocol >= 1) || (!Array.isArray(data.windows) && !data.repair)) {

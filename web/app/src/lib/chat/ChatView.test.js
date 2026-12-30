@@ -752,6 +752,15 @@ it('fetches full tool output lazily when a summarized tool group opens', async (
   expect(m.fetchFn.calls.filter(c => c.path.startsWith('/api/pi-chat/tool-output'))).toHaveLength(1)
   expect(m.target.textContent).toContain('full expanded output body')
   expect(m.target.textContent).toContain('2.0 KB')
+
+  // Search matches text inside loaded full tool output, not just preview.
+  byLabel(m.target, 'Search messages').click()
+  await flush()
+  const search = m.target.querySelector('input[type="search"], input[placeholder*="Search"]')
+  search.value = 'expanded output'
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
+  expect(byLabel(m.target, 'Search loaded history').textContent).toContain('full expanded output body')
 })
 
 it('does not poll artifacts periodically and refreshes on focus and managed turn completion', async () => {

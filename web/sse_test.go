@@ -165,10 +165,11 @@ func TestHandleEventsReplaysShowAndEmitsReady(t *testing.T) {
 		t.Fatalf("unexpected ready payload: %+v", ready)
 	}
 
-	// Verify Last-Event-ID header works when since_id query param is omitted.
+	// Verify Last-Event-ID takes precedence over a stale since_id query param
+	// (native EventSource reconnects reuse the initial URL while updating the header).
 	ctx2, cancel2 := context.WithCancel(context.Background())
-	req2 := httptest.NewRequest(http.MethodGet, "/api/events", nil).WithContext(ctx2)
-	req2.Header.Set("Last-Event-ID", "0")
+	req2 := httptest.NewRequest(http.MethodGet, "/api/events?since_id=0&since_epoch="+h.epoch, nil).WithContext(ctx2)
+	req2.Header.Set("Last-Event-ID", "1")
 	rec2 := &flushRecorder{ResponseRecorder: httptest.NewRecorder(), flushed: make(chan struct{}, 4)}
 	done2 := make(chan struct{})
 	go func() {
@@ -182,8 +183,8 @@ func TestHandleEventsReplaysShowAndEmitsReady(t *testing.T) {
 	}
 	cancel2()
 	<-done2
-	if !strings.Contains(rec2.Body.String(), "missed.png") {
-		t.Fatalf("expected Last-Event-ID replay, got %q", rec2.Body.String())
+	if strings.Contains(rec2.Body.String(), "missed.png") {
+		t.Fatalf("expected Last-Event-ID=1 to override stale since_id=0, got %q", rec2.Body.String())
 	}
 }
 

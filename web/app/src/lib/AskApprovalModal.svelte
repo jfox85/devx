@@ -18,6 +18,12 @@
   let lastPushedNonce = 0
   let stateSeq = 0
   let hasPushed = false
+  let wasEventsConnected = false
+
+  $: if (mounted) {
+    if (eventsConnected && !wasEventsConnected && !document.hidden) load()
+    wasEventsConnected = eventsConnected
+  }
 
   $: if (pushedPending?.nonce && pushedPending.nonce !== lastPushedNonce) {
     lastPushedNonce = pushedPending.nonce
@@ -129,7 +135,7 @@
         }
       }
     }
-    timer = setInterval(() => { if (!document.hidden && !eventsConnected) load() }, 60000)
+    timer = setInterval(() => { if (!document.hidden) load() }, 60000)
     document.addEventListener('visibilitychange', handleVisibilityChange)
   })
 

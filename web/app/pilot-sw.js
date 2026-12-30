@@ -62,6 +62,12 @@ function shouldEvictResponse(res) {
   return contentType.includes('text/html')
 }
 
+async function putBestEffort(cache, request, response) {
+  try {
+    await cache.put(request, response)
+  } catch { /* quota or storage errors must not break network asset loads */ }
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return
   const url = new URL(event.request.url)
@@ -73,7 +79,7 @@ self.addEventListener('fetch', (event) => {
         if (cached) return cached
         const res = await fetch(event.request)
         if (isCacheableResponse(url, res)) {
-          await cache.put(event.request, res.clone())
+          event.waitUntil(putBestEffort(cache, event.request, res.clone()))
         }
         return res
       })
@@ -89,9 +95,9 @@ self.addEventListener('fetch', (event) => {
           const revalidate = fetch(event.request, { cache: 'no-cache' })
             .then(async (fresh) => {
               if (isCacheableResponse(url, fresh)) {
-                await cache.put(event.request, fresh.clone())
+                await putBestEffort(cache, event.request, fresh.clone())
               } else if (shouldEvictResponse(fresh)) {
-                await cache.delete(event.request)
+                try { await cache.delete(event.request) } catch {}
               }
             })
             .catch(() => {})
@@ -100,7 +106,7 @@ self.addEventListener('fetch', (event) => {
         }
         const res = await fetch(event.request)
         if (isCacheableResponse(url, res)) {
-          await cache.put(event.request, res.clone())
+          event.waitUntil(putBestEffort(cache, event.request, res.clone()))
         }
         return res
       })

@@ -67,6 +67,19 @@ test('prefetchSessionOpen is single-use and enforces 5s TTL', async () => {
   assert.equal(res401, null)
   assert.equal(peekGrant('mac~si_401'), null)
 
+  // Boat IDs and relay origins are never speculatively opened (avoids markOwnerUse).
+  let boatOpens = 0
+  assert.equal(prefetchSessionOpen('Boat-0123456789abcdef01234567~si_1', 'boat-s', {
+    grantFn: async () => ({ origin: 'https://manager.example/pilot/relay/Boat-0123456789abcdef01234567', token: 't', expires: Date.now() / 1000 + 300 }),
+    fetchFn: async () => { boatOpens++; return Response.json({ protocol: 1, windows: [] }) },
+  }), null)
+  assert.equal(boatOpens, 0)
+  await prefetchSessionOpen('custom~si_relay', 'relay-s', {
+    grantFn: async () => ({ origin: 'https://manager.example/pilot/relay/custom', token: 't', expires: Date.now() / 1000 + 300 }),
+    fetchFn: async () => { boatOpens++; return Response.json({ protocol: 1, windows: [] }) },
+  })
+  assert.equal(boatOpens, 0)
+
   // TTL expiry drops stale entry.
   const origNow = Date.now
   try {

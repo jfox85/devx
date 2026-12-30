@@ -118,18 +118,19 @@ func (h *sseHub) broadcastEvent(event, data string) {
 }
 
 func parseEventsSince(r *http.Request) (uint64, bool) {
-	raw := r.URL.Query().Get("since_id")
-	if raw == "" {
-		raw = r.Header.Get("Last-Event-ID")
+	// Prefer Last-Event-ID over the initial since_id query parameter so native
+	// EventSource reconnects do not replay already-delivered show events.
+	if raw := r.Header.Get("Last-Event-ID"); raw != "" {
+		if id, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			return id, true
+		}
 	}
-	if raw == "" {
-		return 0, false
+	if raw := r.URL.Query().Get("since_id"); raw != "" {
+		if id, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			return id, true
+		}
 	}
-	id, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return id, true
+	return 0, false
 }
 
 // handleEvents is the GET /api/events SSE endpoint.

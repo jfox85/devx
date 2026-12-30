@@ -89,6 +89,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   let catalogAbort = null, historyAbort = null, historyGeneration = 0, olderMessages = [], catalogAttemptedInstance = null
   const expandedToolIds = new Set()
   const toolOutputAborts = new Set()
+  const toolOutputSeq = new Map()
   const win = String(windowIndex ?? '')
   const baseQuery = () => new URLSearchParams({ name: sessionName, window: win })
 
@@ -267,7 +268,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       patch.catalog = null; patch.catalogLoading=false; patch.historyLoading=false; catalogAttemptedInstance=null
       olderMessages = []; historyGeneration++
       patch.historyBefore = null; patch.historyHasMore = false
-      patch.toolOutputs = {}; expandedToolIds.clear()
+      patch.toolOutputs = {}; expandedToolIds.clear(); toolOutputSeq.clear()
       for (const c of toolOutputAborts) c.abort()
       toolOutputAborts.clear()
       catalogAbort?.abort(); catalogAbort = null; historyAbort?.abort(); historyAbort = null
@@ -281,7 +282,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   function acceptSnapshot(snap) {
     const current = state.snapshot
     if (current && current.instance === snap.instance && snap.revision < current.revision) return false
-    if(current&&current.history_generation!==snap.history_generation){imageCache.reset();expandedToolIds.clear();for(const c of toolOutputAborts)c.abort();toolOutputAborts.clear();set({toolOutputs:{}})}
+    if(current&&current.history_generation!==snap.history_generation){imageCache.reset();expandedToolIds.clear();toolOutputSeq.clear();for(const c of toolOutputAborts)c.abort();toolOutputAborts.clear();set({toolOutputs:{}})}
     const finishedExpanded = []
     if (current && expandedToolIds.size) {
       const prevByID = new Map()
@@ -799,8 +800,14 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const gen = state.snapshot.history_generation ?? 0
     for (let i = 0; i < toFetch.length; i += 25) {
       const batch = toFetch.slice(i, i + 25)
+      const batchSeqs = new Map()
       const loadingPatch = { ...state.toolOutputs }
-      for (const id of batch) loadingPatch[id] = { status: 'loading' }
+      for (const id of batch) {
+        const seq = (toolOutputSeq.get(id) || 0) + 1
+        toolOutputSeq.set(id, seq)
+        batchSeqs.set(id, seq)
+        loadingPatch[id] = { status: 'loading' }
+      }
       set({ toolOutputs: loadingPatch })
       const controller = new AbortController()
       toolOutputAborts.add(controller)
@@ -817,7 +824,10 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
         if (data?.instance !== binding.instance || data?.session_id !== binding.session_id || (data?.history_generation ?? 0) !== gen) return
         const next = { ...state.toolOutputs }
         const outputs = data.outputs || {}
+        let changed = false
         for (const id of batch) {
+          if (toolOutputSeq.get(id) !== batchSeqs.get(id)) continue
+          changed = true
           const item = outputs[id]
           if (item && typeof item.text === 'string') {
             next[id] = { status: 'ready', text: item.text, truncated: !!item.truncated, streaming: !!item.streaming }
@@ -825,12 +835,22 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
             next[id] = { status: 'error', error: 'Output unavailable' }
           }
         }
-        set({ toolOutputs: next })
+        if (changed) set({ toolOutputs: next })
       } catch (err) {
-        if (destroyed || controller.signal.aborted || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
+        if (destroyed || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
         const next = { ...state.toolOutputs }
-        for (const id of batch) next[id] = { status: 'error', error: err?.message || 'Could not load output' }
-        set({ toolOutputs: next })
+        let changed = false
+        for (const id of batch) {
+          if (toolOutputSeq.get(id) !== batchSeqs.get(id)) continue
+          if (next[id]?.status === 'loading') {
+            changed = true
+            next[id] = {
+              status: 'error',
+              error: controller.signal.aborted ? 'Output request interrupted' : (err?.message || 'Could not load output'),
+            }
+          }
+        }
+        if (changed) set({ toolOutputs: next })
       } finally {
         clearTimeout(deadline)
         toolOutputAborts.delete(controller)

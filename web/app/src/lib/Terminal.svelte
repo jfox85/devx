@@ -1117,7 +1117,9 @@
     } catch { /* ignore */ }
   }
 
+  let lastWindowPollAt = 0
   async function loadWindows({ poll = false, initial = false } = {}) {
+    lastWindowPollAt = Date.now()
     if (initial) ensureChatView()
     const name = session.name
     const generation = ++piDiscoveryGeneration
@@ -1610,7 +1612,11 @@
         localArtifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
       }).catch(() => {}), 500)
     }
-    windowPollTimer = setInterval(() => { if (!document.hidden && !eventsConnected) loadWindows({ poll: true }) }, 3000)
+    windowPollTimer = setInterval(() => {
+      if (document.hidden) return
+      if (eventsConnected && Date.now() - lastWindowPollAt < 15_000) return
+      loadWindows({ poll: true })
+    }, 3000)
     // visualViewport fires on mobile when the address bar hides/shows or the
     // soft keyboard appears — more reliable than ResizeObserver alone.
     window.visualViewport?.addEventListener('resize', scheduleRefresh)

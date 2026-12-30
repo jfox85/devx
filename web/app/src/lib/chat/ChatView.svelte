@@ -242,7 +242,16 @@
   $: selectedHelp = paletteVisible ? suggestions[selectedCommand] : commandDocumentation(s.draft, s.catalog?.commands || [])
   $: activeCommandId = paletteVisible && suggestions[selectedCommand] ? commandListId+'-'+selectedCommand : undefined
   $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
-  $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
+  function resolvedMessageText(message) {
+    if (!message) return ''
+    if (message.role === 'tool' && message.text_omitted) {
+      const loaded = s.toolOutputs?.[message.id]
+      if (loaded?.status === 'ready') return loaded.text
+    }
+    return message.text || ''
+  }
+  $: hasUnloadedToolOutput = s.messages.some(m => m?.role === 'tool' && m.text_omitted && s.toolOutputs?.[m.id]?.status !== 'ready')
+  $: searchResults = searchQuery.trim() ? s.messages.filter(message => resolvedMessageText(message).toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
 
   $: currentModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)
   $: headerModel = currentModel ? modelDisplayName(currentModel) : snap?.model?.split('/').slice(1).join('/') || snap?.model
@@ -617,10 +626,28 @@
     await chat.loadOlder();await tick()
     if(element)element.scrollTop=oldTop+element.scrollHeight-oldHeight
   }
+  let openToolGroupIds = new Set()
+  function syncOpenToolOutputs() {
+    if (!openToolGroupIds.size) return
+    const ids = []
+    for (const item of items) {
+      if (item.kind === 'tools' && openToolGroupIds.has(item.id)) {
+        for (const t of item.tools) if (t.text_omitted) ids.push(t.id)
+      }
+    }
+    if (ids.length) chat.loadToolOutputs(ids)
+  }
+  $: if (openToolGroupIds.size && items) syncOpenToolOutputs()
+
   function findMessage(id){
     const element=Array.from(listEl?.querySelectorAll('[data-message-id]')||[]).find(element=>element.dataset.messageId===id)
     const details=element?.closest('details')
     if(details)details.open=true
+    const group = items.find(item => item.kind === 'tools' && item.tools.some(t => t.id === id))
+    if (group) {
+      openToolGroupIds.add(group.id)
+      openToolGroupIds = openToolGroupIds
+    }
     const msg = s.messages.find(m => m && m.id === id)
     if (msg?.role === 'tool' && msg.text_omitted) chat.loadToolOutputs([id])
     stickToBottom=false;searchOpen=false;element?.scrollIntoView({block:'center',behavior:'auto'});element?.focus()
@@ -633,9 +660,14 @@
   }
 
   function handleToolGroupToggle(group, event) {
-    if (!event?.currentTarget?.open) return
-    const ids = group.tools.filter(t => t.text_omitted).map(t => t.id)
-    if (ids.length) chat.loadToolOutputs(ids)
+    if (event?.currentTarget?.open) {
+      openToolGroupIds.add(group.id)
+      const ids = group.tools.filter(t => t.text_omitted).map(t => t.id)
+      if (ids.length) chat.loadToolOutputs(ids)
+    } else {
+      openToolGroupIds.delete(group.id)
+    }
+    openToolGroupIds = openToolGroupIds
   }
 
   function toolSummary(group) {
@@ -899,8 +931,8 @@
     {/if}
     {#if searchOpen}
       <section class="toolbar-search-results" aria-label="Search loaded history">
-        <p class="text-[12px] text-gray-500 p-2">Searches loaded messages, showing up to 100 matches. Load earlier messages to search more.</p>
-        {#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 px-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':agentLabel} · {message.text.slice(0,160)}</button>{/each}
+        <p class="text-[12px] text-gray-500 p-2">Searches loaded messages, showing up to 100 matches. Load earlier messages to search more.{#if hasUnloadedToolOutput} Expand summarized tool outputs to search their full text.{/if}</p>
+        {#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 px-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':agentLabel} · {resolvedMessageText(message).slice(0,160)}</button>{/each}
         {#if searchQuery.trim() && !searchResults.length}<p class="text-[14px] text-gray-400 p-2">No matches in loaded messages.</p>{/if}
       </section>
     {/if}

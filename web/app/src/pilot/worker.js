@@ -63,6 +63,7 @@ export class Events {
 }
 
 const legacyOpenOrigins = new Set()
+const legacyToolSummaryOrigins = new Set()
 
 export class WorkerClient {
   controller = new AbortController()
@@ -78,19 +79,28 @@ export class WorkerClient {
     }
     const grant = await this.authorize()
     if (legacyOpenOrigins.has(grant.origin)) return null
-    const body = {
-      name,
-      ...(windowIndex != null ? { window: windowIndex } : {}),
-      max_messages: maxMessages,
-      include_capabilities: true,
-      include_artifacts: true,
-      tool_summary: true,
+    const sendOpen = (includeToolSummary) => {
+      const body = {
+        name,
+        ...(windowIndex != null ? { window: windowIndex } : {}),
+        max_messages: maxMessages,
+        include_capabilities: true,
+        include_artifacts: true,
+        ...(includeToolSummary ? { tool_summary: true } : {}),
+      }
+      return this.fetch('/api/session/open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
     }
-    const res = await this.fetch('/api/session/open', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
+    const useToolSummary = !legacyToolSummaryOrigins.has(grant.origin)
+    let res = await sendOpen(useToolSummary)
+    if (res.status === 400 && useToolSummary) {
+      await res.body?.cancel()
+      legacyToolSummaryOrigins.add(grant.origin)
+      res = await sendOpen(false)
+    }
     if (res.status === 403 || res.status === 404) {
       legacyOpenOrigins.add(grant.origin)
       return null

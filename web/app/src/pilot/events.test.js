@@ -60,8 +60,11 @@ test('pilot events stream dispatches updates, suspends on unload/hide, and refre
     assert.equal(instances[0].url, '/pilot/api/events')
     assert.deepEqual(instances[0].opts, { withCredentials: true })
 
+    instances[0].onopen?.()
     instances[0].emit('ready', '{"seq":1}')
     assert.equal(pilotEventsConnected.get(), true)
+    assert.equal(dirEvents, 0)
+    assert.equal(boatEvents, 0)
     instances[0].emit('directory')
     instances[0].emit('boats')
     assert.equal(dirEvents, 1)
@@ -76,10 +79,11 @@ test('pilot events stream dispatches updates, suspends on unload/hide, and refre
     assert.equal(instances[0].closed, true)
     assert.equal(pilotEventsConnected.get(), false)
 
-    // Returning visible reopens and triggers conditional catch-up refresh.
+    // Returning visible reopens and dispatches catch-up refresh once across onopen + ready.
     doc.hidden = false
     doc.dispatch('visibilitychange')
     assert.equal(instances.length, 2)
+    instances[1].onopen?.()
     instances[1].emit('ready', '{"seq":2}')
     assert.equal(pilotEventsConnected.get(), true)
     assert.equal(dirEvents, 2)

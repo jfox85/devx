@@ -704,4 +704,43 @@ describe('createPiChatController — delta streaming and fast wake', () => {
     expect(requested).toHaveLength(2)
     expect(t.state.toolOutputs['tool:1']).toEqual({ status: 'ready', text: 'final-full', truncated: false, streaming: false })
   })
+
+  it('fences out-of-order streaming tool outputs and marks aborted requests retryable', async () => {
+    const pending = []
+    const t = setup({
+      initial: available(snapshot({
+        revision: 1,
+        history_generation: 0,
+        messages: [{ id: 'tool:race', role: 'tool', name: 'bash', text: 'p', text_omitted: true, text_bytes: 500, streaming: true }],
+      })),
+      handler: (req) => {
+        if (req.path.startsWith('/api/pi-chat/tool-output')) {
+          return new Promise((resolve, reject) => pending.push({ resolve, reject }))
+        }
+        return json(available(snapshot({ revision: 1, history_generation: 0 })))
+      },
+    })
+    t.controller.start()
+    const firstCall = t.controller.loadToolOutputs(['tool:race'])
+    // Streaming completes while first fetch is still in flight.
+    t.ES.instances[0].emit('snapshot', snapshot({
+      revision: 2,
+      history_generation: 0,
+      messages: [{ id: 'tool:race', role: 'tool', name: 'bash', text: 'p', text_omitted: true, text_bytes: 800, streaming: false }],
+    }))
+    // Resolve the second (final) response first, then the slower stale streaming response.
+    pending[1].resolve(json({ instance: BINDING.instance, session_id: BINDING.session_id, history_generation: 0, outputs: { 'tool:race': { text: 'final' } } }))
+    await flush()
+    pending[0].resolve(json({ instance: BINDING.instance, session_id: BINDING.session_id, history_generation: 0, outputs: { 'tool:race': { text: 'stale', streaming: true } } }))
+    await firstCall
+    await flush()
+    expect(t.state.toolOutputs['tool:race'].text).toBe('final')
+
+    // Aborted request transitions to retryable error instead of staying loading.
+    const abortCall = t.controller.loadToolOutputs(['tool:race'], { force: true })
+    pending[2].reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    await abortCall
+    await flush()
+    expect(t.state.toolOutputs['tool:race'].status).toBe('error')
+  })
 })
