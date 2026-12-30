@@ -49,6 +49,7 @@
   export let initial = null
   export let initialArtifacts = null
   export let artifactEvent = null
+  export let eventsConnected = false
   export let onTerminal = () => {}
   export let showTerminal = true
   export let onBindingChange = null
@@ -64,6 +65,14 @@
   let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
   let lastChatArtifactNonce = null
   let lastSnapState = null
+  let artifactsMounted = false
+  let wasEventsConnected = false
+  $: if (artifactsMounted) {
+    if (!deps.managed && eventsConnected && !wasEventsConnected && document.visibilityState !== 'hidden') {
+      refreshArtifacts()
+    }
+    wasEventsConnected = eventsConnected
+  }
   $: if (artifactEvent?.nonce && artifactEvent.nonce !== lastChatArtifactNonce && artifactEvent.session === sessionName) {
     lastChatArtifactNonce = artifactEvent.nonce
     refreshArtifacts()
@@ -721,6 +730,8 @@
   onMount(() => {
     chat.start()
     if (!Array.isArray(initialArtifacts)) refreshArtifacts()
+    wasEventsConnected = eventsConnected
+    artifactsMounted = true
     window.addEventListener('focus', wakeArtifacts)
     document.addEventListener('visibilitychange', wakeArtifacts)
     document.addEventListener('visibilitychange', handleVisibility)

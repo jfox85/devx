@@ -253,7 +253,16 @@
       onOpen: () => { eventsConnected = true },
       onError: () => { eventsConnected = false },
       onMeta: ({ epoch, seq }) => {
-        if (epoch) lastEventsEpoch = epoch
+        const prevEpoch = lastEventsEpoch
+        if (epoch) {
+          lastEventsEpoch = epoch
+          if (prevEpoch && prevEpoch !== epoch) {
+            lastEventsSeq = Number.isInteger(seq) && seq >= 0 ? seq : null
+            closeEventsSSE()
+            openEventsSSE()
+            return
+          }
+        }
         if (Number.isInteger(seq) && seq >= 0) lastEventsSeq = seq
       },
     })

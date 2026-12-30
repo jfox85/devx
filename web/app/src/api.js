@@ -707,26 +707,32 @@ export function subscribeToEvents(handlers, options = {}) {
   }
   const url = params.size ? '/api/events?' + params.toString() : '/api/events'
   const es = new EventSource(url, { withCredentials: true })
-  es.onopen = () => options.onOpen?.()
-  es.onerror = () => options.onError?.()
+  let closed = false
+  es.onopen = () => { if (!closed) options.onOpen?.() }
+  es.onerror = () => { if (!closed) options.onError?.() }
   es.addEventListener('ready', (e) => {
+    if (closed) return
     try {
       const meta = JSON.parse(e.data)
       if (meta && typeof meta === 'object') options.onMeta?.(meta)
     } catch { /* ignore malformed ready metadata */ }
-    options.onOpen?.()
+    if (!closed) options.onOpen?.()
   })
   for (const [event, fn] of Object.entries(handlers)) {
     es.addEventListener(event, (e) => {
+      if (closed) return
       if (typeof e?.lastEventId === 'string' && /^\d+$/.test(e.lastEventId)) {
         options.onMeta?.({ seq: Number(e.lastEventId) })
       }
       try {
-        fn(JSON.parse(e.data))
+        if (!closed) fn(JSON.parse(e.data))
       } catch { /* ignore malformed events */ }
     })
   }
-  return () => es.close()
+  return () => {
+    closed = true
+    es.close()
+  }
 }
 
 

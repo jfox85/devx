@@ -13,7 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const appRoot = resolve(here, '../../..')
 const svelteClient = join(appRoot, 'node_modules/svelte/src/index-client.js')
 
-let ChatView, mount, unmount, flushSync
+let ChatView, ChatViewHost, mount, unmount, flushSync
 
 beforeAll(async () => {
   const outDir = join(appRoot, 'node_modules/.vitest-svelte')
@@ -40,6 +40,19 @@ beforeAll(async () => {
   }
   const outFile = compileComponent(join(here, 'ChatView.svelte'))
   ChatView = (await import(/* @vite-ignore */ outFile)).default
+  const hostSrc = compile(
+    `<script>
+      export let Comp
+      export let props = {}
+      export let eventsConnected = false
+      export function setConnected(v) { eventsConnected = v }
+    </script>
+    <svelte:component this={Comp} {...props} {eventsConnected} />`,
+    { generate: 'client', filename: 'ChatViewHost.svelte', dev: false },
+  ).js.code.replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(svelteClient)}`)
+  const hostFile = join(outDir, 'ChatViewHost.compiled.js')
+  writeFileSync(hostFile, hostSrc)
+  ChatViewHost = (await import(/* @vite-ignore */ hostFile)).default
   ;({ mount, unmount, flushSync } = await import(/* @vite-ignore */ svelteClient))
 })
 
@@ -830,4 +843,60 @@ it('does not poll artifacts periodically and refreshes on focus and managed turn
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('refreshes artifacts for direct sessions when the event stream reconnects', async () => {
+  const renderHosted = async (managed) => {
+    let artifactCalls = 0
+    const ES = makeFakeEventSource()
+    const fetchFn = makeFakeFetch(() => json({ request_id: 'req-1', state: 'accepted' }))
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    const component = mount(ChatViewHost, {
+      target,
+      props: {
+        Comp: ChatView,
+        eventsConnected: true,
+        props: {
+          sessionName: 'alpha',
+          windowIndex: 0,
+          initial: { available: true, binding: BINDING, snapshot: snapshot({ revision: 1, state: 'idle', messages: [] }) },
+          initialArtifacts: [],
+          deps: {
+            managed,
+            listArtifacts: async () => {
+              artifactCalls++
+              return []
+            },
+            fetch: fetchFn,
+            EventSource: ES,
+            localStorage: fakeStorage(),
+            sessionStorage: fakeStorage(),
+            uuid: () => 'req-1',
+            logger: { warn() {} },
+          },
+        },
+      },
+    })
+    mounted.push({ component, target, ES, fetchFn })
+    await flush()
+    return { component, getCalls: () => artifactCalls }
+  }
+
+  const direct = await renderHosted(false)
+  expect(direct.getCalls()).toBe(0)
+  direct.component.setConnected(false)
+  await flush()
+  expect(direct.getCalls()).toBe(0)
+  direct.component.setConnected(true)
+  await flush()
+  expect(direct.getCalls()).toBe(1)
+
+  const managed = await renderHosted(true)
+  expect(managed.getCalls()).toBe(0)
+  managed.component.setConnected(false)
+  await flush()
+  managed.component.setConnected(true)
+  await flush()
+  expect(managed.getCalls()).toBe(0)
 })

@@ -161,6 +161,36 @@ test('subscribeToEvents passes since params and tracks ready/lastEventId metadat
     assert.equal(created[1].url, '/api/events?since_id=0')
     subscribeToEvents({})
     assert.equal(created[2].url, '/api/events')
+
+    // Closing inside onMeta (e.g. recreating on epoch change) suppresses onOpen and later callbacks.
+    let reopened = false
+    let closedOpens = 0
+    let closedErrors = 0
+    let closedShows = 0
+    let unsubOld
+    unsubOld = subscribeToEvents(
+      { show: () => closedShows++ },
+      {
+        sinceId: 5,
+        sinceEpoch: 'e1',
+        onOpen: () => closedOpens++,
+        onError: () => closedErrors++,
+        onMeta: ({ epoch }) => {
+          if (epoch === 'e1') return
+          unsubOld()
+          reopened = true
+        },
+      },
+    )
+    created[3].listeners.get('ready')({ data: JSON.stringify({ epoch: 'e2', seq: 1 }) })
+    created[3].onopen()
+    created[3].onerror()
+    created[3].listeners.get('show')({ lastEventId: '2', data: JSON.stringify({ url: '/uploads/y.png', name: 'y.png' }) })
+    assert.equal(reopened, true)
+    assert.equal(created[3].closed, true)
+    assert.equal(closedOpens, 0)
+    assert.equal(closedErrors, 0)
+    assert.equal(closedShows, 0)
   } finally {
     globalThis.EventSource = origES
   }
