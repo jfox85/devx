@@ -207,7 +207,7 @@ func injectTerminalResponse(resp *http.Response, attempt string) error {
 	return nil
 }
 
-const terminalHeadAddons = `<link rel="stylesheet" href="/nerd-font.css">
+const terminalHeadAddons = `<link rel="stylesheet" href="/nerd-font.css?v=2">
 <style>
 html, body {
   height: 100%;

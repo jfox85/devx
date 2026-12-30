@@ -48,6 +48,9 @@ type Server struct {
 	// bgMu guards every field below: the validated usage config and the
 	// currently-running poller's lifecycle handles.
 	bgMu sync.Mutex
+	// askBroadcastMu serializes reading pending asks and broadcasting SSE
+	// updates so concurrent state changes cannot arrive out of order.
+	askBroadcastMu sync.Mutex
 	// usageOpts is set by ConfigureUsage once opts are validated (Enabled and a
 	// buildable Redline client); nil means usage is disabled or was never
 	// successfully configured. startBackground builds a fresh usage.Poller from
@@ -374,6 +377,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// SSE event stream — auth covered by /api/ prefix in authMiddleware.
 	mux.HandleFunc("GET /api/events", s.hub.handleEvents)
 	mux.HandleFunc("POST /api/artifacts/notify", s.handleArtifactNotify)
+	mux.HandleFunc("POST /api/asks/approve", s.handleAskApprove)
+	mux.HandleFunc("POST /api/asks/deny", s.handleAskDeny)
+	mux.HandleFunc("POST /api/asks/notify", s.handleAskNotify)
 	mux.HandleFunc("POST /api/terminal/prewarm", s.handleTerminalPrewarm)
 	mux.HandleFunc("GET /api/terminal/status", s.handleTerminalStatus)
 	mux.HandleFunc("POST /api/terminal/send-input", s.handleTerminalSendInput)

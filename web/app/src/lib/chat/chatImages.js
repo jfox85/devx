@@ -15,13 +15,25 @@ export function createMessageImageCache({getOwner,fetchImage,onChange,createURL=
    bytes-=entry.bytes||0;remove(key)
   }
  }
+ function validBytes(mimeType,bytes){
+  if(!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>2*1024*1024)return false
+  if(mimeType==='image/png')return [137,80,78,71,13,10,26,10].every((n,i)=>bytes[i]===n)
+  if(mimeType==='image/jpeg')return bytes[0]===255&&bytes[1]===216&&bytes[2]===255
+  if(mimeType==='image/gif'){const head=String.fromCharCode(...bytes.subarray(0,6));return /^GIF8[79]a$/.test(head)}
+  if(mimeType==='image/webp')return bytes.length>=12&&String.fromCharCode(...bytes.subarray(0,4))==='RIFF'&&String.fromCharCode(...bytes.subarray(8,12))==='WEBP'
+  return false
+ }
  function validate(body,job){
-  if(!body||ownerKey(body)!==ownerKey(job.owner)||body.message_id!==job.messageId||body.index!==job.index||!types.has(body.mime_type)||typeof body.data!=='string'||body.data.length>4*Math.ceil(2*1024*1024/3)||body.data.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(body.data))throw Error('Image unavailable')
+  if(!body||ownerKey(body)!==ownerKey(job.owner)||body.message_id!==job.messageId||body.index!==job.index||!types.has(body.mime_type))throw Error('Image unavailable')
+  if(body.binary){
+   if(!validBytes(body.mime_type,body.bytes))throw Error('Image unavailable')
+   return new Blob([body.bytes],{type:body.mime_type})
+  }
+  if(typeof body.data!=='string'||body.data.length>4*Math.ceil(2*1024*1024/3)||body.data.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(body.data))throw Error('Image unavailable')
   const binary=atob(body.data)
   if(!binary.length||binary.length>2*1024*1024||btoa(binary)!==body.data)throw Error('Image unavailable')
-  const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0)),head=binary.slice(0,12)
-  const valid=body.mime_type==='image/png' ? [137,80,78,71,13,10,26,10].every((n,i)=>bytes[i]===n) : body.mime_type==='image/jpeg' ? bytes[0]===255&&bytes[1]===216&&bytes[2]===255 : body.mime_type==='image/gif' ? /^GIF8[79]a$/.test(head.slice(0,6)) : head.startsWith('RIFF')&&head.slice(8,12)==='WEBP'
-  if(!valid)throw Error('Image unavailable')
+  const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0))
+  if(!validBytes(body.mime_type,bytes))throw Error('Image unavailable')
   return new Blob([bytes],{type:body.mime_type})
  }
  function pump(){

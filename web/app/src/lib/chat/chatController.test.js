@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createPiChatController, MAX_TEXT_BYTES, RECEIPT_GRACE_MS } from './chatController.js'
+import { imageKey } from './chatImages.js'
 import { fakeStorage, makeFakeEventSource, makeFakeFetch, json, deferred, BINDING, snapshot } from './testFakes.js'
 
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
@@ -597,5 +598,45 @@ describe('createPiChatController — delta streaming and fast wake', () => {
     const u = new URL(t.ES.instances[1].url, 'http://x')
     expect(u.searchParams.get('since_revision')).toBe('5')
     expect(u.searchParams.get('delta')).toBe('1')
+  })
+
+  it('rejects binary image responses missing history generation or index headers even at 0', async () => {
+    const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82])
+    const run = async (omit) => {
+      const headers = new Map([
+        ['content-type', 'image/png'],
+        ['x-pi-chat-instance', BINDING.instance],
+        ['x-pi-chat-session-id', BINDING.session_id],
+        ['x-pi-chat-history-generation', '0'],
+        ['x-pi-chat-message-id', 'm0'],
+        ['x-pi-chat-image-index', '0'],
+      ])
+      if (omit) headers.delete(omit)
+      const ES = makeFakeEventSource()
+      const controller = createPiChatController({
+        sessionName: 'alpha',
+        windowIndex: 0,
+        initial: available(snapshot({ history_generation: 0, messages: [{ id: 'm0', role: 'user', text: '', images: [{ index: 0, mime_type: 'image/png' }] }] })),
+        deps: {
+          fetch: async () => ({ ok: true, status: 200, headers: { get: k => headers.get(k.toLowerCase()) ?? null }, arrayBuffer: async () => png.buffer }),
+          EventSource: ES,
+          localStorage: fakeStorage(),
+          sessionStorage: fakeStorage(),
+          uuid: () => 'req-1',
+          logger: { warn() {} },
+          imagePreview: { createURL: () => 'blob:ok', revokeURL: () => {} },
+        },
+      })
+      let state
+      controller.subscribe(s => { state = s })
+      controller.start()
+      await controller.loadImage('m0', 0)
+      await flush()
+      return state.imagePreviews[imageKey('m0', 0)]?.status
+    }
+    expect(await run(null)).toBe('ready')
+    for (const omitted of ['x-pi-chat-history-generation', 'x-pi-chat-image-index']) {
+      expect(await run(omitted)).toBe('error')
+    }
   })
 })

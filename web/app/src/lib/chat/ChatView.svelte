@@ -7,8 +7,22 @@
   import { onMount, onDestroy, tick } from 'svelte'
   import { listArtifacts, markArtifactsSeen } from '../../api.js'
   import ArtifactThumbnail from '../artifacts/ArtifactThumbnail.svelte'
-  import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
   import LibraryGallery from '../artifacts/LibraryGallery.svelte'
+  let ArtifactViewerComp = null
+  let artifactViewerPromise
+  function ensureArtifactViewer() {
+    if (!ArtifactViewerComp && !artifactViewerPromise) {
+      artifactViewerPromise = import('../artifacts/ArtifactViewer.svelte').then(m => { ArtifactViewerComp = m.default }).catch(() => {
+        artifactViewerPromise = null
+        if (artifactViewerID || localViewer) {
+          artifactViewerID = null
+          localViewer = null
+          onViewerClosed()
+        }
+      })
+    }
+  }
+  $: if (artifactViewerID || localViewer) ensureArtifactViewer()
   import TableScroll from './TableScroll.svelte'
   import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
@@ -58,7 +72,7 @@
   let localViewer = null
   $: localFileQuery = !deps.managed && s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
   function replyFiles(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
-  function openLocalFile(items,id){if(!items.length)return;localViewer={items,id};onViewerOpened()}
+  function openLocalFile(items,id){if(!items.length)return;const wasOpen=!!(artifactViewerID||localViewer);localViewer={items,id};if(!wasOpen)onViewerOpened()}
   // An inline chip opens the reply's whole file set, so prev/next work as in
   // the card strip. The reply is found from the clicked chip's message.
   function openLinkedFile(node,path,label){
@@ -67,7 +81,7 @@
     const files=message?replyFiles(message.text):[]
     openLocalFile(files.some(f=>f.localFile===path)?files:[localFileItem(path,label,localFileQuery)],'local:'+path)
   }
-  function closeLocalFile(){if(!localViewer)return;localViewer=null;onViewerClosed()}
+  function closeLocalFile(){if(!localViewer)return;localViewer=null;if(!artifactViewerID)onViewerClosed()}
   let artifactOrigin = '', artifactTimer
   async function refreshArtifacts() {
     if ((deps.managed && (!deps.listArtifacts || artifactViewerID)) || artifactsLoading || disposed || document.visibilityState === 'hidden') return
@@ -99,15 +113,16 @@
   function wideUserMessage(blocks) { return blocks.some(block => ['table','preformatted','code'].includes(block.type)) }
   function wakeArtifacts() { refreshArtifacts() }
   function openChatArtifact(artifact) {
+    const wasOpen = !!(artifactViewerID || localViewer)
     artifactViewerID = artifact.id
-    onViewerOpened()
+    if (!wasOpen) onViewerOpened()
     if (!deps.managed) markArtifactsSeen(sessionName).catch(() => {})
   }
   export function closeViewer() { artifactViewerID = null; localViewer = null; libraryCloseNonce++ }
   function closeChatArtifact() {
     if (!artifactViewerID) return
     artifactViewerID = null
-    onViewerClosed()
+    if (!localViewer) onViewerClosed()
   }
 
 
@@ -1292,11 +1307,11 @@
   {/if}
 </section>
 
-{#if artifactViewerID}
-  <ArtifactViewer {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
+{#if artifactViewerID && ArtifactViewerComp}
+  <svelte:component this={ArtifactViewerComp} {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
 {/if}
-{#if localViewer}
-  <ArtifactViewer {sessionName} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
+{#if localViewer && ArtifactViewerComp}
+  <svelte:component this={ArtifactViewerComp} {sessionName} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
 {/if}
 
 <style>

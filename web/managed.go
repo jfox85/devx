@@ -140,6 +140,7 @@ func (a *accessServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Set("Access-Control-Allow-Origin", a.Manager)
+	h.Set("Access-Control-Expose-Headers", "X-Pi-Chat-Instance, X-Pi-Chat-Session-Id, X-Pi-Chat-History-Generation, X-Pi-Chat-Message-Id, X-Pi-Chat-Image-Index")
 	if r.Method == "OPTIONS" {
 		h.Set("Access-Control-Allow-Methods", "GET, POST")
 		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")

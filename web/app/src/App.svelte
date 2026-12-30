@@ -7,15 +7,29 @@
   import Workspace from './lib/Workspace.svelte'
   import SessionList from './lib/SessionList.svelte'
   import Terminal from './lib/Terminal.svelte'
-  import QuickSwitcher from './lib/QuickSwitcher.svelte'
   import { markSwitchStart } from './lib/stores/sessionUiState.js'
   import { nextWaiting, afterSend, afterClose } from './lib/sessionNavigation.js'
   import ImageToast from './lib/ImageToast.svelte'
   import FlagToast from './lib/FlagToast.svelte'
-  import ShareTarget from './lib/ShareTarget.svelte'
   import AskApprovalModal from './lib/AskApprovalModal.svelte'
-  import UsageDetailModal from './lib/usage/UsageDetailModal.svelte'
+  import QuickSwitcher from './lib/QuickSwitcher.svelte'
   import { DESKTOP_EVENTS, isDesktop, filesClaimed } from './lib/desktopBridge.js'
+
+  let ShareTargetComp = null
+  let UsageDetailModalComp = null
+  let shareTargetLoad, usageModalLoad
+  function ensureShareTarget() {
+    if (!ShareTargetComp && !shareTargetLoad) {
+      shareTargetLoad = import('./lib/ShareTarget.svelte').then(m => { ShareTargetComp = m.default }).catch(() => { shareTargetLoad = null })
+    }
+  }
+  function ensureUsageDetailModal() {
+    if (!UsageDetailModalComp && !usageModalLoad) {
+      usageModalLoad = import('./lib/usage/UsageDetailModal.svelte').then(m => { UsageDetailModalComp = m.default }).catch(() => { usageModalLoad = null })
+    }
+  }
+  $: if (shareToken) ensureShareTarget()
+  $: if (usageEnabled && usageModalOpen) ensureUsageDetailModal()
 
   // view is only used on mobile to toggle between sessions and terminal.
   // On desktop, both panels are always visible.
@@ -46,6 +60,8 @@
   let flashSession = null
   let artifactEvent = null
   let artifactEventNonce = 0
+  let pushedPendingAsks = null
+  let askEventNonce = 0
   let shareToken = new URLSearchParams(window.location.search).get('share') || ''
 
   let unsubscribeSSE
@@ -195,6 +211,11 @@
         },
         usage: (event) => {
           usage = event
+        },
+        ask: (event) => {
+          if (Array.isArray(event?.requests)) {
+            pushedPendingAsks = { requests: event.requests, nonce: ++askEventNonce }
+          }
         },
       })
     }
@@ -465,14 +486,14 @@
       onNavigate={openTerminalByName}
     />
 
-    {#if shareToken}
-      <ShareTarget token={shareToken} onCancel={clearShareToken} onCreated={handleShareCreated} />
+    {#if shareToken && ShareTargetComp}
+      <svelte:component this={ShareTargetComp} token={shareToken} onCancel={clearShareToken} onCreated={handleShareCreated} />
     {/if}
 
-    <AskApprovalModal {bootstrapPending} initialPending={bootstrapPendingAsks} />
+    <AskApprovalModal {bootstrapPending} initialPending={bootstrapPendingAsks} pushedPending={pushedPendingAsks} />
 
-    {#if usageEnabled && usageModalOpen}
-      <UsageDetailModal {usage} {usageDashboardURL} onUsageUpdate={(fresh) => usage = fresh} onClose={() => usageModalOpen = false} />
+    {#if usageEnabled && usageModalOpen && UsageDetailModalComp}
+      <svelte:component this={UsageDetailModalComp} {usage} {usageDashboardURL} onUsageUpdate={(fresh) => usage = fresh} onClose={() => usageModalOpen = false} />
     {/if}
 
     <!-- Quick switcher: Cmd/Ctrl+P fuzzy session jump -->

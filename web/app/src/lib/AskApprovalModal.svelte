@@ -4,6 +4,7 @@
 
   export let bootstrapPending = false
   export let initialPending = null
+  export let pushedPending = null
   let pending = []
   let busy = false
   let error = ''
@@ -13,11 +14,30 @@
   let focusedID = ''
   let mounted = false
   let bootstrapApplied = false
+  let lastPushedNonce = 0
+  let stateSeq = 0
+  let hasPushed = false
+
+  $: if (pushedPending?.nonce && pushedPending.nonce !== lastPushedNonce) {
+    lastPushedNonce = pushedPending.nonce
+    if (Array.isArray(pushedPending.requests)) {
+      stateSeq++
+      hasPushed = true
+      pending = pushedPending.requests
+      error = ''
+    }
+  }
 
   $: if (mounted && !bootstrapPending && !bootstrapApplied) {
     bootstrapApplied = true
-    if (Array.isArray(initialPending)) pending = initialPending
-    else load()
+    if (!hasPushed) {
+      if (Array.isArray(initialPending)) {
+        stateSeq++
+        pending = initialPending
+      } else {
+        load()
+      }
+    }
   }
 
   $: current = pending[0]
@@ -53,10 +73,14 @@
 
   async function load() {
     if (busy) return
+    const seq = ++stateSeq
     try {
-      pending = await listPendingAsks()
+      const next = await listPendingAsks()
+      if (seq !== stateSeq) return
+      pending = next
       error = ''
     } catch (e) {
+      if (seq !== stateSeq) return
       error = e.message || String(e)
     }
   }
@@ -95,10 +119,16 @@
     mounted = true
     if (!bootstrapPending && !bootstrapApplied) {
       bootstrapApplied = true
-      if (Array.isArray(initialPending)) pending = initialPending
-      else load()
+      if (!hasPushed) {
+        if (Array.isArray(initialPending)) {
+          stateSeq++
+          pending = initialPending
+        } else {
+          load()
+        }
+      }
     }
-    timer = setInterval(() => { if (!document.hidden) load() }, 15000)
+    timer = setInterval(() => { if (!document.hidden) load() }, 60000)
     document.addEventListener('visibilitychange', handleVisibilityChange)
   })
 

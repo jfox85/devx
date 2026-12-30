@@ -1,10 +1,20 @@
 package web
 
 import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/jfox85/devx/internal/managed"
+	"github.com/jfox85/devx/session"
 )
 
 const testChatPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
@@ -92,5 +102,79 @@ func TestPiChatEmptyQueueEditPreservesTextAndControlIdentity(t *testing.T) {
 	text, present := forwarded["text"]
 	if !present || text != "" || forwarded["action"] != "queue_update" || forwarded["expected_version"] != float64(2) {
 		t.Fatal("queue edit lost empty text or its control identity")
+	}
+}
+
+func TestPiChatImageBinaryNegotiation(t *testing.T) {
+	wantBytes, err := base64.StdEncoding.DecodeString(testChatPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, isManaged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "human", true: "managed"}[isManaged], func(t *testing.T) {
+			f := setupPiChat(t)
+			var a *accessServer
+			var grantToken string
+			if isManaged {
+				f.sess.InstanceID = "si_0123456789abcdef01234567"
+				f.registry.SessionInstance = f.sess.InstanceID
+				f.writeRegistry(t)
+				store := &session.SessionStore{Sessions: map[string]*session.Session{f.sess.Name: f.sess}}
+				if err := store.Overwrite(); err != nil {
+					t.Fatal(err)
+				}
+				pub, key, _ := ed25519.GenerateKey(nil)
+				const issuer = "https://manager.invalid:8444"
+				a = &accessServer{Config: managed.Config{Manager: issuer, Worker: "mac", Endpoint: managed.Endpoint{Origin: "https://mac.invalid", Enrollment: "first"}, PublicKeys: []ed25519.PublicKey{pub}}, status: managed.Status{Epoch: "e"}, streams: map[*http.Request]context.CancelFunc{}}
+				now := time.Now()
+				g := managed.Grant{RegisteredClaims: jwt.RegisteredClaims{Issuer: issuer, Audience: jwt.ClaimStrings{"mac"}, Subject: f.sess.InstanceID, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute))}, WorkerOrigin: a.Endpoint.Origin, Enrollment: "first", Epoch: "e", Login: "l", Scope: "chat"}
+				grantToken, err = g.Sign(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			send := func(accept string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, imageTarget(f), nil)
+				if accept != "" {
+					req.Header.Set("Accept", accept)
+				}
+				w := httptest.NewRecorder()
+				if isManaged {
+					req.Header.Set("Origin", a.Manager)
+					req.Header.Set("Authorization", "Bearer "+grantToken)
+					a.ServeHTTP(w, req)
+				} else {
+					piChatMux().ServeHTTP(w, req)
+				}
+				return w
+			}
+
+			// Default, */*, mismatched image MIME, higher-q JSON, and exact-match q overriding image/* must stay JSON with Vary: Accept.
+			for _, accept := range []string{"", "*/*", "application/json", "image/jpeg", "application/json, image/*;q=0.5", "image/png;q=0, image/*;q=1, application/json;q=0.9", "image/png;q=0.5, image/*;q=1, application/json;q=0.9"} {
+				w := send(accept)
+				if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(strings.Join(w.Header().Values("Vary"), ", "), "Accept") {
+					t.Fatalf("accept=%q expected JSON no-store Vary:Accept, got %d %v", accept, w.Code, w.Header())
+				}
+			}
+
+			// Explicit image/* returns raw decoded bytes + identity headers.
+			w := send("image/*, application/json;q=0.9")
+			if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(strings.Join(w.Header().Values("Vary"), ", "), "Accept") {
+				t.Fatalf("expected binary image/png, got %d %v", w.Code, w.Header())
+			}
+			if !bytes.Equal(w.Body.Bytes(), wantBytes) {
+				t.Fatalf("binary bytes mismatch: got %x want %x", w.Body.Bytes(), wantBytes)
+			}
+			if w.Header().Get("X-Pi-Chat-Instance") != "launch-a" ||
+				w.Header().Get("X-Pi-Chat-Session-Id") != "pi-session-a" ||
+				w.Header().Get("X-Pi-Chat-History-Generation") != "0" ||
+				w.Header().Get("X-Pi-Chat-Message-Id") != "m1" ||
+				w.Header().Get("X-Pi-Chat-Image-Index") != "0" {
+				t.Fatalf("missing/wrong identity headers: %v", w.Header())
+			}
+			if isManaged && !strings.Contains(w.Header().Get("Access-Control-Expose-Headers"), "X-Pi-Chat-Instance") {
+				t.Fatalf("managed CORS must expose X-Pi-Chat-* headers: %v", w.Header())
+			}
+		})
 	}
 }

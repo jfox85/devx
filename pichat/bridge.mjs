@@ -202,12 +202,40 @@ export class ChatSession {
     this.agentVersion=typeof agentVersion==='string'&&agentVersion.trim()&&agentVersion.length<=128&&!/[\x00-\x1f\x7f]/.test(agentVersion)?agentVersion:undefined;
     this.readOnly=readOnly;this.managedState=managedState;this.runtimeVersion=pi.__devxRuntimeVersion;this.runtimeUpdate=this.runtimeVersion?{state:'current',current_version:this.runtimeVersion}:null;
     this.pi=pi; this.ctx=ctx; this.instance=instance; this.sessionId=ctx.sessionManager.getSessionId();
-    this.receiptPath=receiptPath;this.queueOwner=queueOwner;this.queuePath=join(dirname(receiptPath),'owned-'+createHash('sha256').update(queueOwner+'\0'+this.sessionId).digest('hex').slice(0,32)+'.queue.json');this.settledReady=ctx.isIdle();this.followups=[];this.queuePaused=false;this.disposed=false;this.queueTimer=null; this.receipts={}; this.revision=1; this.live=[];
+    this._revision=1; this._waiters=new Set();
+    this.receiptPath=receiptPath;this.queueOwner=queueOwner;this.queuePath=join(dirname(receiptPath),'owned-'+createHash('sha256').update(queueOwner+'\0'+this.sessionId).digest('hex').slice(0,32)+'.queue.json');this.settledReady=ctx.isIdle();this.followups=[];this.queuePaused=false;this.disposed=false;this.queueTimer=null; this.receipts={}; this.live=[];
     this.waiting=null; this.runId=null; this.pending=null; this.activity=null; this.seq=0; this.history=[];this.imageSources=new Map();
     this.commandRequests=new Map();this.question=null;this.questionWrappers=[];this.jobs=new Map();this.queue=[];this.controlPending=null;this.historyGeneration=0;
     this.syncHistory();if(!this.readOnly){this.restoreQueue();this.installQuestions(ctx);}
     this.subagentObserver=new SubagentObserver(pi,{getContext:()=>this.ctx,randomId:randomUUID,onChange:()=>{this.revision++;}});
     this.subagentObserver.hydrate(ctx.sessionManager.getBranch());this.subagentObserver.start(ctx);
+  }
+  get revision() { return this._revision; }
+  set revision(value) { this._revision = value; this._notifyWaiters(); }
+  _notifyWaiters() {
+    if (!this._waiters?.size) return;
+    const waiters = [...this._waiters];
+    this._waiters.clear();
+    for (const wake of waiters) wake();
+  }
+  closeWaiters() { this._notifyWaiters(); }
+  waitForChange(since, timeoutMs, req) {
+    if (this._revision !== since || this.disposed) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this._waiters.delete(done);
+        req?.off?.('close', done);
+        resolve();
+      };
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref?.();
+      this._waiters.add(done);
+      req?.once?.('close', done);
+    });
   }
   updateState() {
     if(this.readOnly||process.env.DEVX_PI_AGENT_ID||process.env.DEVX_PI_CHAT_CONTAINER_ID)return {ready:false,reason:'Managed and container sessions require a manual bridge restart'};
@@ -570,7 +598,7 @@ export class ChatSession {
   }
   dispose() {
     this.subagentObserver?.dispose();
-    this.disposed=true;this.commandRequests.clear();if(this.queueTimer)clearInterval(this.queueTimer);this.queueTimer=null;if(!this.readOnly){try{this.ctx.ui?.setStatus?.('devx-chat-queue',undefined)}catch{}}
+    this.disposed=true;this.closeWaiters();this.commandRequests.clear();if(this.queueTimer)clearInterval(this.queueTimer);this.queueTimer=null;if(!this.readOnly){try{this.ctx.ui?.setStatus?.('devx-chat-queue',undefined)}catch{}}
     this.question?.answer(null);
     for(const {ui,kind,original,wrapper} of this.questionWrappers) if(ui[kind]===wrapper)ui[kind]=original;
     this.questionWrappers=[];
@@ -774,6 +802,21 @@ export default async function(pi) {
       if(current!==generation||chat!==activeChat)return reply(409,{error:'Connection changed'});
       const url=new URL(req.url,'http://localhost');
       if(req.method==='GET'&&url.pathname==='/snapshot'){try{return reply(200,activeChat.snapshot())}catch{return reply(409,{error:'Pi session changed'})}}
+      if(req.method==='GET'&&url.pathname==='/wait'){
+        const sinceRaw=url.searchParams.get('since'),timeoutRaw=url.searchParams.get('timeout');
+        if(!/^\d+$/.test(sinceRaw??'')||(timeoutRaw!==null&&!/^\d+$/.test(timeoutRaw)))return reply(400,{error:'Invalid wait query'});
+        const since=Number(sinceRaw);
+        const timeoutMs=timeoutRaw===null?10000:Math.max(100,Math.min(15000,Number(timeoutRaw)));
+        let snap;try{snap=activeChat.snapshot()}catch{return reply(409,{error:'Pi session changed'})}
+        if(snap.revision!==since)return reply(200,snap);
+        await activeChat.waitForChange(since,timeoutMs,req);
+        if(current!==generation||chat!==activeChat)return reply(409,{error:'Connection changed'});
+        if(req.destroyed||res.writableEnded)return;
+        if(activeChat.readOnly){const state=await readManaged(activeChat.ctx);if(!state)return reply(409,{error:'Managed Pi identity changed'});activeChat.managedState=state;if(current!==generation||chat!==activeChat)return reply(409,{error:'Connection changed'});}
+        try{snap=activeChat.snapshot()}catch{return reply(409,{error:'Pi session changed'})}
+        if(snap.revision===since){res.writeHead(204,{'Cache-Control':'no-store'});res.end();return;}
+        return reply(200,snap);
+      }
       if(req.method==='GET'&&url.pathname==='/capabilities'){await activeChat.refreshModels();if(current!==generation||chat!==activeChat)return reply(409,{error:'Pi session changed'});try{return reply(200,activeChat.capabilities())}catch{return reply(409,{error:'Pi session changed'})}}
       if(req.method==='GET'&&url.pathname==='/image'){const keys=['instance','session_id','history_generation','message_id','index'];if(keys.some(key=>url.searchParams.getAll(key).length!==1)||[...url.searchParams.keys()].some(key=>!keys.includes(key))||!/^\d+$/.test(url.searchParams.get('history_generation'))||! /^[0-7]$/.test(url.searchParams.get('index')))return reply(400,{error:'Invalid image target'});try{return reply(200,activeChat.image({instance:url.searchParams.get('instance'),session_id:url.searchParams.get('session_id'),history_generation:Number(url.searchParams.get('history_generation')),message_id:url.searchParams.get('message_id'),index:Number(url.searchParams.get('index'))}));}catch(error){return reply(error.status??409,{error:error.message})}}
       if(req.method==='GET'&&url.pathname==='/history'){try{return reply(200,activeChat.historyPage({before:url.searchParams.get('before')??undefined,limit:url.searchParams.has('limit')?Number(url.searchParams.get('limit')):50}))}catch(error){return reply(409,{error:String(error.message)})}}
@@ -792,7 +835,7 @@ export default async function(pi) {
       }
       reply(404,{error:'Not found'});
     });
-    server.requestTimeout=3000;server.headersTimeout=3000;
+    server.requestTimeout=20000;server.headersTimeout=3000;
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(socket,resolve)});
     chmodSync(socket,0o600);
     atomic(registry,{protocol:1,instance,session_id:chat.sessionId,pane_id:pane,pid:process.pid,socket,token,worktree:process.env.DEVX_PI_CHAT_WORKTREE,session_instance:process.env.DEVX_PI_CHAT_SESSION_INSTANCE??'',session_created_at:process.env.DEVX_PI_CHAT_SESSION_CREATED_AT??'',container_id:process.env.DEVX_PI_CHAT_CONTAINER_ID??'',...(readOnly?{read_only:true,managed_agent_id:managedAgent}:{})});

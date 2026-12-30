@@ -1,13 +1,5 @@
 @import "tailwindcss";
 
-@font-face {
-  font-family: HackNerdFontMono;
-  src: url('/HackNerdFontMono-Regular.ttf') format('truetype');
-  font-weight: normal;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   /*

@@ -58,4 +58,21 @@ func TestEmbeddedApp(t *testing.T) {
 	if w304.Code != http.StatusNotModified {
 		t.Fatalf("%s: expected 304, got %d", assetPath, w304.Code)
 	}
+
+	// Versioned WOFF2 fonts get immutable cache header, ETag / 304, and missing fonts 404.
+	fontPath := "/fonts/HackNerdFontMono-latin.v1.woff2"
+	fw := get(fontPath)
+	if fw.Code != http.StatusOK || fw.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" || fw.Header().Get("ETag") == "" {
+		t.Fatalf("%s: expected immutable + ETag, got %d %v", fontPath, fw.Code, fw.Header())
+	}
+	fr304 := httptest.NewRequest(http.MethodGet, fontPath, nil)
+	fr304.Header.Set("If-None-Match", fw.Header().Get("ETag"))
+	fw304 := httptest.NewRecorder()
+	mux.ServeHTTP(fw304, fr304)
+	if fw304.Code != http.StatusNotModified {
+		t.Fatalf("%s: expected 304, got %d", fontPath, fw304.Code)
+	}
+	if w := get("/fonts/missing.woff2"); w.Code != http.StatusNotFound {
+		t.Errorf("missing font returned %d", w.Code)
+	}
 }

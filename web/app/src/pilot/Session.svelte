@@ -4,13 +4,33 @@
   import SessionTopbar from '../lib/terminal/SessionTopbar.svelte'
   import MobileSessionHeader from '../lib/terminal/MobileSessionHeader.svelte'
   import WindowTabs from '../lib/terminal/WindowTabs.svelte'
-  import ChatView from '../lib/chat/ChatView.svelte'
-  import ArtifactPane from '../lib/artifacts/ArtifactPane.svelte'
   import {listWorkerArtifacts} from './artifacts.js'
-  import Terminal from './Terminal.svelte'
   import {WorkerClient,owner} from './worker.js'
   import {changeSession,sessionDetails} from './sidebar.js'
   import SessionStatusPanel from '../lib/terminal/SessionStatusPanel.svelte'
+  let ChatViewComp = null, ArtifactPaneComp = null, TerminalComp = null
+  let chatPromise, artifactPromise, terminalPromise
+  let chatLoadError = false, artifactLoadError = false, terminalLoadError = false
+  function ensureChatView() {
+    if (!ChatViewComp && !chatPromise) {
+      chatLoadError = false
+      chatPromise = import('../lib/chat/ChatView.svelte').then(m => { ChatViewComp = m.default }).catch(() => { chatPromise = null; chatLoadError = true })
+    }
+  }
+  function ensureArtifactPane() {
+    if (!ArtifactPaneComp && !artifactPromise) {
+      artifactLoadError = false
+      artifactPromise = import('../lib/artifacts/ArtifactPane.svelte').then(m => { ArtifactPaneComp = m.default }).catch(() => { artifactPromise = null; artifactLoadError = true })
+    }
+  }
+  function ensureTerminal() {
+    if (!TerminalComp && !terminalPromise) {
+      terminalLoadError = false
+      terminalPromise = import('./Terminal.svelte').then(m => { TerminalComp = m.default }).catch(() => { terminalPromise = null; terminalLoadError = true })
+    }
+  }
+  $: if (files) ensureArtifactPane()
+  $: if (!fault && !busy && (terminal || !initial) && handle) ensureTerminal()
   export let id
   export let directoryRows=[]
   import {managedBoat} from '../lib/directory.js'
@@ -88,6 +108,7 @@
     }else connect(index)
   }
   async function connect(index, resume=''){
+    ensureChatView()
     if(resume && (busy || !confirming || windows.length || !canResume))return
     const layout=resume==='full'?full?.layout:null
     if(resume==='full' && !layout)return
@@ -217,12 +238,30 @@
 {#if files}
   <section style="background:#0b1020;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)"
     class={filesFull ? 'fixed inset-0 z-50' : 'fixed inset-0 z-50 lg:inset-auto lg:right-0 lg:top-0 lg:bottom-0 lg:w-[min(760px,70vw)] lg:shadow-2xl'}>
-    <ArtifactPane {session} readOnlyList={listFiles} fullScreen={filesFull}
-      onToggleFullScreen={()=>filesFull=!filesFull} onClose={closeFiles}/>
+    {#if ArtifactPaneComp}
+      <svelte:component this={ArtifactPaneComp} {session} readOnlyList={listFiles} fullScreen={filesFull}
+        onToggleFullScreen={()=>filesFull=!filesFull} onClose={closeFiles}/>
+    {:else if artifactLoadError}
+      <div class="p-6 text-center text-sm text-slate-400" role="alert">
+        <p>Could not load files.</p>
+        <button class="mt-2 p-2 text-cyan-300" on:click={ensureArtifactPane}>Retry</button>
+        <button class="mt-2 p-2 text-slate-400" on:click={closeFiles}>Close</button>
+      </div>
+    {:else}
+      <div class="p-6 text-center text-sm text-slate-400" role="status">Loading files…</div>
+    {/if}
   </section>
 {/if}
 {#if !fault && !busy && (terminal || !initial) && handle}
-  {#key handle}<Terminal {client} {handle} refresh={()=>connect()}/>{/key}
+  {#if TerminalComp}{#key handle}<svelte:component this={TerminalComp} {client} {handle} refresh={()=>connect()}/>{/key}
+  {:else if terminalLoadError}
+    <div class="m-auto p-6 text-center text-sm text-slate-400" role="alert">
+      <p>Could not load terminal.</p>
+      <button class="mt-2 p-2 text-cyan-300" on:click={ensureTerminal}>Retry</button>
+    </div>
+  {:else}
+    <div class="m-auto p-6 text-center text-sm text-slate-400" role="status">Loading terminal…</div>
+  {/if}
 {:else if fault || busy || !initial}
   <section class="m-auto w-full p-5 max-w-sm min-h-0 overflow-y-auto text-center">
     {#if fault || busy}
@@ -283,6 +322,15 @@
   </section>
 {:else}
   <div class="flex-1 min-h-0">
-    {#key client}<ChatView {nextSession} onSendNext={()=>onSendNext('~'+id)} sessionName={session.name} windowIndex={selected} {initial} {initialArtifacts} deps={{...client.deps(selected),openFiles,listArtifacts:listFiles}} showTerminal={!!handle} onTerminal={()=>{if(handle)terminal=true;else window.open(external,"_blank","noopener,noreferrer")}}/>{/key}
+    {#if ChatViewComp}
+      {#key client}<svelte:component this={ChatViewComp} {nextSession} onSendNext={()=>onSendNext('~'+id)} sessionName={session.name} windowIndex={selected} {initial} {initialArtifacts} deps={{...client.deps(selected),openFiles,listArtifacts:listFiles}} showTerminal={!!handle} onTerminal={()=>{if(handle)terminal=true;else window.open(external,"_blank","noopener,noreferrer")}}/>{/key}
+    {:else if chatLoadError}
+      <div class="p-6 text-center text-sm text-slate-400" role="alert">
+        <p>Could not load chat.</p>
+        <button class="mt-2 p-2 text-cyan-300" on:click={ensureChatView}>Retry</button>
+      </div>
+    {:else}
+      <div class="p-6 text-center text-sm text-slate-400" role="status">Loading chat…</div>
+    {/if}
   </div>
 {/if}

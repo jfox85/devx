@@ -1,4 +1,4 @@
-const CACHE = 'devx-static-v2'
+const CACHE = 'devx-static-v3'
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -13,7 +13,7 @@ self.addEventListener('activate', (event) => {
 })
 
 function isImmutableAsset(url) {
-  return url.origin === self.location.origin && url.pathname.startsWith('/assets/')
+  return url.origin === self.location.origin && (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/fonts/'))
 }
 
 function isRevalidatedStatic(url) {
@@ -21,7 +21,6 @@ function isRevalidatedStatic(url) {
   const p = url.pathname
   if (p.startsWith('/service-icons/')) return true
   return (
-    p === '/HackNerdFontMono-Regular.ttf' ||
     p === '/nerd-font.css' ||
     p === '/devx.svg' ||
     /^\/devx-icon-\d+\.png$/.test(p)

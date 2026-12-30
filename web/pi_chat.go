@@ -335,10 +335,11 @@ func (c *piChatConnection) request(ctx context.Context, method, path string, bod
 	}
 	return response.StatusCode, nil
 }
-func (c *piChatConnection) snapshot(ctx context.Context) (piChatSnapshot, error) {
-	var snapshot piChatSnapshot
-	_, err := c.request(ctx, "GET", "/snapshot", nil, &snapshot)
-	if err != nil || snapshot.Agent != c.registry.Agent || snapshot.Instance != c.registry.Instance || snapshot.SessionID != c.registry.SessionID || snapshot.Revision < 0 || !(snapshot.State == "idle" || snapshot.State == "running" || snapshot.State == "waiting") {
+
+var piChatWaitDuration = 3 * time.Second
+
+func (c *piChatConnection) validateSnapshot(snapshot piChatSnapshot) (piChatSnapshot, error) {
+	if snapshot.Agent != c.registry.Agent || snapshot.Instance != c.registry.Instance || snapshot.SessionID != c.registry.SessionID || snapshot.Revision < 0 || !(snapshot.State == "idle" || snapshot.State == "running" || snapshot.State == "waiting") {
 		return piChatSnapshot{}, errPiChatUnavailable
 	}
 	if c.registry.ReadOnly && (!snapshot.ReadOnly || snapshot.Managed == nil || snapshot.Managed.AgentID != c.registry.ManagedAgentID) {
@@ -348,6 +349,60 @@ func (c *piChatConnection) snapshot(ctx context.Context) (piChatSnapshot, error)
 		snapshot.Messages = []piChatMessage{}
 	}
 	return snapshot, nil
+}
+
+func (c *piChatConnection) snapshot(ctx context.Context) (piChatSnapshot, error) {
+	var snapshot piChatSnapshot
+	_, err := c.request(ctx, "GET", "/snapshot", nil, &snapshot)
+	if err != nil {
+		return piChatSnapshot{}, errPiChatUnavailable
+	}
+	return c.validateSnapshot(snapshot)
+}
+
+func (c *piChatConnection) waitSnapshot(ctx context.Context, since int64, timeout time.Duration) (piChatSnapshot, bool, bool, error) {
+	if c.container != nil {
+		return piChatSnapshot{}, false, false, nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout+2*time.Second)
+	defer cancel()
+	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", c.registry.Socket)
+	}}
+	defer transport.CloseIdleConnections()
+	path := fmt.Sprintf("/wait?since=%d&timeout=%d", since, timeout.Milliseconds())
+	req, err := http.NewRequestWithContext(waitCtx, http.MethodGet, "http://pi-chat"+path, nil)
+	if err != nil {
+		return piChatSnapshot{}, false, true, errPiChatUnavailable
+	}
+	req.Header.Set("Authorization", "Bearer "+c.registry.Token)
+	response, err := (&http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	if err != nil {
+		return piChatSnapshot{}, false, true, errPiChatUnavailable
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNotFound:
+		return piChatSnapshot{}, false, false, nil
+	case http.StatusNoContent:
+		return piChatSnapshot{}, false, true, nil
+	case http.StatusOK:
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, piChatMaxSnapshot+1))
+		if readErr != nil || len(data) > piChatMaxSnapshot {
+			return piChatSnapshot{}, false, true, errPiChatUnavailable
+		}
+		var snapshot piChatSnapshot
+		if json.Unmarshal(data, &snapshot) != nil {
+			return piChatSnapshot{}, false, true, errPiChatUnavailable
+		}
+		valid, valErr := c.validateSnapshot(snapshot)
+		if valErr != nil {
+			return piChatSnapshot{}, false, true, valErr
+		}
+		return valid, true, true, nil
+	default:
+		return piChatSnapshot{}, false, true, errPiChatUnavailable
+	}
 }
 func parsePiChatMaxMessages(raw string) int {
 	if raw == "" {
@@ -550,9 +605,124 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	lastRevision := int64(-1)
 	var lastSnapshot *piChatSnapshot
+	var lastConn *piChatConnection
+	waitSupported := true
 	sentInitial := false
 	lastWrite := time.Now()
+	lastValidate := time.Now()
+	emitSnapshot := func(snapshot piChatSnapshot) bool {
+		if maxMessages > 0 {
+			snapshot = trimSnapshotMessages(snapshot, maxMessages)
+		}
+		if !sentInitial {
+			sentInitial = true
+			if hasSinceRev && snapshot.Revision == sinceRev && (sinceSessionID == "" || sinceSessionID == snapshot.SessionID) {
+				readyData, _ := json.Marshal(map[string]any{
+					"instance":   instance,
+					"session_id": snapshot.SessionID,
+					"revision":   snapshot.Revision,
+				})
+				if _, err := fmt.Fprintf(w, "event: ready\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, readyData); err != nil {
+					return false
+				}
+			} else {
+				data, _ := json.Marshal(snapshot)
+				if _, err := fmt.Fprintf(w, "event: snapshot\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, data); err != nil {
+					return false
+				}
+			}
+			flusher.Flush()
+			lastWrite = time.Now()
+			lastRevision = snapshot.Revision
+			cp := snapshot
+			lastSnapshot = &cp
+			return true
+		}
+		if snapshot.Revision != lastRevision {
+			eventName := "snapshot"
+			data, _ := json.Marshal(snapshot)
+			if useDelta && lastSnapshot != nil {
+				if d, ok := computePiChatDelta(*lastSnapshot, snapshot); ok {
+					if deltaBytes, merr := json.Marshal(d); merr == nil && len(deltaBytes) < len(data) {
+						eventName = "delta"
+						data = deltaBytes
+					}
+				}
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\nid: %s:%d\ndata: %s\n\n", eventName, instance, snapshot.Revision, data); err != nil {
+				return false
+			}
+			flusher.Flush()
+			lastWrite = time.Now()
+			lastRevision = snapshot.Revision
+			cp := snapshot
+			lastSnapshot = &cp
+		}
+		return true
+	}
+	sendKeepalive := func() bool {
+		if time.Since(lastWrite) >= 15*time.Second {
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				return false
+			}
+			flusher.Flush()
+			lastWrite = time.Now()
+		}
+		return true
+	}
+	sendOffline := func() {
+		_, _ = io.WriteString(w, "event: offline\ndata: {\"error\":\"Pi connection changed or is offline\"}\n\n")
+		flusher.Flush()
+	}
 	for {
+		waitFailed := false
+		if sentInitial && waitSupported && lastConn != nil && lastConn.container == nil {
+			snap, changed, supported, waitErr := lastConn.waitSnapshot(r.Context(), lastRevision, piChatWaitDuration)
+			if r.Context().Err() != nil {
+				return
+			}
+			if supported {
+				if waitErr == nil && changed {
+					if time.Since(lastValidate) >= time.Second {
+						conn, connErr := connectPiChat(r.Context(), name, window)
+						if connErr != nil || conn.registry.Instance != instance {
+							sendOffline()
+							return
+						}
+						lastConn = conn
+						lastValidate = time.Now()
+					}
+					if !emitSnapshot(snap) {
+						return
+					}
+					continue
+				}
+				if waitErr == nil && !changed {
+					conn, connErr := connectPiChat(r.Context(), name, window)
+					if connErr != nil || conn.registry.Instance != instance {
+						sendOffline()
+						return
+					}
+					lastConn = conn
+					lastValidate = time.Now()
+					if !sendKeepalive() {
+						return
+					}
+					continue
+				}
+				// waitErr != nil: fall through to a single connectPiChat + snapshot
+				// refresh (preserving agy /new conversation-switch re-read), then
+				// pace retries on ticker.C so a persistent error cannot spin.
+				waitFailed = true
+			} else {
+				waitSupported = false
+				select {
+				case <-r.Context().Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}
 		conn, err := connectPiChat(r.Context(), name, window)
 		if err == nil && conn.registry.Instance == instance {
 			var snapshot piChatSnapshot
@@ -568,73 +738,28 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err == nil {
-				if maxMessages > 0 {
-					snapshot = trimSnapshotMessages(snapshot, maxMessages)
-				}
-				if !sentInitial {
-					sentInitial = true
-					if hasSinceRev && snapshot.Revision == sinceRev && (sinceSessionID == "" || sinceSessionID == snapshot.SessionID) {
-						readyData, _ := json.Marshal(map[string]any{
-							"instance":   instance,
-							"session_id": snapshot.SessionID,
-							"revision":   snapshot.Revision,
-						})
-						if _, err = fmt.Fprintf(w, "event: ready\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, readyData); err != nil {
-							return
-						}
-					} else {
-						data, _ := json.Marshal(snapshot)
-						if _, err = fmt.Fprintf(w, "event: snapshot\nid: %s:%d\ndata: %s\n\n", instance, snapshot.Revision, data); err != nil {
-							return
-						}
-					}
-					flusher.Flush()
-					lastWrite = time.Now()
-					lastRevision = snapshot.Revision
-					cp := snapshot
-					lastSnapshot = &cp
-				} else if snapshot.Revision != lastRevision {
-					eventName := "snapshot"
-					data, _ := json.Marshal(snapshot)
-					if useDelta && lastSnapshot != nil {
-						if d, ok := computePiChatDelta(*lastSnapshot, snapshot); ok {
-							if deltaBytes, merr := json.Marshal(d); merr == nil && len(deltaBytes) < len(data) {
-								eventName = "delta"
-								data = deltaBytes
-							}
-						}
-					}
-					if _, err = fmt.Fprintf(w, "event: %s\nid: %s:%d\ndata: %s\n\n", eventName, instance, snapshot.Revision, data); err != nil {
-						return
-					}
-					flusher.Flush()
-					lastWrite = time.Now()
-					lastRevision = snapshot.Revision
-					cp := snapshot
-					lastSnapshot = &cp
+				lastConn = conn
+				lastValidate = time.Now()
+				if !emitSnapshot(snapshot) {
+					return
 				}
 			}
 		} else {
 			err = errPiChatUnavailable
 		}
 		if err != nil {
-			if _, err := io.WriteString(w, "event: offline\ndata: {\"error\":\"Pi connection changed or is offline\"}\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
+			sendOffline()
 			return
 		}
-		if time.Since(lastWrite) >= 15*time.Second {
-			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-			lastWrite = time.Now()
-		}
-		select {
-		case <-r.Context().Done():
+		if !sendKeepalive() {
 			return
-		case <-ticker.C:
+		}
+		if waitFailed || !sentInitial || !waitSupported || lastConn == nil || lastConn.container != nil {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+			}
 		}
 	}
 }

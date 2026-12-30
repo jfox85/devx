@@ -2,19 +2,14 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
   import { getActivePane, getPiChat, listWindows, openSession, getServerProtocol, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, markSessionSeen, getWorktreeRepair } from '../api.js'
-  import ChatView from './chat/ChatView.svelte'
   import SoftKeybar from './SoftKeybar.svelte'
   import ImageToast from './ImageToast.svelte'
-  import ArtifactPane from './artifacts/ArtifactPane.svelte'
   import MobileActionsMenu from './terminal/MobileActionsMenu.svelte'
   import WindowTabs from './terminal/WindowTabs.svelte'
   import SessionTopbar from './terminal/SessionTopbar.svelte'
   import MobileSessionHeader from './terminal/MobileSessionHeader.svelte'
   import SessionStatusPanel from './terminal/SessionStatusPanel.svelte'
-  import PaneViewerModal from './terminal/PaneViewerModal.svelte'
-  import ArtifactSearchOverlay from './terminal/ArtifactSearchOverlay.svelte'
   import WorktreeRepair from './terminal/WorktreeRepair.svelte'
-  import PromptComposer from './composer/PromptComposer.svelte'
   import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from './undeliveredPrompt.js'
   import { getSessionChrome, setSessionChrome, markIframeLoad, markTerminalReady } from './stores/sessionUiState.js'
   import { createTerminalAttempt, terminalFramePath } from './terminalActivity.js'
@@ -22,6 +17,46 @@
   import { isDesktop, desktopConfig, clipboardImage, fileFromBase64 as decodeFile, filesClaimed, DESKTOP_EVENTS, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
   import { createKeyboardProxyQueue } from './terminal/keyboardProxyQueue.js'
   import { attachFrameInputListeners as attachListeners } from './terminal/frameInputListeners.js'
+
+  let ChatViewComp = null
+  let ArtifactPaneComp = null
+  let PromptComposerComp = null
+  let PaneViewerModalComp = null
+  let ArtifactSearchOverlayComp = null
+  let chatViewPromise, artifactPanePromise, promptComposerPromise, paneViewerPromise, artifactSearchPromise
+  let chatLoadError = false
+  function ensureChatView() {
+    if (ChatViewComp) return Promise.resolve()
+    if (!chatViewPromise) {
+      chatLoadError = false
+      chatViewPromise = import('./chat/ChatView.svelte')
+        .then(m => { ChatViewComp = m.default })
+        .catch(() => { chatViewPromise = null; chatLoadError = true })
+    }
+    return chatViewPromise
+  }
+  function ensureArtifactPane() {
+    if (!ArtifactPaneComp && !artifactPanePromise) {
+      artifactPanePromise = import('./artifacts/ArtifactPane.svelte').then(m => { ArtifactPaneComp = m.default }).catch(() => { artifactPanePromise = null })
+    }
+  }
+  function ensurePromptComposer() {
+    if (PromptComposerComp) return Promise.resolve()
+    if (!promptComposerPromise) {
+      promptComposerPromise = import('./composer/PromptComposer.svelte').then(m => { PromptComposerComp = m.default }).catch(() => { promptComposerPromise = null })
+    }
+    return promptComposerPromise
+  }
+  function ensurePaneViewerModal() {
+    if (!PaneViewerModalComp && !paneViewerPromise) {
+      paneViewerPromise = import('./terminal/PaneViewerModal.svelte').then(m => { PaneViewerModalComp = m.default }).catch(() => { paneViewerPromise = null })
+    }
+  }
+  function ensureArtifactSearchOverlay() {
+    if (!ArtifactSearchOverlayComp && !artifactSearchPromise) {
+      artifactSearchPromise = import('./terminal/ArtifactSearchOverlay.svelte').then(m => { ArtifactSearchOverlayComp = m.default }).catch(() => { artifactSearchPromise = null })
+    }
+  }
 
   export let session
   export let workerID = ''
@@ -98,6 +133,11 @@
   let piWindow = null
   let restoreWindowOnDiscovery = true
   $: chatActive = presentation === 'chat' && !!piChat
+  $: if (chatActive) ensureChatView()
+  $: if (artifactPaneOpen || artifactFullScreen) ensureArtifactPane()
+  $: if (paneViewerOpen) ensurePaneViewerModal()
+  $: if (artifactSearchOpen) ensureArtifactSearchOverlay()
+  $: if (composerOpen || (!chatActive && !piDiscoveryPending && terminalIsVisible)) ensurePromptComposer()
   const piViewKey = (name, pane) => 'devx_pi_view_' + name + '_' + pane
   function choosePresentation(value) {
     presentation = value
@@ -896,7 +936,7 @@
     try {
       const link = loadedFrame.contentDocument.createElement('link')
       link.rel = 'stylesheet'
-      link.href = '/nerd-font.css'
+      link.href = '/nerd-font.css?v=2'
       loadedFrame.contentDocument.head.appendChild(link)
 
       const touchStyle = loadedFrame.contentDocument.createElement('style')
@@ -1066,6 +1106,7 @@
   }
 
   async function loadWindows({ poll = false, initial = false } = {}) {
+    if (initial) ensureChatView()
     const name = session.name
     const generation = ++piDiscoveryGeneration
     piDiscoveryController?.abort()
@@ -1218,8 +1259,9 @@
   async function processImageFiles(files) {
     if (chatActive) {
       const name=session.name
-      if(!chatComponent)await tick()
+      if(!chatComponent){await ensureChatView();await tick()}
       if(chatActive&&session.name===name&&chatComponent)await chatComponent.addFiles(files)
+      else if(chatActive&&session.name===name&&chatLoadError){setToastUpload(null);toastError='Chat view failed to load'}
       return
     }
     if (!files.length || uploading) return
@@ -1388,14 +1430,21 @@
   async function insertPathText(text) {
     if (chatActive) {
       const name=session.name
-      if(!chatComponent)await tick()
+      if(!chatComponent){await ensureChatView();await tick()}
       if(chatActive&&session.name===name)chatComponent?.insertText(text)
       return false
     }
-    if (composerOpen && !composerComponent) await tick()
-    if (composerOpen && composerComponent) {
-      composerComponent.insertText(text)
+    if (composerOpen && !composerComponent) {
+      await ensurePromptComposer()
+      await tick()
+    }
+    if (composerOpen) {
+      composerComponent?.insertText(text)
       return false
+    }
+    if (typeof window !== 'undefined' && window.innerWidth < 1024 && !dockedComposerComponent && !chatActive && !piDiscoveryPending && terminalIsVisible) {
+      await ensurePromptComposer()
+      await tick()
     }
     if (dockedComposerComponent?.isVisible()) {
       dockedComposerComponent.insertText(text)
@@ -1754,9 +1803,18 @@
           steal clicks or keyboard focus.
         -->
         {#if chatActive}
-          {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-            <ChatView onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} onTerminal={() => choosePresentation('terminal')} />
-          {/key}
+          {#if ChatViewComp}
+            {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
+              <svelte:component this={ChatViewComp} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} onTerminal={() => choosePresentation('terminal')} />
+            {/key}
+          {:else if chatLoadError}
+            <div class="m-auto text-center text-sm text-gray-400" role="alert">
+              <p>Could not load chat.</p>
+              <button class="mt-2 px-3 py-1.5 rounded border border-gray-600 text-cyan-300 hover:bg-gray-800" on:click={ensureChatView}>Retry</button>
+            </div>
+          {:else}
+            <div class="m-auto text-sm text-gray-500" role="status">Loading chat…</div>
+          {/if}
         {:else if repair && repairChecked === session.name}
           <WorktreeRepair sessionName={session.name} diagnosis={repair} onRestored={handleRepairRestored} onRemoved={onSessionRemoved} />
         {:else if !piDiscoveryPending}
@@ -1785,25 +1843,25 @@
       </div>
     {/if}
 
-    {#if artifactsIsVisible && !artifactFullScreen}
+    {#if artifactsIsVisible && !artifactFullScreen && ArtifactPaneComp}
       <div class="min-h-0 min-w-0" style={artifactPaneCSS}>
         {#key session.name}
-          <ArtifactPane bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
+          <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
         {/key}
       </div>
     {/if}
   </div>
 
-  {#if artifactsIsVisible && artifactFullScreen}
+  {#if artifactsIsVisible && artifactFullScreen && ArtifactPaneComp}
     <div class="fixed inset-0 z-[1000] bg-[#0b1020] border border-[#1e2d4a] shadow-2xl">
       {#key session.name}
-        <ArtifactPane bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={true} onToggleFullScreen={() => closeArtifactFullScreen()} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
+        <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={true} onToggleFullScreen={() => closeArtifactFullScreen()} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
       {/key}
     </div>
   {/if}
 
-  {#if paneViewerOpen}
-    <PaneViewerModal {session} url={paneViewerURL} onClose={() => closePaneViewer()} />
+  {#if paneViewerOpen && PaneViewerModalComp}
+    <svelte:component this={PaneViewerModalComp} {session} url={paneViewerURL} onClose={() => closePaneViewer()} />
   {/if}
 
   {#if statusPanelOpen}
@@ -1811,15 +1869,17 @@
   {/if}
 
   <!-- Desktop: transient composer overlay (Cmd/Ctrl+K) -->
-  {#if composerOpen && !chatActive && !piDiscoveryPending}
-    <PromptComposer bind:this={composerComponent} variant="overlay" sessionName={session.name} {nextSession} on:sent={handleComposerSent} on:close={closeComposer} on:imagepaste={handleComposerImagePaste} on:desktopclipboardimage={handleDesktopClipboardPaste} />
+  {#if composerOpen && !chatActive && !piDiscoveryPending && PromptComposerComp}
+    <svelte:component this={PromptComposerComp} bind:this={composerComponent} variant="overlay" sessionName={session.name} {nextSession} on:sent={handleComposerSent} on:close={closeComposer} on:imagepaste={handleComposerImagePaste} on:desktopclipboardimage={handleDesktopClipboardPaste} />
   {/if}
 
   <!-- Mobile: docked composer is THE input; terminal is mostly a display surface.
        The soft keybar is collapsed behind the ⌨ toggle to save vertical space. -->
   {#if terminalIsVisible && !chatActive && !piDiscoveryPending}
     <div class="lg:hidden">
-      <PromptComposer
+      {#if PromptComposerComp}
+      <svelte:component
+        this={PromptComposerComp}
         bind:this={dockedComposerComponent}
         variant="docked"
         sessionName={session.name}
@@ -1831,6 +1891,7 @@
         on:desktopclipboardimage={handleDesktopClipboardPaste}
         on:togglekeys={() => { softKeysOpen = !softKeysOpen; scheduleRefresh() }}
       />
+      {/if}
       {#if softKeysOpen}
         <SoftKeybar onKey={sendKeyIgnoringErrors} />
       {/if}
@@ -1838,8 +1899,9 @@
   {/if}
 
 
-  {#if artifactSearchOpen}
-    <ArtifactSearchOverlay
+  {#if artifactSearchOpen && ArtifactSearchOverlayComp}
+    <svelte:component
+      this={ArtifactSearchOverlayComp}
       mode={artifactOverlayMode}
       query={artifactQuery}
       items={filteredArtifactSearchItems}

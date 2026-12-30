@@ -59,7 +59,7 @@ func spaHandler(fsys fs.FS) http.Handler {
 
 		f, err := fsys.Open(path)
 		if err != nil {
-			if strings.HasPrefix(path, "assets/") {
+			if strings.HasPrefix(path, "assets/") || strings.HasPrefix(path, "fonts/") {
 				http.NotFound(w, r)
 				return
 			}
@@ -77,7 +77,7 @@ func spaHandler(fsys fs.FS) http.Handler {
 		} else if isNoStoreStaticPath(path) {
 			// PWA shell files should update immediately, especially through Cloudflare.
 			w.Header().Set("Cache-Control", "no-store")
-		} else if strings.HasPrefix(path, "assets/") {
+		} else if (strings.HasPrefix(path, "assets/") || strings.HasPrefix(path, "fonts/")) && !strings.HasSuffix(path, "/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			w.Header().Set("Cache-Control", "public, max-age=86400")

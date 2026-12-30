@@ -102,7 +102,7 @@ func withPilot(next http.Handler, access fleet.Access, dir string, assets fs.FS,
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/pilot/") {
 			h := w.Header()
-			if strings.HasPrefix(r.URL.Path, "/pilot/assets/") && !strings.HasSuffix(r.URL.Path, "/") {
+			if (strings.HasPrefix(r.URL.Path, "/pilot/assets/") || strings.HasPrefix(r.URL.Path, "/pilot/fonts/")) && !strings.HasSuffix(r.URL.Path, "/") {
 				h.Set("Cache-Control", "public, max-age=31536000, immutable")
 			} else {
 				h.Set("Cache-Control", "no-store")

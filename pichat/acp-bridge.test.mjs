@@ -730,3 +730,31 @@ test('a held queue the owner worked past is not resumed for them', async () => {
   assert.equal(chat.snapshot().queue_paused, true);
   assert.equal(chat.snapshot().queue_paused_by, undefined);
 });
+
+test('waitForChange returns immediately when stale, wakes on changed(), times out, and closes cleanly', async () => {
+  const { chat } = await started();
+  const rev = chat.revision;
+  await chat.waitForChange(rev - 1, 500);
+  // Keep Node's event loop alive during assertions (waitForChange unrefs its timer).
+  const keepAlive = setTimeout(() => {}, 2000);
+  try {
+    const start = Date.now();
+    const w = chat.waitForChange(rev, 2000);
+    setTimeout(() => chat.changed(), 20);
+    await w;
+    assert.ok(Date.now() - start < 500, 'expected immediate wake on changed()');
+    assert.equal(chat._waiters.size, 0);
+    const tStart = Date.now();
+    await chat.waitForChange(chat.revision, 100);
+    assert.ok(Date.now() - tStart >= 80);
+    assert.equal(chat._waiters.size, 0);
+    const cw = chat.waitForChange(chat.revision, 5000);
+    const cStart = Date.now();
+    chat.close();
+    await cw;
+    assert.ok(Date.now() - cStart < 500, 'expected immediate wake on close()');
+    assert.equal(chat._waiters.size, 0);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
