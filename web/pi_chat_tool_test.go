@@ -125,6 +125,7 @@ func TestHandlePiChatToolOutputResolutionAndFallback(t *testing.T) {
 
 	var toolEndpoint404 atomic.Bool
 	var historyHits atomic.Int32
+	var lastHistoryBefore atomic.Value
 	token := "private-token-abcdefghijklmnopqrstuvwxyz"
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
@@ -149,15 +150,18 @@ func TestHandlePiChatToolOutputResolutionAndFallback(t *testing.T) {
 			})
 		case "/history":
 			historyHits.Add(1)
+			lastHistoryBefore.Store(r.URL.Query().Get("before"))
+			msgs := []piChatMessage{{ID: "tool:old", Role: "tool", Name: "bash", Text: longBridge}}
+			if r.URL.Query().Get("before") == "deep-cursor" {
+				msgs = []piChatMessage{{ID: "tool:deep", Role: "tool", Name: "bash", Text: longBridge}}
+			}
 			_ = json.NewEncoder(w).Encode(piChatHistoryPage{
 				Instance:          "inst-1",
 				SessionID:         "sess-1",
 				HistoryGeneration: 1,
-				Messages: []piChatMessage{
-					{ID: "tool:old", Role: "tool", Name: "bash", Text: longBridge},
-				},
-				Before:  "tool:old",
-				HasMore: false,
+				Messages:          msgs,
+				Before:            "tool:old",
+				HasMore:           false,
 			})
 		default:
 			http.NotFound(w, r)
@@ -230,6 +234,20 @@ func TestHandlePiChatToolOutputResolutionAndFallback(t *testing.T) {
 	}
 	if err := json.Unmarshal(w2.Body.Bytes(), &resp2); err != nil || resp2.Outputs["tool:old"].Text != longBridge {
 		t.Fatalf("unexpected fallback output: err=%v resp=%+v", err, resp2)
+	}
+
+	// Explicit before cursor guides legacy /history fallback beyond snap.HistoryCursor.
+	targetDeep := "/api/pi-chat/tool-output?name=" + sess.Name + "&window=0&instance=inst-1&before=deep-cursor&message_id=tool:deep"
+	wDeep := httptest.NewRecorder()
+	mux.ServeHTTP(wDeep, httptest.NewRequest(http.MethodGet, targetDeep, nil))
+	if wDeep.Code != http.StatusOK || lastHistoryBefore.Load() != "deep-cursor" {
+		t.Fatalf("expected before=deep-cursor fallback, got code=%d before=%v body=%s", wDeep.Code, lastHistoryBefore.Load(), wDeep.Body.String())
+	}
+	var respDeep struct {
+		Outputs map[string]piChatToolOutputItem `json:"outputs"`
+	}
+	if err := json.Unmarshal(wDeep.Body.Bytes(), &respDeep); err != nil || respDeep.Outputs["tool:deep"].Text != longBridge {
+		t.Fatalf("unexpected deep fallback output: err=%v resp=%+v", err, respDeep)
 	}
 
 	// Managed routes expose GET /api/pi-chat/tool-output.

@@ -30,6 +30,7 @@ export function createPilotEvents({
   let hiddenTimer = null
   let unloadTimer = null
   let reconnectNeeded = false
+  let bootstrapSeq = null
 
   function closeStream() {
     if (es) {
@@ -45,19 +46,37 @@ export function createPilotEvents({
     if (!running || es || !EventSourceImpl) return
     const stream = new EventSourceImpl('/pilot/api/events', { withCredentials: true })
     es = stream
-    let settledOpen = false
-    const markLive = () => {
-      if (es !== stream || settledOpen) return
-      settledOpen = true
+    let reconciled = false
+    stream.onopen = () => {
+      if (es !== stream) return
       pilotEventsConnected.set(true)
-      if (reconnectNeeded) {
+      if (reconnectNeeded && !reconciled) {
+        reconciled = true
         reconnectNeeded = false
+        bootstrapSeq = null
         onDirectory()
         onBoats()
       }
     }
-    stream.onopen = markLive
-    stream.addEventListener('ready', markLive)
+    stream.addEventListener('ready', (ev) => {
+      if (es !== stream) return
+      pilotEventsConnected.set(true)
+      let seq = null
+      try {
+        const parsed = JSON.parse(ev?.data || '{}')
+        if (Number.isInteger(parsed?.seq)) seq = parsed.seq
+      } catch { /* treat malformed seq as stale */ }
+      if (!reconciled) {
+        reconciled = true
+        const stale = reconnectNeeded || bootstrapSeq === null || seq === null || seq !== bootstrapSeq
+        reconnectNeeded = false
+        bootstrapSeq = null
+        if (stale) {
+          onDirectory()
+          onBoats()
+        }
+      }
+    })
     stream.addEventListener('directory', () => {
       if (es === stream) onDirectory()
     })
@@ -66,7 +85,7 @@ export function createPilotEvents({
     })
     stream.onerror = () => {
       if (es !== stream) return
-      settledOpen = false
+      reconciled = false
       pilotEventsConnected.set(false)
       reconnectNeeded = true
     }
@@ -118,10 +137,11 @@ export function createPilotEvents({
 
   const handleSignout = () => stop()
 
-  function start() {
+  function start(initialSeq = null) {
     if (running) return
     running = true
     reconnectNeeded = false
+    bootstrapSeq = Number.isInteger(initialSeq) ? initialSeq : null
     doc?.addEventListener('visibilitychange', handleVisibility)
     win?.addEventListener('pagehide', handlePageHide)
     win?.addEventListener('beforeunload', handleBeforeUnload)
@@ -140,6 +160,7 @@ export function createPilotEvents({
   function stop() {
     if (!running) return
     running = false
+    bootstrapSeq = null
     clearTimeout(hiddenTimer); hiddenTimer = null
     clearTimeout(unloadTimer); unloadTimer = null
     closeStream()

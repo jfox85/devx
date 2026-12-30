@@ -900,3 +900,38 @@ it('refreshes artifacts for direct sessions when the event stream reconnects', a
   await flush()
   expect(managed.getCalls()).toBe(0)
 })
+
+it('runs a queued managed artifact refresh when turn completion occurs during an active request', async () => {
+  let artifactCalls = 0
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  const m = render({
+    initialArtifacts: [],
+    deps: {
+      managed: true,
+      listArtifacts: async () => {
+        artifactCalls++
+        if (artifactCalls === 1) await firstGate
+        return []
+      },
+    },
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({ revision: 1, state: 'running', messages: [] }),
+    },
+  })
+  await flush()
+  // Start a focus-triggered fetch, then finish the turn before it resolves.
+  window.dispatchEvent(new Event('focus'))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  m.ES.instances[0].emit('snapshot', snapshot({ revision: 2, state: 'idle', messages: [] }))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  releaseFirst()
+  await flush()
+  expect(artifactCalls).toBe(2)
+})

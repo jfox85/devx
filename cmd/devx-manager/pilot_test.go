@@ -5,6 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -327,10 +330,10 @@ func TestPilotStaticCachingAndSSE(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Unhashed static CSS gets 24h cache + strong ETag + 304.
+	// Unhashed static CSS gets 24h cache + weak ETag + 304 (matches httpgzip).
 	cw := httptest.NewRecorder()
 	h.ServeHTTP(cw, httptest.NewRequest(http.MethodGet, "/pilot/nerd-font.css?v=2", nil))
-	if cw.Code != http.StatusOK || cw.Header().Get("Cache-Control") != "public, max-age=86400" || cw.Header().Get("ETag") == "" {
+	if cw.Code != http.StatusOK || cw.Header().Get("Cache-Control") != "public, max-age=86400" || !strings.HasPrefix(cw.Header().Get("ETag"), `W/"`) {
 		t.Fatalf("unexpected nerd-font.css headers: code=%d %v", cw.Code, cw.Header())
 	}
 	c304Req := httptest.NewRequest(http.MethodGet, "/pilot/nerd-font.css?v=2", nil)
@@ -366,33 +369,63 @@ func TestPilotStaticCachingAndSSE(t *testing.T) {
 	h.ServeHTTP(lrec, lr)
 	cookie := lrec.Result().Cookies()[0]
 
+	// Bootstrap includes events_seq so the client can reconcile only missed events.
+	breq := httptest.NewRequest(http.MethodGet, "/pilot/api/bootstrap", nil)
+	breq.Header.Set("Tailscale-User-Login", owner)
+	breq.AddCookie(cookie)
+	brec := httptest.NewRecorder()
+	h.ServeHTTP(brec, breq)
+	if brec.Code != http.StatusOK {
+		t.Fatalf("bootstrap code=%d", brec.Code)
+	}
+	var boot map[string]any
+	if err := json.Unmarshal(brec.Body.Bytes(), &boot); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := boot["events_seq"].(float64); !ok {
+		t.Fatalf("expected numeric events_seq in bootstrap, got %v", boot)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
-	evReq := httptest.NewRequest(http.MethodGet, "/pilot/api/events", nil).WithContext(ctx)
-	evReq.Header.Set("Tailscale-User-Login", owner)
-	evReq.AddCookie(cookie)
-	pr, pw := httptest.NewRecorder(), make(chan struct{})
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	_ = pr
+	defer cancel()
+	readyCh := make(chan struct{})
+	firstErr := make(chan error, 1)
+	doneCh := make(chan struct{})
 	go func() {
-		defer close(pw)
+		defer close(doneCh)
 		clientReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/pilot/api/events", nil)
 		clientReq.Header.Set("Tailscale-User-Login", owner)
 		clientReq.AddCookie(cookie)
 		res, doErr := http.DefaultClient.Do(clientReq)
 		if doErr != nil {
+			firstErr <- doErr
 			return
 		}
 		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			firstErr <- fmt.Errorf("first SSE status=%d", res.StatusCode)
+			return
+		}
 		rd := bufio.NewReader(res.Body)
 		var events []string
+		readySignaled := false
 		for {
 			line, readErr := rd.ReadString('\n')
 			if readErr != nil {
+				if !readySignaled {
+					firstErr <- fmt.Errorf("first SSE ended before ready: %w", readErr)
+				}
 				break
 			}
 			if strings.HasPrefix(line, "event: ") {
-				events = append(events, strings.TrimSpace(strings.TrimPrefix(line, "event: ")))
+				ev := strings.TrimSpace(strings.TrimPrefix(line, "event: "))
+				events = append(events, ev)
+				if ev == "ready" && !readySignaled {
+					readySignaled = true
+					close(readyCh)
+				}
 				if len(events) >= 2 {
 					break
 				}
@@ -403,8 +436,15 @@ func TestPilotStaticCachingAndSSE(t *testing.T) {
 		}
 	}()
 
-	// Wait briefly for subscription to register, then send 2 identical heartbeats (only first should emit).
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-readyCh:
+	case err := <-firstErr:
+		t.Fatalf("first SSE failed before ready: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first pilot SSE ready event")
+	}
+
+	// Send 2 identical heartbeats (only first should emit).
 	sendBeat := func() {
 		beat := httptest.NewRequest(http.MethodPost, "/pilot/heartbeat", strings.NewReader(`{"Version":1,"Enrollment":"first","Features":["chat","events","artifacts","probe"]}`))
 		beat.Header.Set("Authorization", "Bearer "+access.Workers[0].Token)
@@ -418,7 +458,7 @@ func TestPilotStaticCachingAndSSE(t *testing.T) {
 	sendBeat()
 	sendBeat()
 	select {
-	case <-pw:
+	case <-doneCh:
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for pilot SSE heartbeat event")
 	}
@@ -427,25 +467,51 @@ func TestPilotStaticCachingAndSSE(t *testing.T) {
 	// Verify logout closes active SSE streams immediately.
 	evCtx2, evCancel2 := context.WithCancel(context.Background())
 	defer evCancel2()
-	closedCh := make(chan struct{})
+	readyCh2 := make(chan struct{})
+	closedErr := make(chan error, 1)
 	go func() {
-		defer close(closedCh)
 		req2, _ := http.NewRequestWithContext(evCtx2, http.MethodGet, srv.URL+"/pilot/api/events", nil)
 		req2.Header.Set("Tailscale-User-Login", owner)
 		req2.AddCookie(cookie)
 		res, doErr := http.DefaultClient.Do(req2)
 		if doErr != nil {
+			closedErr <- doErr
 			return
 		}
 		defer res.Body.Close()
-		buf := make([]byte, 1024)
+		if res.StatusCode != http.StatusOK {
+			closedErr <- fmt.Errorf("second SSE status=%d", res.StatusCode)
+			return
+		}
+		rd := bufio.NewReader(res.Body)
+		readySignaled := false
 		for {
-			if _, rErr := res.Body.Read(buf); rErr != nil {
+			line, readErr := rd.ReadString('\n')
+			if readErr != nil {
+				if !readySignaled {
+					closedErr <- fmt.Errorf("second SSE ended before ready: %w", readErr)
+					return
+				}
+				if errors.Is(readErr, io.EOF) {
+					closedErr <- nil
+				} else {
+					closedErr <- readErr
+				}
 				return
+			}
+			if !readySignaled && strings.TrimSpace(line) == "event: ready" {
+				readySignaled = true
+				close(readyCh2)
 			}
 		}
 	}()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-readyCh2:
+	case err := <-closedErr:
+		t.Fatalf("second SSE failed before ready: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for second pilot SSE ready event")
+	}
 	loReq := httptest.NewRequest(http.MethodPost, "/pilot/api/logout", strings.NewReader(`{}`))
 	loReq.Header.Set("Tailscale-User-Login", owner)
 	loReq.Header.Set("Origin", origin)
@@ -457,8 +523,29 @@ func TestPilotStaticCachingAndSSE(t *testing.T) {
 		t.Fatalf("logout code=%d", loRec.Code)
 	}
 	select {
-	case <-closedCh:
+	case err := <-closedErr:
+		if err != nil {
+			t.Fatalf("expected clean SSE EOF on logout, got: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected logout to close active pilot SSE stream")
+	}
+
+	// Revoked login calling events() directly returns 401 and leaves no subscriber registered.
+	ps := &pilotServer{
+		revoked:     map[string]time.Time{"revoked-login": time.Now().Add(time.Hour)},
+		subscribers: map[*pilotSubscriber]struct{}{},
+	}
+	revRec := httptest.NewRecorder()
+	revReq := httptest.NewRequest(http.MethodGet, "/pilot/api/events", nil)
+	ps.events(revRec, revReq, ownerSession{ID: "revoked-login", End: time.Now().Add(time.Hour)})
+	if revRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for revoked login SSE, got %d", revRec.Code)
+	}
+	ps.sseMu.Lock()
+	leftover := len(ps.subscribers)
+	ps.sseMu.Unlock()
+	if leftover != 0 {
+		t.Fatalf("expected no subscriber left after revoked login SSE, got %d", leftover)
 	}
 }

@@ -5,7 +5,7 @@ import { fakeStorage, makeFakeEventSource, makeFakeFetch, json, deferred, BINDIN
 
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
 
-function setup({ initial, handler, local = fakeStorage(), session = fakeStorage(), sessionName = 'alpha', windowIndex = 0, onBindingChange } = {}) {
+function setup({ initial, handler, local = fakeStorage(), session = fakeStorage(), sessionName = 'alpha', windowIndex = 0, onBindingChange, now } = {}) {
   const ES = makeFakeEventSource()
   let n = 0
   const fetchFn = makeFakeFetch(handler || (() => json({ available: false })))
@@ -20,6 +20,7 @@ function setup({ initial, handler, local = fakeStorage(), session = fakeStorage(
       localStorage: local,
       sessionStorage: session,
       uuid: () => `req-${++n}`,
+      ...(now ? { now } : {}),
       logger: { warn() {} },
     },
   })
@@ -736,11 +737,92 @@ describe('createPiChatController — delta streaming and fast wake', () => {
     await flush()
     expect(t.state.toolOutputs['tool:race'].text).toBe('final')
 
-    // Aborted request transitions to retryable error instead of staying loading.
+    // Aborted refresh preserves already-loaded ready output and clears refreshing.
     const abortCall = t.controller.loadToolOutputs(['tool:race'], { force: true })
+    expect(t.state.toolOutputs['tool:race'].refreshing).toBe(true)
+    expect(t.state.toolOutputs['tool:race'].text).toBe('final')
     pending[2].reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
     await abortCall
     await flush()
-    expect(t.state.toolOutputs['tool:race'].status).toBe('error')
+    expect(t.state.toolOutputs['tool:race'].status).toBe('ready')
+    expect(t.state.toolOutputs['tool:race'].refreshing).toBe(false)
+    expect(t.state.toolOutputs['tool:race'].text).toBe('final')
+
+    // Aborted initial load transitions to retryable error instead of staying loading.
+    const initAbort = t.controller.loadToolOutputs(['tool:init-abort'])
+    pending[3].reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+    await initAbort
+    await flush()
+    expect(t.state.toolOutputs['tool:init-abort'].status).toBe('error')
+  })
+
+  it('throttles expanded streaming tool refreshes without flickering ready text and forwards history before cursors', async () => {
+    let clock = 1000
+    const toolReqs = []
+    const t = setup({
+      now: () => clock,
+      initial: available(snapshot({
+        revision: 1,
+        history_generation: 2,
+        history_cursor: 'cur-50',
+        history_has_more: true,
+        messages: [{ id: 'tool:live', role: 'tool', name: 'bash', text: 'chunk1', text_omitted: true, text_bytes: 300, streaming: true }],
+      })),
+      handler: (req) => {
+        if (req.path.startsWith('/api/pi-chat/tool-output')) {
+          toolReqs.push(req.url)
+          const text = toolReqs.length === 1 ? 'full-1' : toolReqs.length === 2 ? 'full-2' : 'deep-full'
+          return json({ instance: BINDING.instance, session_id: BINDING.session_id, history_generation: 2, outputs: { 'tool:live': { text, streaming: true }, 'tool:deep': { text } } })
+        }
+        if (req.path.startsWith('/api/pi-chat/history')) {
+          return json({
+            instance: BINDING.instance,
+            session_id: BINDING.session_id,
+            history_generation: 2,
+            revision: 1,
+            messages: [{ id: 'tool:deep', role: 'tool', name: 'bash', text: 'deep-preview', text_omitted: true, text_bytes: 600 }],
+            before: 'cur-100',
+            has_more: false,
+          })
+        }
+        return json(available(snapshot({ revision: 1, history_generation: 2 })))
+      },
+    })
+    t.controller.start()
+    await t.controller.loadToolOutputs(['tool:live'])
+    expect(t.state.toolOutputs['tool:live'].text).toBe('full-1')
+    expect(toolReqs).toHaveLength(1)
+
+    // Update within 500ms throttle window -> skipped.
+    clock += 200
+    t.ES.instances[0].emit('snapshot', snapshot({
+      revision: 2,
+      history_generation: 2,
+      history_cursor: 'cur-50',
+      history_has_more: true,
+      messages: [{ id: 'tool:live', role: 'tool', name: 'bash', text: 'chunk2', text_omitted: true, text_bytes: 400, streaming: true }],
+    }))
+    await flush()
+    expect(toolReqs).toHaveLength(1)
+
+    // Update after throttle window -> refreshes while retaining prior text during flight.
+    clock += 400
+    t.ES.instances[0].emit('snapshot', snapshot({
+      revision: 3,
+      history_generation: 2,
+      history_cursor: 'cur-50',
+      history_has_more: true,
+      messages: [{ id: 'tool:live', role: 'tool', name: 'bash', text: 'chunk3', text_omitted: true, text_bytes: 500, streaming: true }],
+    }))
+    await flush()
+    expect(toolReqs).toHaveLength(2)
+    expect(t.state.toolOutputs['tool:live'].text).toBe('full-2')
+
+    // History page tool messages carry their requested before cursor on /tool-output.
+    await t.controller.loadOlder()
+    await t.controller.loadToolOutputs(['tool:deep'])
+    expect(toolReqs[2]).toContain('before=cur-50')
+    expect(toolReqs[2]).toContain('message_id=tool%3Adeep')
+    expect(t.state.toolOutputs['tool:deep'].text).toBe('deep-full')
   })
 })

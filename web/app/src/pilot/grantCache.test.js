@@ -58,14 +58,40 @@ test('prefetchSessionOpen is single-use and enforces 5s TTL', async () => {
   assert.equal(first.protocol, 1)
   assert.equal(consumeSessionOpen('mac~si_open'), null)
 
-  // 401 evicts cached grant and returns null.
-  const grant401 = async () => ({ origin: 'https://w.example', token: 'tok401', session: { name: 's401' }, expires: Date.now() / 1000 + 300 })
+  // 401 evicts cached grant, expires any consumed reference, and returns null.
+  let sharedGrant
+  const grant401 = async () => {
+    sharedGrant = { origin: 'https://w.example', token: 'tok401', session: { name: 's401' }, expires: Date.now() / 1000 + 300 }
+    return sharedGrant
+  }
   const res401 = await prefetchSessionOpen('mac~si_401', 's401', {
     grantFn: grant401,
     fetchFn: async () => new Response('', { status: 401 }),
   })
   assert.equal(res401, null)
   assert.equal(peekGrant('mac~si_401'), null)
+  assert.equal(sharedGrant.expires, 0)
+
+  // A grant consumed while speculative open is in flight is still expired on 401.
+  let releaseOpen
+  const openGate = new Promise(resolve => { releaseOpen = resolve })
+  let newerGrant = null
+  const inflightGrant = { origin: 'https://w.example', token: 'tok-inflight', session: { name: 's2' }, expires: Date.now() / 1000 + 300 }
+  await prefetchGrant('mac~si_race', { grantFn: async () => inflightGrant })
+  const inflightPromise = prefetchSessionOpen('mac~si_race', 's2', {
+    fetchFn: async () => {
+      await openGate
+      return new Response('', { status: 401 })
+    },
+  })
+  const retained = consumeGrant('mac~si_race')
+  assert.equal(retained, inflightGrant)
+  newerGrant = { origin: 'https://w.example', token: 'tok-new', session: { name: 's2' }, expires: Date.now() / 1000 + 300 }
+  await prefetchGrant('mac~si_race', { grantFn: async () => newerGrant })
+  releaseOpen()
+  assert.equal(await inflightPromise, null)
+  assert.equal(retained.expires, 0)
+  assert.equal(newerGrant.expires > 0, true)
 
   // Boat IDs and relay origins are never speculatively opened (avoids markOwnerUse).
   let boatOpens = 0

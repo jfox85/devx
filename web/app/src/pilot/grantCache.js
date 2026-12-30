@@ -140,6 +140,7 @@ export function prefetchSessionOpen(id, name, { grantFn = owner, fetchFn = globa
       }),
     })
     if (res.status === 401) {
+      grant.expires = 0
       evictGrant(id)
       return null
     }

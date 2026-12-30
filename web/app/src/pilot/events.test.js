@@ -55,11 +55,12 @@ test('pilot events stream dispatches updates, suspends on unload/hide, and refre
       onDirectory: () => dirEvents++,
       onBoats: () => boatEvents++,
     })
-    ctrl.start()
+    ctrl.start(1)
     assert.equal(instances.length, 1)
     assert.equal(instances[0].url, '/pilot/api/events')
     assert.deepEqual(instances[0].opts, { withCredentials: true })
 
+    // Matching bootstrap events_seq skips redundant initial catch-up refresh.
     instances[0].onopen?.()
     instances[0].emit('ready', '{"seq":1}')
     assert.equal(pilotEventsConnected.get(), true)
@@ -101,6 +102,21 @@ test('pilot events stream dispatches updates, suspends on unload/hide, and refre
     win.dispatch('devx-signout')
     assert.equal(instances[2].closed, true)
     assert.equal(pilotEventsConnected.get(), false)
+
+    // Initial connect with advanced ready seq (or no bootstrap seq) reconciles once.
+    ctrl.start(5)
+    instances[3].onopen?.()
+    instances[3].emit('ready', '{"seq":6}')
+    assert.equal(dirEvents, 3)
+    assert.equal(boatEvents, 3)
+    win.dispatch('devx-signout')
+
+    ctrl.start(null)
+    instances[4].onopen?.()
+    instances[4].emit('ready', '{"seq":6}')
+    assert.equal(dirEvents, 4)
+    assert.equal(boatEvents, 4)
+    win.dispatch('devx-signout')
   } finally {
     globalThis.setTimeout = origSetTimeout
     globalThis.clearTimeout = origClearTimeout

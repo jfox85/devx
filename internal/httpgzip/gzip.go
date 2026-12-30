@@ -98,13 +98,19 @@ func selectEncoding(header string) string {
 			wildcardQ = q
 		}
 	}
+	if !brExplicit && !gzipExplicit && wildcardQ > 0 {
+		return "gzip"
+	}
+	if !brExplicit {
+		brQ = wildcardQ
+	}
+	if !gzipExplicit {
+		gzipQ = wildcardQ
+	}
 	if brQ > 0 && brQ >= gzipQ {
 		return "br"
 	}
 	if gzipQ > 0 {
-		return "gzip"
-	}
-	if !brExplicit && !gzipExplicit && wildcardQ > 0 {
 		return "gzip"
 	}
 	return ""

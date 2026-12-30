@@ -217,6 +217,11 @@ func handlePiChatToolOutput(w http.ResponseWriter, r *http.Request) {
 		missing = append(missing, id)
 	}
 
+	startBefore := r.URL.Query().Get("before")
+	if startBefore != "" && !piChatHistoryCursor.MatchString(startBefore) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid history cursor"})
+		return
+	}
 	if len(missing) > 0 {
 		params := url.Values{}
 		for _, id := range missing {
@@ -241,14 +246,19 @@ func handlePiChatToolOutput(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-		} else if status == http.StatusNotFound {
-			// Fallback for pre-wave2 bridges: walk up to 5 /history pages.
+		} else if status == http.StatusNotFound || (conn.container != nil && status == 0 && err == errPiChatUnavailable) {
+			// Fallback for pre-wave2 bridges (and older container helpers that
+			// reject /tool-output): walk up to 5 /history pages.
 			missingSet := make(map[string]struct{}, len(missing))
 			for _, id := range missing {
 				missingSet[id] = struct{}{}
 			}
 			before := snap.HistoryCursor
 			hasMore := snap.HistoryHasMore
+			if startBefore != "" {
+				before = startBefore
+				hasMore = true
+			}
 			for pageNum := 0; pageNum < piChatToolHistoryWalkLimit && len(missingSet) > 0 && hasMore && before != ""; pageNum++ {
 				q := url.Values{"limit": {"100"}, "before": {before}}
 				var page piChatHistoryPage

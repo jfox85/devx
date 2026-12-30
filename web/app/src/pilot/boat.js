@@ -24,6 +24,7 @@ export const boatsLoadedStore = createStore(false)
 let boatSubscribers = 0
 let boatTimer = null
 let boatPollPending = false
+let boatRefreshQueued = false
 let lastBoatRefresh = 0
 
 export function seedBoats(rows) {
@@ -35,7 +36,11 @@ export function seedBoats(rows) {
 }
 
 export async function refreshBoats() {
-  if (boatPollPending || (typeof document !== 'undefined' && document.hidden)) return
+  if (typeof document !== 'undefined' && document.hidden) return
+  if (boatPollPending) {
+    boatRefreshQueued = true
+    return
+  }
   boatPollPending = true
   lastBoatRefresh = Date.now()
   try {
@@ -50,6 +55,12 @@ export async function refreshBoats() {
     if (hadRows) boatsErrorStore.set('Could not refresh Boat status.')
   } finally {
     boatPollPending = false
+    if (boatRefreshQueued) {
+      boatRefreshQueued = false
+      if (typeof document === 'undefined' || !document.hidden) {
+        void refreshBoats()
+      }
+    }
   }
 }
 
@@ -71,6 +82,7 @@ export function startBoatPolling(intervalMs = 10000) {
   return () => {
     boatSubscribers = Math.max(0, boatSubscribers - 1)
     if (boatSubscribers === 0) {
+      boatRefreshQueued = false
       clearInterval(boatTimer)
       boatTimer = null
       window.removeEventListener('devx:boats', refreshBoats)

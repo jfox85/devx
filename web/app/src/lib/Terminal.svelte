@@ -1118,7 +1118,20 @@
   }
 
   let lastWindowPollAt = 0
+  let initialLoadInFlight = false
+  let pendingPollAfterInitial = false
   async function loadWindows({ poll = false, initial = false } = {}) {
+    if (poll && initialLoadInFlight) {
+      pendingPollAfterInitial = true
+      return
+    }
+    if (initial) {
+      initialLoadInFlight = true
+      pendingPollAfterInitial = false
+    } else {
+      initialLoadInFlight = false
+      pendingPollAfterInitial = false
+    }
     lastWindowPollAt = Date.now()
     if (initial) ensureChatView()
     const name = session.name
@@ -1243,7 +1256,16 @@
     } catch { /* ordinary TUIs do not need Pi capability to open */ }
     finally {
       clearTimeout(timer)
-      if (name === session.name && generation === piDiscoveryGeneration) piDiscoveryPending = false
+      if (name === session.name && generation === piDiscoveryGeneration) {
+        piDiscoveryPending = false
+        if (initial) {
+          initialLoadInFlight = false
+          if (pendingPollAfterInitial) {
+            pendingPollAfterInitial = false
+            loadWindows({ poll: true })
+          }
+        }
+      }
     }
   }
 

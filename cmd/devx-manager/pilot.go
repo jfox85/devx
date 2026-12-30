@@ -165,7 +165,7 @@ func buildPilotStaticETags(fsys fs.FS) map[string]string {
 			return nil
 		}
 		sum := sha256.Sum256(data)
-		etags[path] = fmt.Sprintf(`"%x"`, sum[:8])
+		etags[path] = fmt.Sprintf(`W/"%x"`, sum[:8])
 		return nil
 	})
 	return etags
@@ -259,16 +259,11 @@ func (p *pilotServer) events(w http.ResponseWriter, r *http.Request, u ownerSess
 		http.Error(w, "sign in", http.StatusUnauthorized)
 		return
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unavailable", http.StatusInternalServerError)
 		return
 	}
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Accel-Buffering", "no")
 
 	sub := &pilotSubscriber{ch: make(chan string, 16), loginID: u.ID, end: u.End}
 	p.sseMu.Lock()
@@ -283,6 +278,22 @@ func (p *pilotServer) events(w http.ResponseWriter, r *http.Request, u ownerSess
 		delete(p.subscribers, sub)
 		p.sseMu.Unlock()
 	}()
+	// Logout records p.revoked before calling closeLoginStreams, so checking
+	// revocation after registration closes the login/events race without
+	// nesting p.mu inside p.sseMu.
+	p.mu.Lock()
+	_, revoked := p.revoked[u.ID]
+	p.mu.Unlock()
+	if revoked || !time.Now().Before(u.End) {
+		http.Error(w, "sign in", http.StatusUnauthorized)
+		return
+	}
+
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no")
 
 	fmt.Fprintf(w, "retry: 2000\n\nevent: ready\nid: %d\ndata: {\"seq\":%d}\n\n", curSeq, curSeq)
 	flusher.Flush()
@@ -587,6 +598,7 @@ func (p *pilotServer) issue(w http.ResponseWriter, r *http.Request, u ownerSessi
 }
 
 func (p *pilotServer) bootstrap(w http.ResponseWriter, r *http.Request) {
+	eventsSeq := p.sseSeq.Load()
 	dirReq := r.Clone(r.Context())
 	q := dirReq.URL.Query()
 	if q.Get("limit") == "" {
@@ -601,10 +613,11 @@ func (p *pilotServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writePilotJSONWithETag(w, r, map[string]any{
-		"protocol":  1,
-		"ok":        true,
-		"directory": dir,
-		"boats":     boats,
+		"protocol":   1,
+		"ok":         true,
+		"events_seq": eventsSeq,
+		"directory":  dir,
+		"boats":      boats,
 	})
 }
 

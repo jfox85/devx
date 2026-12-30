@@ -27,7 +27,7 @@
   }
   $: if (hash === '#check') ensureProbe()
   $: if (id) ensureSession()
-  let loggedIn=false, pending=true, error='', hash=location.hash, initialDirectory=null
+  let loggedIn=false, pending=true, error='', hash=location.hash, initialDirectory=null, bootstrapEventsSeq=null
   let accepted=null, follow=''
   function queued({detail:{job,open}}){
     accepted=job
@@ -78,8 +78,8 @@
     if(result.next)location.hash=result.next.href
   }
   const route=()=>{hash=location.hash;if(hash!=='#boats')follow=''}
-  const signedOut=()=>{loggedIn=false;idlePrefetched=false;queue=[];answered={};notice='';pilotEvents.stop();clearGrantCache()}
-  $: if (loggedIn) pilotEvents.start()
+  const signedOut=()=>{loggedIn=false;bootstrapEventsSeq=null;idlePrefetched=false;queue=[];answered={};notice='';pilotEvents.stop();clearGrantCache()}
+  $: if (loggedIn) pilotEvents.start(bootstrapEventsSeq)
   else pilotEvents.stop()
   async function login(path){
     pending=true;error=''
@@ -91,6 +91,7 @@
         })
         if(boot?.protocol===1){
           initialDirectory=boot.directory||null
+          bootstrapEventsSeq=Number.isInteger(boot.events_seq)?boot.events_seq:null
           seedBoats(boot.boats)
           loggedIn=true
           return

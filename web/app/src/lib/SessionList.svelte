@@ -91,9 +91,15 @@
 
   function watchDirectory() {
     let request
+    let pendingRefresh = false
+    let disposed = false
     if (sidebarActions) window.addEventListener('devx:row',applyChange)
     async function refresh() {
-      if (request || document.hidden) return
+      if (disposed || document.hidden) return
+      if (request) {
+        pendingRefresh = true
+        return
+      }
       request = new AbortController()
       const timeout = setTimeout(() => request.abort(), 15000)
       try {
@@ -107,6 +113,10 @@
         if (directoryOnly) loading = false
         clearTimeout(timeout)
         request = null
+        if (pendingRefresh && !disposed) {
+          pendingRefresh = false
+          refresh()
+        }
       }
     }
     refreshDirectory = refresh
@@ -128,6 +138,8 @@
     if (pilot) window.addEventListener('devx:pilot-directory', refresh)
     document.addEventListener('visibilitychange', refresh)
     return () => {
+      disposed = true
+      pendingRefresh = false
       request?.abort()
       clearInterval(timer)
       if (pilot) window.removeEventListener('devx:pilot-directory', refresh)

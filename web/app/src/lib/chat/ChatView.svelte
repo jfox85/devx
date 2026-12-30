@@ -65,6 +65,7 @@
   let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
   let lastChatArtifactNonce = null
   let lastSnapState = null
+  let pendingArtifactRefresh = false
   let artifactsMounted = false
   let wasEventsConnected = false
   $: if (artifactsMounted) {
@@ -79,6 +80,7 @@
   }
   $: if (deps.managed && snap?.state) {
     if ((lastSnapState === 'running' || lastSnapState === 'waiting') && snap.state === 'idle') {
+      pendingArtifactRefresh = true
       refreshArtifacts()
     }
     lastSnapState = snap.state
@@ -105,11 +107,24 @@
   async function refreshArtifacts() {
     if ((deps.managed && (!deps.listArtifacts || artifactViewerID)) || artifactsLoading || disposed || document.visibilityState === 'hidden') return
     artifactsLoading = true
+    const wasPending = pendingArtifactRefresh
+    pendingArtifactRefresh = false
     try {
       const listed = await (deps.listArtifacts || listArtifacts)(sessionName)
-      if (!disposed && !(deps.managed && artifactViewerID)) artifacts = listed
+      if (!disposed) {
+        if (deps.managed && artifactViewerID) {
+          if (wasPending) pendingArtifactRefresh = true
+        } else {
+          artifacts = listed
+        }
+      }
     } catch { /* Keep the last gallery available during reconnect. */ }
-    finally { artifactsLoading = false }
+    finally {
+      artifactsLoading = false
+      if (pendingArtifactRefresh && !disposed && !(deps.managed && artifactViewerID) && document.visibilityState !== 'hidden') {
+        refreshArtifacts()
+      }
+    }
   }
   function messageArtifacts(text, user, registered, origin) {
     const found = new Map()
@@ -137,11 +152,17 @@
     if (!wasOpen) onViewerOpened()
     if (!deps.managed) markArtifactsSeen(sessionName).catch(() => {})
   }
-  export function closeViewer() { artifactViewerID = null; localViewer = null; libraryCloseNonce++ }
+  export function closeViewer() {
+    artifactViewerID = null
+    localViewer = null
+    libraryCloseNonce++
+    if (pendingArtifactRefresh && !disposed && document.visibilityState !== 'hidden') refreshArtifacts()
+  }
   function closeChatArtifact() {
     if (!artifactViewerID) return
     artifactViewerID = null
     if (!localViewer) onViewerClosed()
+    if (pendingArtifactRefresh && !disposed && document.visibilityState !== 'hidden') refreshArtifacts()
   }
 
 
