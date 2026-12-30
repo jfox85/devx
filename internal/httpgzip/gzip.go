@@ -7,39 +7,61 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/andybalholm/brotli"
 )
 
-var writerPool = sync.Pool{
+const brotliQuality = 4
+
+type streamCompressor interface {
+	io.WriteCloser
+	Flush() error
+	Reset(io.Writer)
+}
+
+var gzipPool = sync.Pool{
 	New: func() any {
 		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
 		return w
 	},
 }
 
-// Middleware compresses HTTP responses with gzip when the client advertises
-// support via Accept-Encoding. It skips WebSocket upgrades, HEAD requests,
-// Range requests, already-encoded bodies, SSE streams, and pre-compressed
-// binary content types.
+var brotliPool = sync.Pool{
+	New: func() any {
+		return brotli.NewWriterLevel(io.Discard, brotliQuality)
+	},
+}
+
+// Middleware compresses HTTP responses with Brotli or gzip when the client
+// advertises support via Accept-Encoding. It skips WebSocket upgrades, HEAD
+// requests, Range requests, already-encoded bodies, SSE streams, and
+// pre-compressed binary content types.
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead ||
 			strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
-			r.Header.Get("Range") != "" ||
-			!acceptsGzip(r.Header.Get("Accept-Encoding")) {
+			r.Header.Get("Range") != "" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		gw := &gzipResponseWriter{ResponseWriter: w}
-		defer gw.Close()
-		next.ServeHTTP(gw, r)
+		enc := selectEncoding(r.Header.Get("Accept-Encoding"))
+		if enc == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		cw := &compressResponseWriter{ResponseWriter: w, encoding: enc}
+		defer cw.Close()
+		next.ServeHTTP(cw, r)
 	})
 }
 
-func acceptsGzip(header string) bool {
+func selectEncoding(header string) string {
 	if header == "" {
-		return false
+		return ""
 	}
+	brExplicit := false
 	gzipExplicit := false
+	brQ := -1.0
 	gzipQ := -1.0
 	wildcardQ := -1.0
 	for _, part := range strings.Split(header, ",") {
@@ -57,7 +79,7 @@ func acceptsGzip(header string) bool {
 					continue
 				}
 				parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-				if err != nil {
+				if err != nil || parsed < 0 || parsed > 1 {
 					q = 0
 				} else {
 					q = parsed
@@ -66,6 +88,9 @@ func acceptsGzip(header string) bool {
 			}
 		}
 		switch tok {
+		case "br":
+			brExplicit = true
+			brQ = q
 		case "gzip":
 			gzipExplicit = true
 			gzipQ = q
@@ -73,10 +98,22 @@ func acceptsGzip(header string) bool {
 			wildcardQ = q
 		}
 	}
-	if gzipExplicit {
-		return gzipQ > 0
+	if !brExplicit && !gzipExplicit && wildcardQ > 0 {
+		return "gzip"
 	}
-	return wildcardQ > 0
+	if !brExplicit {
+		brQ = wildcardQ
+	}
+	if !gzipExplicit {
+		gzipQ = wildcardQ
+	}
+	if brQ > 0 && brQ >= gzipQ {
+		return "br"
+	}
+	if gzipQ > 0 {
+		return "gzip"
+	}
+	return ""
 }
 
 func isCompressibleType(contentType string) bool {
@@ -94,7 +131,9 @@ func isCompressibleType(contentType string) bool {
 		mediaType == "application/pdf",
 		mediaType == "application/zip",
 		mediaType == "application/gzip",
-		mediaType == "application/x-gzip":
+		mediaType == "application/x-gzip",
+		mediaType == "application/br",
+		mediaType == "application/x-brotli":
 		return false
 	default:
 		return true
@@ -113,69 +152,88 @@ func addVaryAcceptEncoding(h http.Header) {
 	h.Add("Vary", "Accept-Encoding")
 }
 
-type gzipResponseWriter struct {
+type compressResponseWriter struct {
 	http.ResponseWriter
+	encoding    string
 	wroteHeader bool
 	compress    bool
-	gz          *gzip.Writer
+	cw          streamCompressor
 }
 
-func (g *gzipResponseWriter) WriteHeader(code int) {
-	if g.wroteHeader {
+func (c *compressResponseWriter) acquireWriter() streamCompressor {
+	if c.encoding == "br" {
+		w := brotliPool.Get().(*brotli.Writer)
+		w.Reset(c.ResponseWriter)
+		return w
+	}
+	w := gzipPool.Get().(*gzip.Writer)
+	w.Reset(c.ResponseWriter)
+	return w
+}
+
+func (c *compressResponseWriter) releaseWriter() {
+	if c.cw == nil {
 		return
 	}
-	g.wroteHeader = true
-	h := g.Header()
+	_ = c.cw.Close()
+	c.cw.Reset(io.Discard)
+	if c.encoding == "br" {
+		brotliPool.Put(c.cw)
+	} else {
+		gzipPool.Put(c.cw)
+	}
+	c.cw = nil
+}
+
+func (c *compressResponseWriter) WriteHeader(code int) {
+	if c.wroteHeader {
+		return
+	}
+	c.wroteHeader = true
+	h := c.Header()
 	if code >= 200 && code != http.StatusNoContent && code != http.StatusNotModified {
 		addVaryAcceptEncoding(h)
 		if code != http.StatusPartialContent &&
 			h.Get("Content-Encoding") == "" &&
 			isCompressibleType(h.Get("Content-Type")) {
-			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Encoding", c.encoding)
 			h.Del("Content-Length")
-			gz := writerPool.Get().(*gzip.Writer)
-			gz.Reset(g.ResponseWriter)
-			g.gz = gz
-			g.compress = true
+			c.cw = c.acquireWriter()
+			c.compress = true
 		}
 	}
-	g.ResponseWriter.WriteHeader(code)
+	c.ResponseWriter.WriteHeader(code)
 }
 
-func (g *gzipResponseWriter) Write(p []byte) (int, error) {
-	if !g.wroteHeader {
-		if g.Header().Get("Content-Type") == "" {
-			g.Header().Set("Content-Type", http.DetectContentType(p))
+func (c *compressResponseWriter) Write(p []byte) (int, error) {
+	if !c.wroteHeader {
+		if c.Header().Get("Content-Type") == "" {
+			c.Header().Set("Content-Type", http.DetectContentType(p))
 		}
-		g.WriteHeader(http.StatusOK)
+		c.WriteHeader(http.StatusOK)
 	}
-	if g.compress && g.gz != nil {
-		return g.gz.Write(p)
+	if c.compress && c.cw != nil {
+		return c.cw.Write(p)
 	}
-	return g.ResponseWriter.Write(p)
+	return c.ResponseWriter.Write(p)
 }
 
-func (g *gzipResponseWriter) Flush() {
-	if !g.wroteHeader {
-		g.WriteHeader(http.StatusOK)
+func (c *compressResponseWriter) Flush() {
+	if !c.wroteHeader {
+		c.WriteHeader(http.StatusOK)
 	}
-	if g.gz != nil {
-		_ = g.gz.Flush()
+	if c.cw != nil {
+		_ = c.cw.Flush()
 	}
-	if f, ok := g.ResponseWriter.(http.Flusher); ok {
+	if f, ok := c.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
 }
 
-func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
-	return g.ResponseWriter
+func (c *compressResponseWriter) Unwrap() http.ResponseWriter {
+	return c.ResponseWriter
 }
 
-func (g *gzipResponseWriter) Close() {
-	if g.gz != nil {
-		_ = g.gz.Close()
-		g.gz.Reset(io.Discard)
-		writerPool.Put(g.gz)
-		g.gz = nil
-	}
+func (c *compressResponseWriter) Close() {
+	c.releaseWriter()
 }

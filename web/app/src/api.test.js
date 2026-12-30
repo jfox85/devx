@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { recordSessionActivity, waitForSessionCreate } from './api.js'
+import { recordSessionActivity, waitForSessionCreate, subscribeToEvents } from './api.js'
 
 test('activity receipt is not consumed after the frame becomes stale', async () => {
   const requests = []
@@ -112,4 +112,86 @@ test('a refusal ends the wait with its message; only a create failure is marked 
   assert.equal(calls, 1)
   globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ error: 'worktree add failed' }) })
   await assert.rejects(() => waitForSessionCreate('alpha', null, { intervalMs: 1 }), err => err.createFailed === true)
+})
+
+test('subscribeToEvents passes since params and tracks ready/lastEventId metadata', () => {
+  const created = []
+  const origES = globalThis.EventSource
+  globalThis.EventSource = class {
+    constructor(url, opts) {
+      this.url = url
+      this.opts = opts
+      this.listeners = new Map()
+      this.closed = false
+      created.push(this)
+    }
+    addEventListener(type, fn) { this.listeners.set(type, fn) }
+    close() { this.closed = true }
+  }
+  try {
+    const metas = []
+    const shows = []
+    let opened = 0
+    let errored = 0
+    const unsub = subscribeToEvents(
+      { show: (ev) => shows.push(ev) },
+      {
+        sinceId: 4,
+        sinceEpoch: 'abc123',
+        onOpen: () => opened++,
+        onError: () => errored++,
+        onMeta: (m) => metas.push(m),
+      },
+    )
+    assert.equal(created.length, 1)
+    assert.equal(created[0].url, '/api/events?since_id=4&since_epoch=abc123')
+    assert.deepEqual(created[0].opts, { withCredentials: true })
+    created[0].listeners.get('ready')({ data: JSON.stringify({ epoch: 'abc123', seq: 6 }) })
+    created[0].listeners.get('show')({ lastEventId: '7', data: JSON.stringify({ url: '/uploads/x.png', name: 'x.png' }) })
+    created[0].onerror()
+    assert.equal(opened, 1)
+    assert.equal(errored, 1)
+    assert.deepEqual(metas, [{ epoch: 'abc123', seq: 6 }, { seq: 7 }])
+    assert.deepEqual(shows, [{ url: '/uploads/x.png', name: 'x.png' }])
+    unsub()
+    assert.equal(created[0].closed, true)
+
+    // SinceId=0 is included explicitly; omitted options omit query string.
+    subscribeToEvents({}, { sinceId: 0 })
+    assert.equal(created[1].url, '/api/events?since_id=0')
+    subscribeToEvents({})
+    assert.equal(created[2].url, '/api/events')
+
+    // Closing inside onMeta (e.g. recreating on epoch change) suppresses onOpen and later callbacks.
+    let reopened = false
+    let closedOpens = 0
+    let closedErrors = 0
+    let closedShows = 0
+    let unsubOld
+    unsubOld = subscribeToEvents(
+      { show: () => closedShows++ },
+      {
+        sinceId: 5,
+        sinceEpoch: 'e1',
+        onOpen: () => closedOpens++,
+        onError: () => closedErrors++,
+        onMeta: ({ epoch }) => {
+          if (epoch === 'e1') return
+          unsubOld()
+          reopened = true
+        },
+      },
+    )
+    created[3].listeners.get('ready')({ data: JSON.stringify({ epoch: 'e2', seq: 1 }) })
+    created[3].onopen()
+    created[3].onerror()
+    created[3].listeners.get('show')({ lastEventId: '2', data: JSON.stringify({ url: '/uploads/y.png', name: 'y.png' }) })
+    assert.equal(reopened, true)
+    assert.equal(created[3].closed, true)
+    assert.equal(closedOpens, 0)
+    assert.equal(closedErrors, 0)
+    assert.equal(closedShows, 0)
+  } finally {
+    globalThis.EventSource = origES
+  }
 })

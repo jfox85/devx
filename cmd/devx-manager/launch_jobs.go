@@ -130,7 +130,7 @@ func (p *pilotServer) launch(w http.ResponseWriter, r *http.Request, agent bool)
 		}
 		q.mu.Unlock()
 		slices.SortFunc(views, func(a, b launchView) int { return int(b.Created - a.Created) })
-		result(w, views)
+		writePilotJSONWithETag(w, r, views)
 		return
 	}
 	var in launchInput
@@ -179,6 +179,7 @@ func (p *pilotServer) launch(w http.ResponseWriter, r *http.Request, agent bool)
 		http.Error(w, "could not save launch", 503)
 		return
 	}
+	p.emitEvent("boats", "job")
 	go p.runLaunch(j)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
@@ -195,6 +196,7 @@ type launchRunner struct {
 }
 
 func (a *launchRunner) stage(stage, detail string) bool {
+	prevStage := a.View.Stage
 	a.View.Stage = stage
 	a.View.Detail = detail
 	if a.View.terminal() || stage == "sending" {
@@ -202,8 +204,18 @@ func (a *launchRunner) stage(stage, detail string) bool {
 	}
 	q := a.launches
 	q.mu.Lock()
-	defer q.mu.Unlock()
-	return q.save(a.launchRecord) == nil
+	err := q.save(a.launchRecord)
+	q.mu.Unlock()
+	if err != nil {
+		return false
+	}
+	if prevStage != stage {
+		a.emitEvent("boats", "job")
+		if stage == "sent" || stage == "created" {
+			a.emitEvent("directory", "job")
+		}
+	}
+	return true
 }
 func (a *launchRunner) grant(action string, fields any) string {
 	data, _ := json.Marshal(fields)

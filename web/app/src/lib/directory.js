@@ -68,7 +68,7 @@ export async function readDirectory(worker, signal, pilot = false) {
   do {
     const query = new URLSearchParams({ limit: '100' })
     if (cursor) query.set('cursor', cursor)
-    const response = await fetch((pilot ? '/pilot/api/directory?' : '/api/directory?') + query, { signal, cache: 'no-store' })
+    const response = await fetch((pilot ? '/pilot/api/directory?' : '/api/directory?') + query, { signal, cache: pilot ? 'no-cache' : 'no-store' })
     if (pilot && response.status === 401) window.dispatchEvent(new Event('devx-signout'))
     if (!response.ok) throw new Error('Directory unavailable')
     const page = await response.json()

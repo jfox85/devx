@@ -7,6 +7,7 @@ export function getServerProtocol() { return serverProtocol }
 
 let sessionsCache = { etag: '', data: null }
 const windowsCache = new Map()
+let legacyDirectToolSummary = false
 
 // handle401 clears the auth marker and reloads so the login form reappears.
 function handle401() {
@@ -55,14 +56,24 @@ export async function getBootstrap() {
   }
 }
 
-export async function openSession(sessionName, { preferredWindow = null, maxMessages = 40, ackAttention = false, includeArtifacts = true, includeCapabilities = true, signal } = {}) {
-  const body = { name: sessionName }
-  if (preferredWindow != null && !Number.isNaN(preferredWindow)) body.preferred_window = Number(preferredWindow)
-  if (maxMessages) body.max_messages = Number(maxMessages)
-  if (ackAttention) body.ack_attention = true
-  if (includeArtifacts) body.include_artifacts = true
-  if (includeCapabilities) body.include_capabilities = true
-  const res = await apiFetch('/sessions/open', { method: 'POST', body: JSON.stringify(body), signal })
+export async function openSession(sessionName, { preferredWindow = null, maxMessages = 40, ackAttention = false, includeArtifacts = true, includeCapabilities = true, toolSummary = true, signal } = {}) {
+  const sendOpen = (withSummary) => {
+    const body = { name: sessionName }
+    if (preferredWindow != null && !Number.isNaN(preferredWindow)) body.preferred_window = Number(preferredWindow)
+    if (maxMessages) body.max_messages = Number(maxMessages)
+    if (ackAttention) body.ack_attention = true
+    if (includeArtifacts) body.include_artifacts = true
+    if (includeCapabilities) body.include_capabilities = true
+    if (withSummary) body.tool_summary = true
+    return apiFetch('/sessions/open', { method: 'POST', body: JSON.stringify(body), signal })
+  }
+  const useSummary = toolSummary && !legacyDirectToolSummary
+  let res = await sendOpen(useSummary)
+  if (res.status === 400 && useSummary) {
+    await res.body?.cancel?.()
+    res = await sendOpen(false)
+    if (res.ok) legacyDirectToolSummary = true
+  }
   if (!res.ok) return null
   const data = await res.json().catch(() => null)
   if (!data || !(data.protocol >= 1) || (!Array.isArray(data.windows) && !data.repair)) {
@@ -684,25 +695,54 @@ export function isLoggedIn() {
 
 // subscribeToEvents opens an SSE connection to /api/events and registers
 // handlers for each named event type in the handlers map.
-// Example: subscribeToEvents({ show: fn, flag: fn })
+// Example: subscribeToEvents({ show: fn, flag: fn }, { sinceId, sinceEpoch, onOpen, onError, onMeta })
 // Returns a cleanup function that closes the connection.
-export function subscribeToEvents(handlers) {
-  const es = new EventSource('/api/events', { withCredentials: true })
+export function subscribeToEvents(handlers, options = {}) {
+  const params = new URLSearchParams()
+  if (options.sinceId != null && Number.isInteger(options.sinceId) && options.sinceId >= 0) {
+    params.set('since_id', String(options.sinceId))
+  }
+  if (options.sinceEpoch) {
+    params.set('since_epoch', String(options.sinceEpoch))
+  }
+  const url = params.size ? '/api/events?' + params.toString() : '/api/events'
+  const es = new EventSource(url, { withCredentials: true })
+  let closed = false
+  es.onopen = () => { if (!closed) options.onOpen?.() }
+  es.onerror = () => { if (!closed) options.onError?.() }
+  es.addEventListener('ready', (e) => {
+    if (closed) return
+    try {
+      const meta = JSON.parse(e.data)
+      if (meta && typeof meta === 'object') options.onMeta?.(meta)
+    } catch { /* ignore malformed ready metadata */ }
+    if (!closed) options.onOpen?.()
+  })
   for (const [event, fn] of Object.entries(handlers)) {
     es.addEventListener(event, (e) => {
+      if (closed) return
+      if (typeof e?.lastEventId === 'string' && /^\d+$/.test(e.lastEventId)) {
+        options.onMeta?.({ seq: Number(e.lastEventId) })
+      }
       try {
-        fn(JSON.parse(e.data))
+        if (!closed) fn(JSON.parse(e.data))
       } catch { /* ignore malformed events */ }
     })
   }
-  return () => es.close()
+  return () => {
+    closed = true
+    es.close()
+  }
 }
 
 
-export async function getPiChat(sessionName, windowIndex, { signal, probe = false, maxMessages = 40 } = {}) {
+export async function getPiChat(sessionName, windowIndex, { signal, probe = false, maxMessages = 40, toolSummary = true } = {}) {
   const params = new URLSearchParams({ name: sessionName, window: String(windowIndex) })
   if (probe) params.set('probe', '1')
-  else if (maxMessages) params.set('max_messages', String(maxMessages))
+  else {
+    if (maxMessages) params.set('max_messages', String(maxMessages))
+    if (toolSummary) params.set('tool_summary', '1')
+  }
   const res = await apiFetch('/pi-chat?' + params, { signal })
   await requireOK(res, 'Could not discover Pi Chat')
   return res.json()

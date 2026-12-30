@@ -3,16 +3,20 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -36,6 +40,12 @@ type ownerSession struct {
 	ID  string
 	End time.Time
 }
+type pilotSubscriber struct {
+	ch      chan string
+	loginID string
+	end     time.Time
+}
+
 type pilotServer struct {
 	launches *launchQueue
 	pilotConfig
@@ -54,6 +64,9 @@ type pilotServer struct {
 	resume       map[string]string
 	sidebar      map[string]map[string]managed.SidebarState
 	availability map[string]map[string]string
+	sseMu        sync.Mutex
+	sseSeq       atomic.Uint64
+	subscribers  map[*pilotSubscriber]struct{}
 }
 
 const cookieName = "__Secure-devx_pilot"
@@ -74,10 +87,13 @@ func withPilot(next http.Handler, access fleet.Access, dir string, assets fs.FS,
 			return nil, errors.New("invalid pilot worker")
 		}
 	}
-	p := &pilotServer{pilotConfig: cfg, api: next, access: access, key: ed25519.NewKeyFromSeed(cfg.Seed), epoch: managed.Random(), users: map[string]ownerSession{}, revoked: map[string]time.Time{}, beats: map[string]time.Time{}, resume: map[string]string{}, projects: map[string][]string{}, terminals: map[string]bool{}, sidebar: map[string]map[string]managed.SidebarState{}, availability: map[string]map[string]string{}}
+	p := &pilotServer{pilotConfig: cfg, api: next, access: access, key: ed25519.NewKeyFromSeed(cfg.Seed), epoch: managed.Random(), users: map[string]ownerSession{}, revoked: map[string]time.Time{}, beats: map[string]time.Time{}, resume: map[string]string{}, projects: map[string][]string{}, terminals: map[string]bool{}, sidebar: map[string]map[string]managed.SidebarState{}, availability: map[string]map[string]string{}, subscribers: map[*pilotSubscriber]struct{}{}}
 	mux := http.NewServeMux()
 	if len(registries) > 0 {
 		p.registry = registries[0]
+		if p.registry != nil {
+			p.registry.OnChange = func(string) { p.emitEvent("directory", "sessions") }
+		}
 	}
 	if p.BoatSocket != "" {
 		if err := p.loadLaunches(dir); err != nil {
@@ -96,15 +112,13 @@ func withPilot(next http.Handler, access fleet.Access, dir string, assets fs.FS,
 		})
 	}
 	mux.Handle("/", next)
-	mux.Handle("/pilot/", http.StripPrefix("/pilot", http.FileServerFS(assets)))
+	mux.Handle("/pilot/", http.StripPrefix("/pilot", pilotStaticHandler(assets)))
 	mux.HandleFunc("POST /pilot/heartbeat", p.heartbeat)
 	mux.HandleFunc("/pilot/api/", p.owner)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/pilot/") {
 			h := w.Header()
-			if (strings.HasPrefix(r.URL.Path, "/pilot/assets/") || strings.HasPrefix(r.URL.Path, "/pilot/fonts/")) && !strings.HasSuffix(r.URL.Path, "/") {
-				h.Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else {
+			if strings.HasPrefix(r.URL.Path, "/pilot/api/") || strings.HasPrefix(r.URL.Path, "/pilot/relay/") || r.URL.Path == "/pilot/heartbeat" {
 				h.Set("Cache-Control", "no-store")
 			}
 			h.Set("Referrer-Policy", "no-referrer")
@@ -117,6 +131,199 @@ func withPilot(next http.Handler, access fleet.Access, dir string, assets fs.FS,
 		}
 		mux.ServeHTTP(w, r)
 	}), nil
+}
+
+func isPilotNoStoreStaticPath(path string) bool {
+	return path == "sw.js" || path == "index.html" || strings.HasSuffix(path, ".webmanifest")
+}
+
+func pilotETagMatches(headerVal, etag string) bool {
+	if headerVal == "" || etag == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, part := range strings.Split(headerVal, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" {
+			return true
+		}
+		if strings.TrimPrefix(cand, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
+
+func buildPilotStaticETags(fsys fs.FS) map[string]string {
+	etags := make(map[string]string)
+	_ = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || isPilotNoStoreStaticPath(path) {
+			return nil
+		}
+		data, readErr := fs.ReadFile(fsys, path)
+		if readErr != nil {
+			return nil
+		}
+		sum := sha256.Sum256(data)
+		etags[path] = fmt.Sprintf(`W/"%x"`, sum[:8])
+		return nil
+	})
+	return etags
+}
+
+func pilotStaticHandler(assets fs.FS) http.Handler {
+	fileServer := http.FileServerFS(assets)
+	etags := buildPilotStaticETags(assets)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		if path == "" {
+			path = "index.html"
+		}
+		f, err := assets.Open(path)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		_ = f.Close()
+		h := w.Header()
+		if strings.HasSuffix(path, ".webmanifest") {
+			h.Set("Content-Type", "application/manifest+json")
+			h.Set("Cache-Control", "no-store")
+		} else if isPilotNoStoreStaticPath(path) {
+			h.Set("Cache-Control", "no-store")
+		} else if (strings.HasPrefix(path, "assets/") || strings.HasPrefix(path, "fonts/")) && !strings.HasSuffix(path, "/") {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			h.Set("Cache-Control", "public, max-age=86400")
+		}
+		if etag := etags[path]; etag != "" {
+			h.Set("ETag", etag)
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && pilotETagMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+		fileServer.ServeHTTP(w, r)
+	})
+}
+
+func writePilotJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "encoding failed", http.StatusInternalServerError)
+		return
+	}
+	sum := sha256.Sum256(data)
+	etag := fmt.Sprintf(`W/"%x"`, sum[:8])
+	h := w.Header()
+	h.Set("ETag", etag)
+	h.Set("Cache-Control", "private, no-cache")
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && pilotETagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (p *pilotServer) emitEvent(event, reason string) {
+	p.sseMu.Lock()
+	defer p.sseMu.Unlock()
+	id := p.sseSeq.Add(1)
+	if len(p.subscribers) == 0 {
+		return
+	}
+	wire := fmt.Sprintf("event: %s\nid: %d\ndata: {\"reason\":%q}\n\n", event, id, reason)
+	for sub := range p.subscribers {
+		select {
+		case sub.ch <- wire:
+		default:
+		}
+	}
+}
+
+func (p *pilotServer) closeLoginStreams(loginID string) {
+	p.sseMu.Lock()
+	defer p.sseMu.Unlock()
+	for sub := range p.subscribers {
+		if sub.loginID == loginID {
+			delete(p.subscribers, sub)
+			close(sub.ch)
+		}
+	}
+}
+
+func (p *pilotServer) events(w http.ResponseWriter, r *http.Request, u ownerSession) {
+	if !time.Now().Before(u.End) {
+		http.Error(w, "sign in", http.StatusUnauthorized)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unavailable", http.StatusInternalServerError)
+		return
+	}
+
+	sub := &pilotSubscriber{ch: make(chan string, 16), loginID: u.ID, end: u.End}
+	p.sseMu.Lock()
+	if p.subscribers == nil {
+		p.subscribers = map[*pilotSubscriber]struct{}{}
+	}
+	p.subscribers[sub] = struct{}{}
+	curSeq := p.sseSeq.Load()
+	p.sseMu.Unlock()
+	defer func() {
+		p.sseMu.Lock()
+		delete(p.subscribers, sub)
+		p.sseMu.Unlock()
+	}()
+	// Logout records p.revoked before calling closeLoginStreams, so checking
+	// revocation after registration closes the login/events race without
+	// nesting p.mu inside p.sseMu.
+	p.mu.Lock()
+	_, revoked := p.revoked[u.ID]
+	p.mu.Unlock()
+	if revoked || !time.Now().Before(u.End) {
+		http.Error(w, "sign in", http.StatusUnauthorized)
+		return
+	}
+
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no")
+
+	fmt.Fprintf(w, "retry: 2000\n\nevent: ready\nid: %d\ndata: {\"seq\":%d}\n\n", curSeq, curSeq)
+	flusher.Flush()
+
+	keepalive := time.NewTicker(15 * time.Second)
+	defer keepalive.Stop()
+	expiry := time.NewTimer(time.Until(u.End))
+	defer expiry.Stop()
+
+	for {
+		select {
+		case msg, open := <-sub.ch:
+			if !open {
+				return
+			}
+			if _, err := fmt.Fprint(w, msg); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-expiry.C:
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
 }
 
 func result(w http.ResponseWriter, v any) {
@@ -145,7 +352,12 @@ func (p *pilotServer) heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	prevOnline := !p.beats[id].IsZero() && now.Sub(p.beats[id]) <= 75*time.Second
+	prevTerm := p.terminals[id]
+	prevResume := p.resume[id]
+	prevProjects := append([]string(nil), p.projects[id]...)
+	prevAvail := p.availability[id]
+	prevSidebar := p.sidebar[id]
 	delete(p.beats, id)
 	delete(p.resume, id)
 	delete(p.terminals, id)
@@ -153,11 +365,19 @@ func (p *pilotServer) heartbeat(w http.ResponseWriter, r *http.Request) {
 	delete(p.catalogs, id)
 	delete(p.availability, id)
 	delete(p.sidebar, id)
+	var newOnline, newTerm bool
+	var newResume string
+	var newProjects []string
+	var newAvail map[string]string
+	var newSidebar map[string]managed.SidebarState
 	if beat.Version == managed.Version && strings.Join(beat.Features, ",") == "chat,events,artifacts,probe" {
 		p.beats[id] = now
 		p.terminals[id] = beat.Terminal
+		newOnline = true
+		newTerm = beat.Terminal
 		if directory.ValidToken.MatchString(beat.ResumeEpoch) {
 			p.resume[id] = beat.ResumeEpoch
+			newResume = beat.ResumeEpoch
 			if p.catalogs == nil {
 				p.catalogs = map[string]managed.Catalog{}
 			}
@@ -165,18 +385,34 @@ func (p *pilotServer) heartbeat(w http.ResponseWriter, r *http.Request) {
 			for _, alias := range beat.Projects {
 				if directory.ValidID.MatchString(alias) {
 					p.projects[id] = append(p.projects[id], alias)
+					newProjects = append(newProjects, alias)
 				}
 			}
 		}
 		p.availability[id] = beat.Availability
 		p.sidebar[id] = beat.Sidebar
+		newAvail = beat.Availability
+		newSidebar = beat.Sidebar
 	}
+	changed := prevOnline != newOnline ||
+		prevTerm != newTerm ||
+		prevResume != newResume ||
+		!reflect.DeepEqual(prevProjects, newProjects) ||
+		!reflect.DeepEqual(prevAvail, newAvail) ||
+		!reflect.DeepEqual(prevSidebar, newSidebar)
 	status := managed.Status{Epoch: p.epoch}
 	for id, end := range p.revoked {
 		if now.Before(end) {
 			status.Revoked = append(status.Revoked, id)
 		} else {
 			delete(p.revoked, id)
+		}
+	}
+	p.mu.Unlock()
+	if changed {
+		p.emitEvent("directory", "heartbeat")
+		if boatID.MatchString(id) {
+			p.emitEvent("boats", "heartbeat")
 		}
 	}
 	result(w, status)
@@ -226,12 +462,17 @@ func (p *pilotServer) owner(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sign in", 401)
 		return
 	}
+	if r.Method == "POST" && r.URL.Path == "/pilot/api/logout" {
+		p.closeLoginStreams(u.ID)
+	}
 	if !p.noteOwnerUse(w, r) {
 		return
 	}
 	switch r.Method + " " + r.URL.Path {
 	case "POST /pilot/api/login", "GET /pilot/api/me", "POST /pilot/api/logout":
 		result(w, map[string]bool{"ok": true})
+	case "GET /pilot/api/events":
+		p.events(w, r, u)
 	case "GET /pilot/api/bootstrap":
 		p.bootstrap(w, r)
 	case "GET /pilot/api/boat/jobs", "POST /pilot/api/boat/jobs":
@@ -357,6 +598,7 @@ func (p *pilotServer) issue(w http.ResponseWriter, r *http.Request, u ownerSessi
 }
 
 func (p *pilotServer) bootstrap(w http.ResponseWriter, r *http.Request) {
+	eventsSeq := p.sseSeq.Load()
 	dirReq := r.Clone(r.Context())
 	q := dirReq.URL.Query()
 	if q.Get("limit") == "" {
@@ -370,11 +612,12 @@ func (p *pilotServer) bootstrap(w http.ResponseWriter, r *http.Request) {
 			boats = rows
 		}
 	}
-	result(w, map[string]any{
-		"protocol":  1,
-		"ok":        true,
-		"directory": dir,
-		"boats":     boats,
+	writePilotJSONWithETag(w, r, map[string]any{
+		"protocol":   1,
+		"ok":         true,
+		"events_seq": eventsSeq,
+		"directory":  dir,
+		"boats":      boats,
 	})
 }
 
@@ -442,5 +685,5 @@ func (p *pilotServer) ownerDirectory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "directory unavailable", code)
 		return
 	}
-	result(w, payload)
+	writePilotJSONWithETag(w, r, payload)
 }

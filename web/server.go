@@ -359,8 +359,8 @@ func requestProvenanceMatchesHost(r *http.Request) bool {
 
 func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// API routes registered in api.go
-	registerAPIRoutes(mux)
-	registerArtifactRoutes(mux)
+	registerAPIRoutesWithHub(mux, s.hub)
+	registerArtifactRoutesWithHub(mux, s.hub)
 	registerShareRoutes(mux)
 	// Flag routes require access to the SSE hub — registered as Server methods.
 	// Session name passed as query param (?name=...) so names containing

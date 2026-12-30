@@ -13,7 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const appRoot = resolve(here, '../../..')
 const svelteClient = join(appRoot, 'node_modules/svelte/src/index-client.js')
 
-let ChatView, mount, unmount, flushSync
+let ChatView, ChatViewHost, mount, unmount, flushSync
 
 beforeAll(async () => {
   const outDir = join(appRoot, 'node_modules/.vitest-svelte')
@@ -40,6 +40,19 @@ beforeAll(async () => {
   }
   const outFile = compileComponent(join(here, 'ChatView.svelte'))
   ChatView = (await import(/* @vite-ignore */ outFile)).default
+  const hostSrc = compile(
+    `<script>
+      export let Comp
+      export let props = {}
+      export let eventsConnected = false
+      export function setConnected(v) { eventsConnected = v }
+    </script>
+    <svelte:component this={Comp} {...props} {eventsConnected} />`,
+    { generate: 'client', filename: 'ChatViewHost.svelte', dev: false },
+  ).js.code.replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(svelteClient)}`)
+  const hostFile = join(outDir, 'ChatViewHost.compiled.js')
+  writeFileSync(hostFile, hostSrc)
+  ChatViewHost = (await import(/* @vite-ignore */ hostFile)).default
   ;({ mount, unmount, flushSync } = await import(/* @vite-ignore */ svelteClient))
 })
 
@@ -717,4 +730,258 @@ it('recovers only a matching worker draft with an explicit warning and no automa
   expect(byLabel(match.target,'dismiss may-already-have-been-sent warning')).toBeTruthy()
   expect(match.fetchFn.calls.filter(c => c.method==='POST')).toHaveLength(0)
   expect(managedPrompts.get(key)).toBe('')
+})
+
+it('fetches full tool output lazily when a summarized tool group opens', async () => {
+  const m = render({
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({
+        revision: 2,
+        history_generation: 0,
+        messages: [
+          { id: 'tool:big', role: 'tool', name: 'bash', text: 'preview line', text_omitted: true, text_bytes: 2048 },
+        ],
+      }),
+    },
+  }, req => {
+    if (req.path.startsWith('/api/pi-chat/tool-output')) {
+      return json({
+        instance: BINDING.instance,
+        session_id: BINDING.session_id,
+        history_generation: 0,
+        outputs: { 'tool:big': { text: 'full expanded output body' } },
+      })
+    }
+    return json({ available: true, binding: BINDING, snapshot: snapshot() })
+  })
+  await flush()
+  expect(m.fetchFn.calls.filter(c => c.path.startsWith('/api/pi-chat/tool-output'))).toHaveLength(0)
+  const details = m.target.querySelector('details')
+  details.open = true
+  details.dispatchEvent(new Event('toggle'))
+  await flush()
+  expect(m.fetchFn.calls.filter(c => c.path.startsWith('/api/pi-chat/tool-output'))).toHaveLength(1)
+  expect(m.target.textContent).toContain('full expanded output body')
+  expect(m.target.textContent).toContain('2.0 KB')
+
+  // Search matches text inside loaded full tool output, not just preview.
+  byLabel(m.target, 'Search messages').click()
+  await flush()
+  const search = m.target.querySelector('input[type="search"], input[placeholder*="Search"]')
+  search.value = 'expanded output'
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
+  expect(byLabel(m.target, 'Search loaded history').textContent).toContain('full expanded output body')
+})
+
+it('does not loop retrying a failed tool output while its group stays open', async () => {
+  let toolCalls = 0
+  const m = render({
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({
+        revision: 2,
+        history_generation: 0,
+        messages: [{ id: 'tool:fail', role: 'tool', name: 'bash', text: 'preview', text_omitted: true, text_bytes: 512 }],
+      }),
+    },
+  }, req => {
+    if (req.path.startsWith('/api/pi-chat/tool-output')) {
+      toolCalls++
+      return new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+    }
+    return json({ available: true, binding: BINDING, snapshot: snapshot() })
+  })
+  await flush()
+  const details = m.target.querySelector('details')
+  details.open = true
+  details.dispatchEvent(new Event('toggle'))
+  await flush()
+  await flush()
+  expect(toolCalls).toBe(1)
+  expect(m.target.textContent).toContain('Retry')
+})
+
+it('does not poll artifacts periodically and refreshes on focus and managed turn completion', async () => {
+  vi.useFakeTimers()
+  try {
+    let artifactCalls = 0
+    const m = render({
+      initialArtifacts: [],
+      deps: {
+        managed: true,
+        listArtifacts: async () => {
+          artifactCalls++
+          return []
+        },
+      },
+      initial: {
+        available: true,
+        binding: BINDING,
+        snapshot: snapshot({ revision: 1, state: 'running', messages: [] }),
+      },
+    })
+    await flush()
+    expect(artifactCalls).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flush()
+    expect(artifactCalls).toBe(0)
+
+    // Focus wakes refresh once.
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(artifactCalls).toBe(1)
+
+    // Managed turn completion (running -> idle) refreshes once.
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 2, state: 'idle', messages: [] }))
+    await flush()
+    expect(artifactCalls).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('refreshes artifacts for direct sessions when the event stream reconnects', async () => {
+  const renderHosted = async (managed) => {
+    let artifactCalls = 0
+    const ES = makeFakeEventSource()
+    const fetchFn = makeFakeFetch(() => json({ request_id: 'req-1', state: 'accepted' }))
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    const component = mount(ChatViewHost, {
+      target,
+      props: {
+        Comp: ChatView,
+        eventsConnected: true,
+        props: {
+          sessionName: 'alpha',
+          windowIndex: 0,
+          initial: { available: true, binding: BINDING, snapshot: snapshot({ revision: 1, state: 'idle', messages: [] }) },
+          initialArtifacts: [],
+          deps: {
+            managed,
+            listArtifacts: async () => {
+              artifactCalls++
+              return []
+            },
+            fetch: fetchFn,
+            EventSource: ES,
+            localStorage: fakeStorage(),
+            sessionStorage: fakeStorage(),
+            uuid: () => 'req-1',
+            logger: { warn() {} },
+          },
+        },
+      },
+    })
+    mounted.push({ component, target, ES, fetchFn })
+    await flush()
+    return { component, getCalls: () => artifactCalls }
+  }
+
+  const direct = await renderHosted(false)
+  expect(direct.getCalls()).toBe(0)
+  direct.component.setConnected(false)
+  await flush()
+  expect(direct.getCalls()).toBe(0)
+  direct.component.setConnected(true)
+  await flush()
+  expect(direct.getCalls()).toBe(1)
+
+  const managed = await renderHosted(true)
+  expect(managed.getCalls()).toBe(0)
+  managed.component.setConnected(false)
+  await flush()
+  managed.component.setConnected(true)
+  await flush()
+  expect(managed.getCalls()).toBe(0)
+})
+
+it('runs a queued managed artifact refresh when turn completion occurs during an active request', async () => {
+  let artifactCalls = 0
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  const m = render({
+    initialArtifacts: [],
+    deps: {
+      managed: true,
+      listArtifacts: async () => {
+        artifactCalls++
+        if (artifactCalls === 1) await firstGate
+        return []
+      },
+    },
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({ revision: 1, state: 'running', messages: [] }),
+    },
+  })
+  await flush()
+  // Start a focus-triggered fetch, then finish the turn before it resolves.
+  window.dispatchEvent(new Event('focus'))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  m.ES.instances[0].emit('snapshot', snapshot({ revision: 2, state: 'idle', messages: [] }))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  releaseFirst()
+  await flush()
+  expect(artifactCalls).toBe(2)
+})
+
+it('queues a direct-session artifact refresh when SSE reconnects during an active request', async () => {
+  let artifactCalls = 0
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  const ES = makeFakeEventSource()
+  const fetchFn = makeFakeFetch(() => json({ request_id: 'req-1', state: 'accepted' }))
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const component = mount(ChatViewHost, {
+    target,
+    props: {
+      Comp: ChatView,
+      eventsConnected: false,
+      props: {
+        sessionName: 'alpha',
+        windowIndex: 0,
+        initial: { available: true, binding: BINDING, snapshot: snapshot({ revision: 1, state: 'idle', messages: [] }) },
+        initialArtifacts: [],
+        deps: {
+          managed: false,
+          listArtifacts: async () => {
+            artifactCalls++
+            if (artifactCalls === 1) await firstGate
+            return []
+          },
+          fetch: fetchFn,
+          EventSource: ES,
+          localStorage: fakeStorage(),
+          sessionStorage: fakeStorage(),
+          uuid: () => 'req-1',
+          logger: { warn() {} },
+        },
+      },
+    },
+  })
+  mounted.push({ component, target, ES, fetchFn })
+  await flush()
+  window.dispatchEvent(new Event('focus'))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  component.setConnected(true)
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  releaseFirst()
+  await flush()
+  expect(artifactCalls).toBe(2)
 })

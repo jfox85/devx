@@ -758,3 +758,18 @@ test('waitForChange returns immediately when stale, wakes on changed(), times ou
     clearTimeout(keepAlive);
   }
 });
+
+test('toolOutputs returns matching bounded tool entries with generation metadata', async () => {
+  const { chat } = await started();
+  chat.update({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'bash', title: 'run', status: 'completed', rawOutput: 'a'.repeat(9000) });
+  chat.update({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'read', title: 'read file', status: 'in_progress' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'hello' } });
+  const res = chat.toolOutputs(['tool:c1', 'tool:c2', 'a:m1', 'tool:missing']);
+  assert.equal(res.instance, chat.instance);
+  assert.equal(res.session_id, chat.sessionId);
+  assert.equal(res.history_generation, chat.historyGeneration);
+  assert.equal(res.outputs['tool:c1'].truncated, true);
+  assert.equal(res.outputs['tool:c2'].streaming, true);
+  assert.equal(res.outputs['a:m1'], undefined);
+  assert.equal(res.outputs['tool:missing'], undefined);
+});

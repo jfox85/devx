@@ -20,8 +20,9 @@ const (
 )
 
 type Registry struct {
-	db  *sql.DB
-	now func() time.Time
+	db       *sql.DB
+	now      func() time.Time
+	OnChange func(worker string)
 }
 
 const schema = `
@@ -151,7 +152,13 @@ func (r *Registry) sync(ctx context.Context, worker string, generation int64, re
 			}
 		}
 	}
-	return Receipt{Generation: generation, NextSequence: report.Sequence + 1}, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return Receipt{}, err
+	}
+	if r.OnChange != nil {
+		r.OnChange(worker)
+	}
+	return Receipt{Generation: generation, NextSequence: report.Sequence + 1}, nil
 }
 
 type Session = directory.Session

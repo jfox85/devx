@@ -18,16 +18,36 @@ import (
 )
 
 func registerArtifactRoutes(mux *http.ServeMux) {
+	registerArtifactRoutesWithHub(mux, nil)
+}
+
+func registerArtifactRoutesWithHub(mux *http.ServeMux, hub *sseHub) {
 	mux.HandleFunc("GET /api/artifacts", handleListArtifacts)
 	mux.HandleFunc("GET /api/artifacts/item", handleGetArtifact)
-	mux.HandleFunc("DELETE /api/artifacts/item", handleRemoveArtifact)
+	mux.HandleFunc("DELETE /api/artifacts/item", func(w http.ResponseWriter, r *http.Request) {
+		handleRemoveArtifactWithHub(w, r, hub)
+	})
 	mux.HandleFunc("GET /api/artifacts/file", handleServeArtifactByID)
-	mux.HandleFunc("POST /api/artifacts/upload", handleUploadArtifact)
-	mux.HandleFunc("POST /api/artifacts/rename", handleRenameArtifact)
-	mux.HandleFunc("POST /api/artifacts/archive", handleArchiveArtifact)
+	mux.HandleFunc("POST /api/artifacts/upload", func(w http.ResponseWriter, r *http.Request) {
+		handleUploadArtifactWithHub(w, r, hub)
+	})
+	mux.HandleFunc("POST /api/artifacts/rename", func(w http.ResponseWriter, r *http.Request) {
+		handleRenameArtifactWithHub(w, r, hub)
+	})
+	mux.HandleFunc("POST /api/artifacts/archive", func(w http.ResponseWriter, r *http.Request) {
+		handleArchiveArtifactWithHub(w, r, hub)
+	})
 	mux.HandleFunc("POST /api/artifacts/seen", handleMarkArtifactsSeen)
 	mux.HandleFunc("DELETE /api/artifacts/focus", handleClearArtifactFocus)
 	mux.HandleFunc("/sessions/", handleServeSessionArtifact)
+}
+
+func broadcastArtifactEvent(hub *sseHub, sessionName, artifactID, title string, focus bool) {
+	if hub == nil {
+		return
+	}
+	payload, _ := json.Marshal(artifactNotifyEvent{Session: sessionName, ArtifactID: artifactID, Title: title, Focus: focus})
+	hub.broadcastEvent("artifact", string(payload))
 }
 
 func artifactSessionFromRequest(w http.ResponseWriter, r *http.Request) (*session.Session, bool) {
@@ -95,7 +115,7 @@ func handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, artifactpkg.WithComputedFields(sess.Name, []artifactpkg.Artifact{*a})[0])
 }
 
-func handleRemoveArtifact(w http.ResponseWriter, r *http.Request) {
+func handleRemoveArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	sess, ok := artifactSessionFromRequest(w, r)
 	if !ok {
 		return
@@ -111,6 +131,7 @@ func handleRemoveArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalidateSessionListCache()
+	broadcastArtifactEvent(hub, sess.Name, id, "", false)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -220,7 +241,7 @@ func serveManifestArtifactFile(w http.ResponseWriter, r *http.Request, sess *ses
 	http.ServeFile(w, r, abs)
 }
 
-func handleUploadArtifact(w http.ResponseWriter, r *http.Request) {
+func handleUploadArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	sess, ok := artifactSessionFromRequest(w, r)
 	if !ok {
 		return
@@ -319,6 +340,8 @@ func handleUploadArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalidateSessionListCache()
+	last := added[len(added)-1]
+	broadcastArtifactEvent(hub, sess.Name, last.ID, last.Title, false)
 	writeJSON(w, http.StatusCreated, map[string]any{"artifacts": added})
 }
 
@@ -331,7 +354,7 @@ type renameArtifactRequest struct {
 	Retention *string  `json:"retention"`
 }
 
-func handleRenameArtifact(w http.ResponseWriter, r *http.Request) {
+func handleRenameArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	sess, ok := artifactSessionFromRequest(w, r)
 	if !ok {
 		return
@@ -364,10 +387,11 @@ func handleRenameArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalidateSessionListCache()
+	broadcastArtifactEvent(hub, sess.Name, updated.ID, updated.Title, updated.Focus)
 	writeJSON(w, http.StatusOK, artifactpkg.WithComputedFields(sess.Name, []artifactpkg.Artifact{updated})[0])
 }
 
-func handleArchiveArtifact(w http.ResponseWriter, r *http.Request) {
+func handleArchiveArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	sess, ok := artifactSessionFromRequest(w, r)
 	if !ok {
 		return
@@ -384,6 +408,7 @@ func handleArchiveArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	invalidateSessionListCache()
+	broadcastArtifactEvent(hub, sess.Name, updated.ID, updated.Title, updated.Focus)
 	writeJSON(w, http.StatusOK, artifactpkg.WithComputedFields(sess.Name, []artifactpkg.Artifact{updated})[0])
 }
 

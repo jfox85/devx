@@ -61,6 +61,8 @@
   export let session
   export let workerID = ''
   export let artifactEvent = null
+  export let windowEvent = null
+  export let eventsConnected = false
   export let artifactTriggerKey = ''
   export let onAttentionAcknowledged = () => {}
   export let onBack
@@ -188,6 +190,11 @@
   let artifactSearchIndex = 0
   let selectedArtifactID = null
   let lastArtifactEventNonce = null
+  let lastWindowEventNonce = null
+  $: if (windowEvent?.nonce && windowEvent.nonce !== lastWindowEventNonce && windowEvent.session === session?.name) {
+    lastWindowEventNonce = windowEvent.nonce
+    loadWindows({ poll: true })
+  }
   let artifactOverlayMode = 'insert' // insert | open
   let focusedArtifactDismissed = false
   let pasteArtifactNonce = 0
@@ -405,7 +412,12 @@
     } catch { /* ignore cross-origin / not-yet-loaded */ }
   }
 
+  function handleWindowFocus() {
+    if (!document.hidden && session?.name) loadWindows({ poll: true })
+  }
+
   function handleVisibilityChange() {
+    if (!document.hidden && session?.name) loadWindows({ poll: true })
     if (chatActive || piDiscoveryPending) return
     if (document.hidden) {
       hiddenAt = Date.now()
@@ -1105,7 +1117,22 @@
     } catch { /* ignore */ }
   }
 
+  let lastWindowPollAt = 0
+  let initialLoadInFlight = false
+  let pendingPollAfterInitial = false
   async function loadWindows({ poll = false, initial = false } = {}) {
+    if (poll && initialLoadInFlight) {
+      pendingPollAfterInitial = true
+      return
+    }
+    if (initial) {
+      initialLoadInFlight = true
+      pendingPollAfterInitial = false
+    } else {
+      initialLoadInFlight = false
+      pendingPollAfterInitial = false
+    }
+    lastWindowPollAt = Date.now()
     if (initial) ensureChatView()
     const name = session.name
     const generation = ++piDiscoveryGeneration
@@ -1229,7 +1256,16 @@
     } catch { /* ordinary TUIs do not need Pi capability to open */ }
     finally {
       clearTimeout(timer)
-      if (name === session.name && generation === piDiscoveryGeneration) piDiscoveryPending = false
+      if (name === session.name && generation === piDiscoveryGeneration) {
+        piDiscoveryPending = false
+        if (initial) {
+          initialLoadInFlight = false
+          if (pendingPollAfterInitial) {
+            pendingPollAfterInitial = false
+            loadWindows({ poll: true })
+          }
+        }
+      }
     }
   }
 
@@ -1598,10 +1634,15 @@
         localArtifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
       }).catch(() => {}), 500)
     }
-    windowPollTimer = setInterval(() => { if (!document.hidden) loadWindows({ poll: true }) }, 3000)
+    windowPollTimer = setInterval(() => {
+      if (document.hidden) return
+      if (eventsConnected && Date.now() - lastWindowPollAt < 15_000) return
+      loadWindows({ poll: true })
+    }, 3000)
     // visualViewport fires on mobile when the address bar hides/shows or the
     // soft keyboard appears — more reliable than ResizeObserver alone.
     window.visualViewport?.addEventListener('resize', scheduleRefresh)
+    window.addEventListener('focus', handleWindowFocus)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     window.addEventListener('popstate', handlePopState)
     document.addEventListener('click', handleDocumentClick)
@@ -1625,6 +1666,7 @@
     clearTimeout(keyboardProxyFlushTimer)
     resizeObserver?.disconnect()
     window.visualViewport?.removeEventListener('resize', scheduleRefresh)
+    window.removeEventListener('focus', handleWindowFocus)
     document.removeEventListener('visibilitychange', handleVisibilityChange)
     window.removeEventListener('popstate', handlePopState)
     document.removeEventListener('click', handleDocumentClick)
@@ -1805,7 +1847,7 @@
         {#if chatActive}
           {#if ChatViewComp}
             {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-              <svelte:component this={ChatViewComp} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} onTerminal={() => choosePresentation('terminal')} />
+              <svelte:component this={ChatViewComp} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} {eventsConnected} onTerminal={() => choosePresentation('terminal')} />
             {/key}
           {:else if chatLoadError}
             <div class="m-auto text-center text-sm text-gray-400" role="alert">

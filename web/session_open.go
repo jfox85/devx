@@ -17,6 +17,7 @@ type directOpenRequest struct {
 	AckAttention        bool   `json:"ack_attention,omitempty"`
 	IncludeCapabilities bool   `json:"include_capabilities,omitempty"`
 	IncludeArtifacts    bool   `json:"include_artifacts,omitempty"`
+	ToolSummary         bool   `json:"tool_summary,omitempty"`
 }
 
 func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +107,9 @@ func (s *Server) handleOpenSession(w http.ResponseWriter, r *http.Request) {
 				if maxMessages > 0 {
 					snapshot = trimSnapshotMessages(snapshot, maxMessages)
 				}
+				if in.ToolSummary {
+					snapshot = summarizeToolMessages(snapshot)
+				}
 				piChatResp = map[string]any{
 					"available": true,
 					"binding":   conn.binding,
@@ -150,6 +154,7 @@ type managedOpenRequest struct {
 	MaxMessages         int    `json:"max_messages,omitempty"`
 	IncludeCapabilities bool   `json:"include_capabilities,omitempty"`
 	IncludeArtifacts    bool   `json:"include_artifacts,omitempty"`
+	ToolSummary         bool   `json:"tool_summary,omitempty"`
 }
 
 func (a *accessServer) handleSessionOpen(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +232,9 @@ func (a *accessServer) handleSessionOpen(w http.ResponseWriter, r *http.Request)
 		}
 		if maxMessages > 0 {
 			snapshot = trimSnapshotMessages(snapshot, maxMessages)
+		}
+		if in.ToolSummary {
+			snapshot = summarizeToolMessages(snapshot)
 		}
 		selectedWindow = winIdx
 		resp["pi_chat"] = map[string]any{

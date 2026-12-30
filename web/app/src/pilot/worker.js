@@ -1,6 +1,8 @@
+import { consumeGrant, evictGrant, consumeSessionOpen } from './grantCache.js'
+
 export async function owner(path, data, signal) {
   const res = await fetch('/pilot/api/' + path, {
-    method: data ? 'POST' : 'GET', credentials:'same-origin', redirect:'error', cache:'no-store',
+    method: data ? 'POST' : 'GET', credentials:'same-origin', redirect:'error', cache: data ? 'no-store' : 'no-cache',
     signal: AbortSignal.any([AbortSignal.timeout(12000), ...(signal ? [signal] : [])]),
     headers: {'X-DevX-Pilot':'1','Content-Type':'application/json'},
     body: data ? JSON.stringify(data) : undefined,
@@ -61,26 +63,44 @@ export class Events {
 }
 
 const legacyOpenOrigins = new Set()
+const legacyToolSummaryOrigins = new Set()
 
 export class WorkerClient {
   controller = new AbortController()
   constructor(id, onError) {this.id=id;this.onError=onError}
   close(){this.controller.abort()}
   async openSession(name, { windowIndex = null, maxMessages = 40 } = {}) {
+    if (windowIndex == null) {
+      const prefetched = consumeSessionOpen(this.id)
+      if (prefetched) {
+        const hit = await prefetched
+        if (hit && hit.protocol === 1 && Array.isArray(hit.windows)) return hit
+      }
+    }
     const grant = await this.authorize()
     if (legacyOpenOrigins.has(grant.origin)) return null
-    const body = {
-      name,
-      ...(windowIndex != null ? { window: windowIndex } : {}),
-      max_messages: maxMessages,
-      include_capabilities: true,
-      include_artifacts: true,
+    const sendOpen = (includeToolSummary) => {
+      const body = {
+        name,
+        ...(windowIndex != null ? { window: windowIndex } : {}),
+        max_messages: maxMessages,
+        include_capabilities: true,
+        include_artifacts: true,
+        ...(includeToolSummary ? { tool_summary: true } : {}),
+      }
+      return this.fetch('/api/session/open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
     }
-    const res = await this.fetch('/api/session/open', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
+    const useToolSummary = !legacyToolSummaryOrigins.has(grant.origin)
+    let res = await sendOpen(useToolSummary)
+    if (res.status === 400 && useToolSummary) {
+      await res.body?.cancel()
+      res = await sendOpen(false)
+      if (res.ok) legacyToolSummaryOrigins.add(grant.origin)
+    }
     if (res.status === 403 || res.status === 404) {
       legacyOpenOrigins.add(grant.origin)
       return null
@@ -93,11 +113,15 @@ export class WorkerClient {
   async authorize(){
     if(this.controller.signal.aborted) throw Error('Closed')
     if(this.grant && this.grant.expires*1000-Date.now()>30000) return this.grant
-    if(!this.renew) this.renew=owner('grant',{ID:this.id},this.controller.signal).then(grant=>{
-      if(this.grant && (this.grant.origin!==grant.origin || this.grant.session.name!==grant.session.name)) throw Error('Session changed. Reopen it from Sessions.')
-      this.grant=grant
-      return grant
-    }).finally(()=>{this.renew=null})
+    if(!this.renew) {
+      const speculative = consumeGrant(this.id)
+      const source = speculative ? Promise.resolve(speculative) : owner('grant',{ID:this.id},this.controller.signal)
+      this.renew = source.then(grant=>{
+        if(this.grant && (this.grant.origin!==grant.origin || this.grant.session.name!==grant.session.name)) throw Error('Session changed. Reopen it from Sessions.')
+        this.grant=grant
+        return grant
+      }).finally(()=>{this.renew=null})
+    }
     return this.renew
   }
   async terminal(handle, signal){
@@ -173,6 +197,7 @@ export class WorkerClient {
     if(res.status===401){
       // Retain the identity check on renewal. Never replay a mutation.
       if(this.grant===grant)grant.expires=0
+      evictGrant(this.id)
       if(retryDiscovery && (opts.method||'GET')==='GET' && /^\/api\/(windows|pi-chat)\?/.test(path)){
         await res.body?.cancel()
         return this.fetch(path,opts,false)

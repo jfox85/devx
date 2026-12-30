@@ -532,6 +532,16 @@ export class ChatSession {
     result.has_more=start>0||result.messages.length<end-start;
     return result;
   }
+  toolOutputs(ids) {
+    const wanted=new Set(ids);
+    const outputs={};
+    for(const m of [...this.history,...this.live]){
+      if(m.role!=='tool'||!wanted.has(m.id))continue;
+      const bounded=boundMessage(m);
+      outputs[m.id]={text:bounded.text,...(bounded.truncated?{truncated:true}:{}),...(bounded.streaming?{streaming:true}:{})};
+    }
+    return {instance:this.instance,session_id:this.sessionId,history_generation:this.historyGeneration,outputs};
+  }
   installQuestions(ctx) {
     const ui=ctx.ui;
     // Pi's built-in MCP extension reports results through notify(), not chat
@@ -820,6 +830,11 @@ export default async function(pi) {
       if(req.method==='GET'&&url.pathname==='/capabilities'){await activeChat.refreshModels();if(current!==generation||chat!==activeChat)return reply(409,{error:'Pi session changed'});try{return reply(200,activeChat.capabilities())}catch{return reply(409,{error:'Pi session changed'})}}
       if(req.method==='GET'&&url.pathname==='/image'){const keys=['instance','session_id','history_generation','message_id','index'];if(keys.some(key=>url.searchParams.getAll(key).length!==1)||[...url.searchParams.keys()].some(key=>!keys.includes(key))||!/^\d+$/.test(url.searchParams.get('history_generation'))||! /^[0-7]$/.test(url.searchParams.get('index')))return reply(400,{error:'Invalid image target'});try{return reply(200,activeChat.image({instance:url.searchParams.get('instance'),session_id:url.searchParams.get('session_id'),history_generation:Number(url.searchParams.get('history_generation')),message_id:url.searchParams.get('message_id'),index:Number(url.searchParams.get('index'))}));}catch(error){return reply(error.status??409,{error:error.message})}}
       if(req.method==='GET'&&url.pathname==='/history'){try{return reply(200,activeChat.historyPage({before:url.searchParams.get('before')??undefined,limit:url.searchParams.has('limit')?Number(url.searchParams.get('limit')):50}))}catch(error){return reply(409,{error:String(error.message)})}}
+      if(req.method==='GET'&&url.pathname==='/tool-output'){
+        const ids=url.searchParams.getAll('id');
+        if(!ids.length||ids.length>25)return reply(400,{error:'Provide 1 to 25 id values'});
+        try{return reply(200,activeChat.toolOutputs(ids))}catch(error){return reply(409,{error:String(error.message)})}
+      }
       if(req.method==='GET'&&url.pathname==='/commands') {
         const receipt=activeChat.receipt(url.searchParams.get('request_id'));
         return reply(receipt?200:404,receipt??{error:'Request not recorded; do not automatically resend'});

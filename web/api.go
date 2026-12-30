@@ -33,6 +33,10 @@ import (
 )
 
 func registerAPIRoutes(mux *http.ServeMux) {
+	registerAPIRoutesWithHub(mux, nil)
+}
+
+func registerAPIRoutesWithHub(mux *http.ServeMux, hub *sseHub) {
 	registerPiChatRoutes(mux)
 	mux.HandleFunc("GET /api/agent-library/file", handleLibraryFile)
 	mux.HandleFunc("GET /api/health", handleHealth)
@@ -55,7 +59,9 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/projects/tidy", handleTidyPlan)
 	mux.HandleFunc("POST /api/projects/tidy", handleTidy)
 	mux.HandleFunc("GET /api/asks/pending", handleAskPending)
-	mux.HandleFunc("POST /api/switch-window", handleSwitchWindow)
+	mux.HandleFunc("POST /api/switch-window", func(w http.ResponseWriter, r *http.Request) {
+		handleSwitchWindowWithHub(w, r, hub)
+	})
 	mux.HandleFunc("POST /api/send-keys", handleSendKeys)
 	mux.HandleFunc("POST /api/refresh", handleRefreshTerminal)
 	mux.HandleFunc("POST /api/upload-image", handleUploadImage)
@@ -1498,12 +1504,12 @@ func handleListProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSONWithETag(w, r, http.StatusOK, map[string]any{"projects": aliases, "targets": targets, "agents": agents, "no_worktree": noWorktree, "names": names})
 }
 
-// handleSwitchWindow runs `tmux select-window -t session:index`, which switches
+// handleSwitchWindowWithHub runs `tmux select-window -t session:index`, which switches
 // the active window for ALL clients attached to the session (including the iframe).
 //
 // We target the web-grouped session (<name>-web) so the switch is visible in
 // the browser. Because it is a grouped session, the base session follows too.
-func handleSwitchWindow(w http.ResponseWriter, r *http.Request) {
+func handleSwitchWindowWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	name := r.URL.Query().Get("name")
 	window := r.URL.Query().Get("window")
 	if name == "" || window == "" {
@@ -1513,13 +1519,18 @@ func handleSwitchWindow(w http.ResponseWriter, r *http.Request) {
 	if !requireValidSession(w, name) {
 		return
 	}
-	if _, err := strconv.Atoi(window); err != nil {
+	windowIdx, err := strconv.Atoi(window)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "window must be a numeric index"})
 		return
 	}
 	if err := execTmuxRun("select-window", "-t", exactTmuxWindowTarget(name, window)); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	if hub != nil {
+		payload, _ := json.Marshal(map[string]any{"session": name, "window": windowIdx})
+		hub.broadcastEvent("windows", string(payload))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

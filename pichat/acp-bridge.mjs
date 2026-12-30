@@ -387,6 +387,16 @@ export class AcpChat {
     result.has_more = start > 0 || result.messages.length < end - start;
     return result;
   }
+  toolOutputs(ids) {
+    const wanted = new Set(ids);
+    const outputs = {};
+    for (const m of this.messages) {
+      if (m.role !== 'tool' || !wanted.has(m.id)) continue;
+      const bounded = boundMessage(m);
+      outputs[m.id] = { text: bounded.text, ...(bounded.truncated ? { truncated: true } : {}), ...(bounded.streaming ? { streaming: true } : {}) };
+    }
+    return { instance: this.instance, session_id: this.sessionId, history_generation: this.historyGeneration, outputs };
+  }
   // Same shape as the Pi bridge's /image reply.
   image(query) {
     const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -871,6 +881,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         catch (error) { return reply(error.status ?? 409, { error: error.message }); }
       }
       if (req.method === 'GET' && url.pathname === '/history') return reply(200, chat.historyPage({ before: url.searchParams.get('before') ?? undefined, limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 50 }));
+      if (req.method === 'GET' && url.pathname === '/tool-output') {
+        const ids = url.searchParams.getAll('id');
+        if (!ids.length || ids.length > 25) return reply(400, { error: 'Provide 1 to 25 id values' });
+        return reply(200, chat.toolOutputs(ids));
+      }
       if (req.method === 'GET' && url.pathname === '/commands') { const r = chat.receipt(url.searchParams.get('request_id')); return reply(r ? 200 : 404, r ?? { error: 'Request not recorded; do not automatically resend' }); }
       if (req.method === 'POST' && url.pathname === '/commands') {
         const chunks = []; let size = 0;

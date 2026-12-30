@@ -3,6 +3,7 @@
   import { approveAsk, denyAsk, listPendingAsks } from '../api.js'
 
   export let bootstrapPending = false
+  export let eventsConnected = false
   export let initialPending = null
   export let pushedPending = null
   let pending = []
@@ -17,6 +18,12 @@
   let lastPushedNonce = 0
   let stateSeq = 0
   let hasPushed = false
+  let wasEventsConnected = false
+
+  $: if (mounted) {
+    if (eventsConnected && !wasEventsConnected && !document.hidden) load()
+    wasEventsConnected = eventsConnected
+  }
 
   $: if (pushedPending?.nonce && pushedPending.nonce !== lastPushedNonce) {
     lastPushedNonce = pushedPending.nonce
