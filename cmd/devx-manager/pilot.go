@@ -230,10 +230,10 @@ func writePilotJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
 func (p *pilotServer) emitEvent(event, reason string) {
 	p.sseMu.Lock()
 	defer p.sseMu.Unlock()
+	id := p.sseSeq.Add(1)
 	if len(p.subscribers) == 0 {
 		return
 	}
-	id := p.sseSeq.Add(1)
 	wire := fmt.Sprintf("event: %s\nid: %d\ndata: {\"reason\":%q}\n\n", event, id, reason)
 	for sub := range p.subscribers {
 		select {

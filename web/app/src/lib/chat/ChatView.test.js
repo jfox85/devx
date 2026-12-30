@@ -935,3 +935,53 @@ it('runs a queued managed artifact refresh when turn completion occurs during an
   await flush()
   expect(artifactCalls).toBe(2)
 })
+
+it('queues a direct-session artifact refresh when SSE reconnects during an active request', async () => {
+  let artifactCalls = 0
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  const ES = makeFakeEventSource()
+  const fetchFn = makeFakeFetch(() => json({ request_id: 'req-1', state: 'accepted' }))
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const component = mount(ChatViewHost, {
+    target,
+    props: {
+      Comp: ChatView,
+      eventsConnected: false,
+      props: {
+        sessionName: 'alpha',
+        windowIndex: 0,
+        initial: { available: true, binding: BINDING, snapshot: snapshot({ revision: 1, state: 'idle', messages: [] }) },
+        initialArtifacts: [],
+        deps: {
+          managed: false,
+          listArtifacts: async () => {
+            artifactCalls++
+            if (artifactCalls === 1) await firstGate
+            return []
+          },
+          fetch: fetchFn,
+          EventSource: ES,
+          localStorage: fakeStorage(),
+          sessionStorage: fakeStorage(),
+          uuid: () => 'req-1',
+          logger: { warn() {} },
+        },
+      },
+    },
+  })
+  mounted.push({ component, target, ES, fetchFn })
+  await flush()
+  window.dispatchEvent(new Event('focus'))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  component.setConnected(true)
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  releaseFirst()
+  await flush()
+  expect(artifactCalls).toBe(2)
+})

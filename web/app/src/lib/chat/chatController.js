@@ -92,7 +92,15 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   const toolOutputAborts = new Set()
   const toolOutputSeq = new Map()
   const streamingToolRefreshAt = new Map()
+  const streamingToolTimers = new Map()
+  const pendingStreamingToolIds = new Set()
   const toolPageCursor = new Map()
+  function clearStreamingToolState() {
+    streamingToolRefreshAt.clear()
+    for (const timer of streamingToolTimers.values()) clearTimeout(timer)
+    streamingToolTimers.clear()
+    pendingStreamingToolIds.clear()
+  }
   const win = String(windowIndex ?? '')
   const baseQuery = () => new URLSearchParams({ name: sessionName, window: win })
 
@@ -271,7 +279,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       patch.catalog = null; patch.catalogLoading=false; patch.historyLoading=false; catalogAttemptedInstance=null
       olderMessages = []; historyGeneration++
       patch.historyBefore = null; patch.historyHasMore = false
-      patch.toolOutputs = {}; expandedToolIds.clear(); toolOutputSeq.clear(); streamingToolRefreshAt.clear(); toolPageCursor.clear()
+      patch.toolOutputs = {}; expandedToolIds.clear(); toolOutputSeq.clear(); clearStreamingToolState(); toolPageCursor.clear()
       for (const c of toolOutputAborts) c.abort()
       toolOutputAborts.clear()
       catalogAbort?.abort(); catalogAbort = null; historyAbort?.abort(); historyAbort = null
@@ -285,7 +293,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   function acceptSnapshot(snap) {
     const current = state.snapshot
     if (current && current.instance === snap.instance && snap.revision < current.revision) return false
-    if(current&&current.history_generation!==snap.history_generation){imageCache.reset();expandedToolIds.clear();toolOutputSeq.clear();streamingToolRefreshAt.clear();toolPageCursor.clear();for(const c of toolOutputAborts)c.abort();toolOutputAborts.clear();set({toolOutputs:{}})}
+    if(current&&current.history_generation!==snap.history_generation){imageCache.reset();expandedToolIds.clear();toolOutputSeq.clear();clearStreamingToolState();toolPageCursor.clear();for(const c of toolOutputAborts)c.abort();toolOutputAborts.clear();set({toolOutputs:{}})}
     const finishedExpanded = []
     const streamingExpanded = []
     if (current && expandedToolIds.size) {
@@ -296,13 +304,36 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
           const prev = prevByID.get(m.id)
           if (prev?.streaming && !m.streaming) {
             streamingToolRefreshAt.delete(m.id)
+            const t = streamingToolTimers.get(m.id)
+            if (t !== undefined) { clearTimeout(t); streamingToolTimers.delete(m.id) }
+            pendingStreamingToolIds.delete(m.id)
             finishedExpanded.push(m.id)
           } else if (m.streaming && prev && (m.text !== prev.text || m.text_bytes !== prev.text_bytes)) {
             const loaded = state.toolOutputs[m.id]
             const ts = now()
-            if (!loaded?.refreshing && loaded?.status !== 'loading' && ts - (streamingToolRefreshAt.get(m.id) || 0) >= STREAMING_TOOL_REFRESH_MS) {
+            const elapsed = ts - (streamingToolRefreshAt.get(m.id) || 0)
+            if (!loaded?.refreshing && loaded?.status !== 'loading' && elapsed >= STREAMING_TOOL_REFRESH_MS) {
+              const t = streamingToolTimers.get(m.id)
+              if (t !== undefined) { clearTimeout(t); streamingToolTimers.delete(m.id) }
+              pendingStreamingToolIds.delete(m.id)
               streamingToolRefreshAt.set(m.id, ts)
               streamingExpanded.push(m.id)
+            } else if (loaded?.refreshing || loaded?.status === 'loading') {
+              pendingStreamingToolIds.add(m.id)
+            } else if (!streamingToolTimers.has(m.id)) {
+              const binding = state.binding ? { ...state.binding } : null
+              const gen = snap.history_generation ?? 0
+              const delay = Math.max(0, STREAMING_TOOL_REFRESH_MS - elapsed)
+              const timer = setTimeout(() => {
+                streamingToolTimers.delete(m.id)
+                if (destroyed || !expandedToolIds.has(m.id) || !binding || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
+                if (state.toolOutputs[m.id]?.refreshing || state.toolOutputs[m.id]?.status === 'loading') {
+                  pendingStreamingToolIds.add(m.id)
+                  return
+                }
+                loadToolOutputs([m.id], { force: true })
+              }, delay)
+              streamingToolTimers.set(m.id, timer)
             }
           }
         }
@@ -900,6 +931,13 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
         } finally {
           clearTimeout(deadline)
           toolOutputAborts.delete(controller)
+          if (!destroyed && sameBinding(binding, state.binding) && (state.snapshot?.history_generation ?? 0) === gen) {
+            const followUp = batch.filter(id => pendingStreamingToolIds.has(id) && toolOutputSeq.get(id) === allSeqs.get(id))
+            if (followUp.length) {
+              for (const id of followUp) pendingStreamingToolIds.delete(id)
+              void loadToolOutputs(followUp, { force: true })
+            }
+          }
         }
       }
     }
@@ -983,6 +1021,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       cancelCatalog();historyAbort?.abort();historyAbort=null
       for (const c of toolOutputAborts) c.abort()
       toolOutputAborts.clear()
+      clearStreamingToolState()
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()
@@ -1001,6 +1040,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null }
       if (discovery) { discovery.abort(); discovery = null }
       cancelCatalog();historyAbort?.abort();historyAbort=null
+      clearStreamingToolState()
     },
 
     // Called on visibility/online: reconnect promptly if we're not live.
@@ -1039,6 +1079,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       catalogAbort?.abort();catalogAbort=null;historyAbort?.abort();historyAbort=null
       for (const c of toolOutputAborts) c.abort()
       toolOutputAborts.clear()
+      clearStreamingToolState()
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) { receiptAbort.abort(); receiptAbort = null }

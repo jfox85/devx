@@ -90,7 +90,12 @@ export function consumeGrant(id) {
   return null
 }
 
-export function evictGrant(id) {
+export function evictGrant(id, expectedGrant = null) {
+  if (expectedGrant) {
+    const existing = grants.get(id)
+    if (existing && existing.grant === expectedGrant) grants.delete(id)
+    return
+  }
   grants.delete(id)
   const pending = inFlightGrants.get(id)
   if (pending) {
@@ -141,7 +146,7 @@ export function prefetchSessionOpen(id, name, { grantFn = owner, fetchFn = globa
     })
     if (res.status === 401) {
       grant.expires = 0
-      evictGrant(id)
+      evictGrant(id, grant)
       return null
     }
     if (!res.ok) return null

@@ -92,6 +92,7 @@ test('prefetchSessionOpen is single-use and enforces 5s TTL', async () => {
   assert.equal(await inflightPromise, null)
   assert.equal(retained.expires, 0)
   assert.equal(newerGrant.expires > 0, true)
+  assert.equal(peekGrant('mac~si_race'), newerGrant)
 
   // Boat IDs and relay origins are never speculatively opened (avoids markOwnerUse).
   let boatOpens = 0

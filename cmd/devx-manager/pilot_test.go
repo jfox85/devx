@@ -548,4 +548,11 @@ func TestPilotStaticCachingAndSSE(t *testing.T) {
 	if leftover != 0 {
 		t.Fatalf("expected no subscriber left after revoked login SSE, got %d", leftover)
 	}
+
+	// emitEvent advances sseSeq even with zero subscribers so bootstrap->SSE reconciliation catches changes.
+	beforeSeq := ps.sseSeq.Load()
+	ps.emitEvent("directory", "heartbeat")
+	if got := ps.sseSeq.Load(); got != beforeSeq+1 {
+		t.Fatalf("expected sseSeq to advance from %d to %d with zero subscribers, got %d", beforeSeq, beforeSeq+1, got)
+	}
 }

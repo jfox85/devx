@@ -70,6 +70,7 @@
   let wasEventsConnected = false
   $: if (artifactsMounted) {
     if (!deps.managed && eventsConnected && !wasEventsConnected && document.visibilityState !== 'hidden') {
+      pendingArtifactRefresh = true
       refreshArtifacts()
     }
     wasEventsConnected = eventsConnected

@@ -793,7 +793,7 @@ describe('createPiChatController — delta streaming and fast wake', () => {
     expect(t.state.toolOutputs['tool:live'].text).toBe('full-1')
     expect(toolReqs).toHaveLength(1)
 
-    // Update within 500ms throttle window -> skipped.
+    // Update within 500ms throttle window -> deferred to trailing timer when tool pauses.
     clock += 200
     t.ES.instances[0].emit('snapshot', snapshot({
       revision: 2,
@@ -805,15 +805,9 @@ describe('createPiChatController — delta streaming and fast wake', () => {
     await flush()
     expect(toolReqs).toHaveLength(1)
 
-    // Update after throttle window -> refreshes while retaining prior text during flight.
-    clock += 400
-    t.ES.instances[0].emit('snapshot', snapshot({
-      revision: 3,
-      history_generation: 2,
-      history_cursor: 'cur-50',
-      history_has_more: true,
-      messages: [{ id: 'tool:live', role: 'tool', name: 'bash', text: 'chunk3', text_omitted: true, text_bytes: 500, streaming: true }],
-    }))
+    // Tool pauses -> trailing timer fires and catches up without another snapshot.
+    clock += 300
+    await vi.advanceTimersByTimeAsync(300)
     await flush()
     expect(toolReqs).toHaveLength(2)
     expect(t.state.toolOutputs['tool:live'].text).toBe('full-2')
