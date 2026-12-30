@@ -639,4 +639,26 @@ describe('createPiChatController — delta streaming and fast wake', () => {
       expect(await run(omitted)).toBe('error')
     }
   })
+
+  it('suspend closes the stream without entering offline and wake resumes with since_revision', async () => {
+    const t = setup({
+      initial: available(snapshot({ revision: 7 })),
+      handler: () => json(available(snapshot({ revision: 7 }))),
+    })
+    t.controller.start()
+    const first = t.ES.instances[0]
+    first.emit('ready', { instance: 'inst-1', session_id: 'pi-s1', revision: 7 })
+    expect(t.state.phase).toBe('live')
+
+    t.controller.suspend()
+    expect(first.closed).toBe(true)
+    expect(t.state.phase).toBe('live')
+    expect(t.state.error).toBe('')
+
+    t.controller.wake()
+    await flush()
+    expect(t.ES.instances).toHaveLength(2)
+    const u = new URL(t.ES.instances[1].url, 'http://x')
+    expect(u.searchParams.get('since_revision')).toBe('7')
+  })
 })

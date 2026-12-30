@@ -87,6 +87,50 @@ function type(el, value) {
 }
 
 describe('expanded ChatView', () => {
+  it('renders the artifact shelf and inline artifact links from initialArtifacts on first render', () => {
+    const artifact = { id: 'report', title: 'Report', file: 'report.md', url: '/sessions/alpha/artifacts/report.md', type: 'document' }
+    const { target } = render({
+      initial: { available: true, binding: BINDING, snapshot: snapshot({ messages: [{ id: 'm1', role: 'assistant', text: 'See [Report](/sessions/alpha/artifacts/report.md)' }] }) },
+      initialArtifacts: [artifact],
+    })
+    const wantHref = new URL(artifact.url, window.location.origin).href
+    expect(byLabel(target, 'View artifact: Report').title).toBe(wantHref)
+    expect(byLabel(target, 'Open artifact link: Report').title).toBe(wantHref)
+  })
+
+  it('closes EventSource on beforeunload/pagehide and suspends after staying hidden for 10s', async () => {
+    vi.useFakeTimers()
+    try {
+      const { ES } = render({}, () => json({ available: true, binding: BINDING, snapshot: snapshot() }))
+      expect(ES.open()).toHaveLength(1)
+
+      window.dispatchEvent(new Event('beforeunload'))
+      expect(ES.open()).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await flush()
+      expect(ES.open()).toHaveLength(1)
+
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(ES.open()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(ES.open()).toHaveLength(0)
+
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(ES.open()).toHaveLength(1)
+
+      window.dispatchEvent(new Event('pagehide'))
+      expect(ES.open()).toHaveLength(0)
+    } finally {
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+      vi.useRealTimers()
+    }
+  })
+
   const capabilities={commands:true,questions:true,queue:true,models:true,thinking:true,history:true,images:true,text_attachments:true}
   const catalog={...BINDING,commands:[{name:'help',description:'Help',native:true},{name:'editor',description:'Terminal editor',native:false}],models:[{provider:'faux',id:'one',name:'One'}],thinking_levels:['off','high']}
   it('advances from the managed composer only after acceptance',async()=>{

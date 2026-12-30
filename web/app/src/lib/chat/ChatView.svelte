@@ -82,7 +82,11 @@
     openLocalFile(files.some(f=>f.localFile===path)?files:[localFileItem(path,label,localFileQuery)],'local:'+path)
   }
   function closeLocalFile(){if(!localViewer)return;localViewer=null;if(!artifactViewerID)onViewerClosed()}
-  let artifactOrigin = '', artifactTimer
+  const artifactOrigin = typeof window !== 'undefined' ? window.location.origin : ''
+  let artifactTimer
+  function artifactHref(raw) {
+    try { return new URL(raw, artifactOrigin).href } catch { return raw || '' }
+  }
   async function refreshArtifacts() {
     if ((deps.managed && (!deps.listArtifacts || artifactViewerID)) || artifactsLoading || disposed || document.visibilityState === 'hidden') return
     artifactsLoading = true
@@ -134,7 +138,6 @@
     onBindingChange: binding => onBindingChange?.(binding),
     deps,
   })
-  chat.start()
 
   let listEl
   let inputEl
@@ -620,19 +623,48 @@
     return `${group.tools.length} ${group.tools.length === 1 ? 'tool' : 'tools'} · ${shown}`
   }
 
+  let hiddenSuspendTimer = null
+  let unloadResumeTimer = null
   const handleHistoryStorage = event => { if(!event.key || event.key==='devx_composer_prefs_v1' || event.key==='devx_pi_prompt_history_v1')chat.refreshPromptHistory?.() }
   function handleVisibility() {
-    if(!document.hidden)chat.refreshPromptHistory?.()
-    if (document.hidden) chat.flushDrafts()
-    else if (navigator.onLine === false) chat.offline()
+    clearTimeout(hiddenSuspendTimer)
+    hiddenSuspendTimer = null
+    if (document.hidden) {
+      chat.flushDrafts()
+      hiddenSuspendTimer = setTimeout(() => {
+        hiddenSuspendTimer = null
+        if (document.hidden && !disposed) chat.suspend()
+      }, 10000)
+      return
+    }
+    chat.refreshPromptHistory?.()
+    if (navigator.onLine === false) chat.offline()
     else chat.wake()
   }
-  const handlePageHide = () => chat.flushDrafts()
+  const handlePageHide = () => {
+    clearTimeout(hiddenSuspendTimer); hiddenSuspendTimer = null
+    clearTimeout(unloadResumeTimer); unloadResumeTimer = null
+    chat.flushDrafts()
+    chat.suspend()
+  }
+  const handleBeforeUnload = () => {
+    clearTimeout(hiddenSuspendTimer); hiddenSuspendTimer = null
+    chat.flushDrafts()
+    chat.suspend()
+    clearTimeout(unloadResumeTimer)
+    unloadResumeTimer = setTimeout(() => {
+      unloadResumeTimer = null
+      if (!disposed && !document.hidden) chat.wake()
+    }, 1500)
+  }
+  const handlePageShow = event => {
+    if (event.persisted && !disposed && !document.hidden) chat.wake()
+  }
   const handleOnline = () => chat.wake()
   const handleOffline = () => chat.offline()
 
   onMount(() => {
-    artifactOrigin = window.location.origin
+    chat.start()
     if (!Array.isArray(initialArtifacts)) refreshArtifacts()
     artifactTimer = window.setInterval(refreshArtifacts, deps.managed ? 15000 : 30000)
     window.addEventListener('focus', wakeArtifacts)
@@ -640,6 +672,8 @@
     document.addEventListener('visibilitychange', handleVisibility)
     window.addEventListener('storage', handleHistoryStorage)
     window.addEventListener('pagehide', handlePageHide)
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    window.addEventListener('pageshow', handlePageShow)
     window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
@@ -650,6 +684,8 @@
   onDestroy(() => {
     disposed = true
     clearInterval(artifactTimer)
+    clearTimeout(hiddenSuspendTimer)
+    clearTimeout(unloadResumeTimer)
     if (artifactViewerID || localViewer) onViewerClosed()
     if (typeof window !== 'undefined') window.removeEventListener('focus', wakeArtifacts)
     if (typeof window !== 'undefined') window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
@@ -660,6 +696,8 @@
     if (typeof window !== 'undefined') {
       window.removeEventListener('storage', handleHistoryStorage)
       window.removeEventListener('pagehide', handlePageHide)
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+      window.removeEventListener('pageshow', handlePageShow)
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
     }
@@ -669,7 +707,7 @@
 <svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
 {#snippet artifactCard(artifact)}
-  <button type="button" class="chat-artifact-card" title={new URL(artifact.linkURL || artifact.url,artifactOrigin).href} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
+  <button type="button" class="chat-artifact-card" title={artifactHref(artifact.linkURL || artifact.url)} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
     <ArtifactThumbnail {artifact} compact />
     <span class="chat-artifact-caption"><span class="truncate font-medium">{artifact.title}</span><span class="text-[11px] text-gray-400 truncate">{artifact.file?.split('/').pop() || artifact.type}</span></span>
   </button>
@@ -699,7 +737,7 @@
   {@const link=presentedLink(token)}
   {@const artifact=artifactForHref(token.href,artifacts,artifactOrigin)}
   {#if artifact}
-    <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title={new URL(token.href,artifactOrigin).href} on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
+    <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title={artifactHref(token.href)} on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
   {:else if deps.managed && link.href?.startsWith('/sessions/')}
     <button type="button" class="chat-link" on:click={deps.openFiles}>{link.label} · Files</button>
   {:else if link.href}

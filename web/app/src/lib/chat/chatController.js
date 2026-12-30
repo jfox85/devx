@@ -852,6 +852,16 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       drafts.flush()
     },
 
+    // Quietly release the SSE socket on background/unload without flashing an
+    // offline state; wake() resumes cheaply via since_revision -> event: ready.
+    suspend() {
+      if (destroyed || !started) return
+      closeStream()
+      if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null }
+      if (discovery) { discovery.abort(); discovery = null }
+      cancelCatalog();historyAbort?.abort();historyAbort=null
+    },
+
     // Called on visibility/online: reconnect promptly if we're not live.
     wake() {
       if (destroyed || !started) return
