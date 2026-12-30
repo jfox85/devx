@@ -24,10 +24,16 @@
   let PaneViewerModalComp = null
   let ArtifactSearchOverlayComp = null
   let chatViewPromise, artifactPanePromise, promptComposerPromise, paneViewerPromise, artifactSearchPromise
+  let chatLoadError = false
   function ensureChatView() {
-    if (!ChatViewComp && !chatViewPromise) {
-      chatViewPromise = import('./chat/ChatView.svelte').then(m => { ChatViewComp = m.default }).catch(() => { chatViewPromise = null })
+    if (ChatViewComp) return Promise.resolve()
+    if (!chatViewPromise) {
+      chatLoadError = false
+      chatViewPromise = import('./chat/ChatView.svelte')
+        .then(m => { ChatViewComp = m.default })
+        .catch(() => { chatViewPromise = null; chatLoadError = true })
     }
+    return chatViewPromise
   }
   function ensureArtifactPane() {
     if (!ArtifactPaneComp && !artifactPanePromise) {
@@ -35,9 +41,11 @@
     }
   }
   function ensurePromptComposer() {
-    if (!PromptComposerComp && !promptComposerPromise) {
+    if (PromptComposerComp) return Promise.resolve()
+    if (!promptComposerPromise) {
       promptComposerPromise = import('./composer/PromptComposer.svelte').then(m => { PromptComposerComp = m.default }).catch(() => { promptComposerPromise = null })
     }
+    return promptComposerPromise
   }
   function ensurePaneViewerModal() {
     if (!PaneViewerModalComp && !paneViewerPromise) {
@@ -928,7 +936,7 @@
     try {
       const link = loadedFrame.contentDocument.createElement('link')
       link.rel = 'stylesheet'
-      link.href = '/nerd-font.css'
+      link.href = '/nerd-font.css?v=2'
       loadedFrame.contentDocument.head.appendChild(link)
 
       const touchStyle = loadedFrame.contentDocument.createElement('style')
@@ -1251,8 +1259,9 @@
   async function processImageFiles(files) {
     if (chatActive) {
       const name=session.name
-      if(!chatComponent)await tick()
+      if(!chatComponent){await ensureChatView();await tick()}
       if(chatActive&&session.name===name&&chatComponent)await chatComponent.addFiles(files)
+      else if(chatActive&&session.name===name&&chatLoadError){setToastUpload(null);toastError='Chat view failed to load'}
       return
     }
     if (!files.length || uploading) return
@@ -1421,14 +1430,21 @@
   async function insertPathText(text) {
     if (chatActive) {
       const name=session.name
-      if(!chatComponent)await tick()
+      if(!chatComponent){await ensureChatView();await tick()}
       if(chatActive&&session.name===name)chatComponent?.insertText(text)
       return false
     }
-    if (composerOpen && !composerComponent) await tick()
-    if (composerOpen && composerComponent) {
-      composerComponent.insertText(text)
+    if (composerOpen && !composerComponent) {
+      await ensurePromptComposer()
+      await tick()
+    }
+    if (composerOpen) {
+      composerComponent?.insertText(text)
       return false
+    }
+    if (typeof window !== 'undefined' && window.innerWidth < 1024 && !dockedComposerComponent && !chatActive && !piDiscoveryPending && terminalIsVisible) {
+      await ensurePromptComposer()
+      await tick()
     }
     if (dockedComposerComponent?.isVisible()) {
       dockedComposerComponent.insertText(text)
@@ -1791,6 +1807,11 @@
             {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
               <svelte:component this={ChatViewComp} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} onTerminal={() => choosePresentation('terminal')} />
             {/key}
+          {:else if chatLoadError}
+            <div class="m-auto text-center text-sm text-gray-400" role="alert">
+              <p>Could not load chat.</p>
+              <button class="mt-2 px-3 py-1.5 rounded border border-gray-600 text-cyan-300 hover:bg-gray-800" on:click={ensureChatView}>Retry</button>
+            </div>
           {:else}
             <div class="m-auto text-sm text-gray-500" role="status">Loading chat…</div>
           {/if}

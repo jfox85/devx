@@ -335,3 +335,32 @@ func TestPiChatEventsLongPoll404FallbackAndAgySwitch(t *testing.T) {
 		t.Fatalf("expected switched agy snapshot, got %q %q", ev, data)
 	}
 }
+
+func TestPiChatEventsLongPollErrorPacesRetries(t *testing.T) {
+	var snap atomic.Value
+	snap.Store(`{"instance":"launch-a","session_id":"pi-session-a","revision":1,"state":"idle","model":"faux","messages":[{"id":"m1","role":"user","text":"one"}]}`)
+	var waitCalls atomic.Int32
+	f := startLongPollPiChatFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		waitCalls.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}, &snap, nil, "")
+	srv := httptest.NewServer(piChatMux())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+f.target("/api/pi-chat/events")+"&instance=launch-a", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	reader := bufio.NewReader(res.Body)
+	if ev, data := readSSEFrame(t, reader); ev != "snapshot" || !strings.Contains(data, `"revision":1`) {
+		t.Fatalf("expected initial rev 1, got %q %q", ev, data)
+	}
+	time.Sleep(350 * time.Millisecond)
+	cancel()
+	if calls := waitCalls.Load(); calls == 0 || calls > 3 {
+		t.Fatalf("expected /wait error retries to be paced (1..3 in 350ms), got %d", calls)
+	}
+}

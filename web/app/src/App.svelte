@@ -12,17 +12,12 @@
   import ImageToast from './lib/ImageToast.svelte'
   import FlagToast from './lib/FlagToast.svelte'
   import AskApprovalModal from './lib/AskApprovalModal.svelte'
+  import QuickSwitcher from './lib/QuickSwitcher.svelte'
   import { DESKTOP_EVENTS, isDesktop, filesClaimed } from './lib/desktopBridge.js'
 
-  let QuickSwitcherComp = null
   let ShareTargetComp = null
   let UsageDetailModalComp = null
-  let quickSwitcherLoad, shareTargetLoad, usageModalLoad
-  function ensureQuickSwitcher() {
-    if (!QuickSwitcherComp && !quickSwitcherLoad) {
-      quickSwitcherLoad = import('./lib/QuickSwitcher.svelte').then(m => { QuickSwitcherComp = m.default }).catch(() => { quickSwitcherLoad = null })
-    }
-  }
+  let shareTargetLoad, usageModalLoad
   function ensureShareTarget() {
     if (!ShareTargetComp && !shareTargetLoad) {
       shareTargetLoad = import('./lib/ShareTarget.svelte').then(m => { ShareTargetComp = m.default }).catch(() => { shareTargetLoad = null })
@@ -33,7 +28,6 @@
       usageModalLoad = import('./lib/usage/UsageDetailModal.svelte').then(m => { UsageDetailModalComp = m.default }).catch(() => { usageModalLoad = null })
     }
   }
-  $: if (switcherOpen) ensureQuickSwitcher()
   $: if (shareToken) ensureShareTarget()
   $: if (usageEnabled && usageModalOpen) ensureUsageDetailModal()
 
@@ -503,8 +497,8 @@
     {/if}
 
     <!-- Quick switcher: Cmd/Ctrl+P fuzzy session jump -->
-    {#if switcherOpen && QuickSwitcherComp}
-      <svelte:component this={QuickSwitcherComp} onSelect={handleSwitcherSelect} onClose={() => switcherOpen = false} />
+    {#if switcherOpen}
+      <QuickSwitcher onSelect={handleSwitcherSelect} onClose={() => switcherOpen = false} />
     {/if}
 
   </Workspace>

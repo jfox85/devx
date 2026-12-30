@@ -675,6 +675,7 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 	for {
+		waitFailed := false
 		if sentInitial && waitSupported && lastConn != nil && lastConn.container == nil {
 			snap, changed, supported, waitErr := lastConn.waitSnapshot(r.Context(), lastRevision, piChatWaitDuration)
 			if r.Context().Err() != nil {
@@ -710,7 +711,9 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				// waitErr != nil: fall through to a single connectPiChat + snapshot
-				// refresh (preserving agy /new conversation-switch re-read).
+				// refresh (preserving agy /new conversation-switch re-read), then
+				// pace retries on ticker.C so a persistent error cannot spin.
+				waitFailed = true
 			} else {
 				waitSupported = false
 				select {
@@ -751,7 +754,7 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 		if !sendKeepalive() {
 			return
 		}
-		if !sentInitial || !waitSupported || lastConn == nil || lastConn.container != nil {
+		if waitFailed || !sentInitial || !waitSupported || lastConn == nil || lastConn.container != nil {
 			select {
 			case <-r.Context().Done():
 				return

@@ -149,8 +149,8 @@ func TestPiChatImageBinaryNegotiation(t *testing.T) {
 				return w
 			}
 
-			// Default, */*, mismatched image MIME, and higher-q JSON must stay JSON with Vary: Accept.
-			for _, accept := range []string{"", "*/*", "application/json", "image/jpeg", "application/json, image/*;q=0.5"} {
+			// Default, */*, mismatched image MIME, higher-q JSON, and exact-match q overriding image/* must stay JSON with Vary: Accept.
+			for _, accept := range []string{"", "*/*", "application/json", "image/jpeg", "application/json, image/*;q=0.5", "image/png;q=0, image/*;q=1, application/json;q=0.9", "image/png;q=0.5, image/*;q=1, application/json;q=0.9"} {
 				w := send(accept)
 				if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(strings.Join(w.Header().Values("Vary"), ", "), "Accept") {
 					t.Fatalf("accept=%q expected JSON no-store Vary:Accept, got %d %v", accept, w.Code, w.Header())

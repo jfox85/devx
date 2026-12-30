@@ -137,14 +137,15 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if(!response.ok)throw Error('Image unavailable')
       const contentType=(response.headers?.get?.('content-type')||'').split(';',1)[0].trim().toLowerCase()
       if(contentType.startsWith('image/')){
+        const parseNonNegInt = (raw) => (/^\d+$/.test(raw || '') ? Number(raw) : NaN)
         const bytes=new Uint8Array(await response.arrayBuffer())
         return {
           binary:true,
           instance:response.headers.get('x-pi-chat-instance')||'',
           session_id:response.headers.get('x-pi-chat-session-id')||'',
-          history_generation:Number(response.headers.get('x-pi-chat-history-generation')),
+          history_generation:parseNonNegInt(response.headers.get('x-pi-chat-history-generation')),
           message_id:response.headers.get('x-pi-chat-message-id')||'',
-          index:Number(response.headers.get('x-pi-chat-image-index')),
+          index:parseNonNegInt(response.headers.get('x-pi-chat-image-index')),
           mime_type:contentType,
           bytes,
         }

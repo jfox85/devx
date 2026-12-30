@@ -282,6 +282,8 @@ type askActionRequest struct {
 }
 
 func (s *Server) broadcastPendingAsks() {
+	s.askBroadcastMu.Lock()
+	defer s.askBroadcastMu.Unlock()
 	reqs, err := pendingAsksPayload()
 	if err != nil {
 		return
@@ -309,11 +311,11 @@ func (s *Server) handleAskApprove(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req, err = store.ApproveAndExecute(context.Background(), body.ID, ask.Policy{})
 	}
+	s.broadcastPendingAsks()
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
-	s.broadcastPendingAsks()
 	writeJSON(w, http.StatusOK, req)
 }
 
@@ -325,11 +327,11 @@ func (s *Server) handleAskDeny(w http.ResponseWriter, r *http.Request) {
 	}
 	store := ask.NewStore()
 	req, err := store.Deny(body.ID)
+	s.broadcastPendingAsks()
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
-	s.broadcastPendingAsks()
 	writeJSON(w, http.StatusOK, req)
 }
 

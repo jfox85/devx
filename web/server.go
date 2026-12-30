@@ -48,6 +48,9 @@ type Server struct {
 	// bgMu guards every field below: the validated usage config and the
 	// currently-running poller's lifecycle handles.
 	bgMu sync.Mutex
+	// askBroadcastMu serializes reading pending asks and broadcasting SSE
+	// updates so concurrent state changes cannot arrive out of order.
+	askBroadcastMu sync.Mutex
 	// usageOpts is set by ConfigureUsage once opts are validated (Enabled and a
 	// buildable Redline client); nil means usage is disabled or was never
 	// successfully configured. startBackground builds a fresh usage.Poller from

@@ -4,16 +4,17 @@
  import {libraryLinks,libraryFile} from './libraryLinks.js'
  let ArtifactViewerComp = null
  let artifactViewerPromise
+ let viewerOpenNotified = false
  function ensureArtifactViewer() {
   if (!ArtifactViewerComp && !artifactViewerPromise) {
-   artifactViewerPromise = import('./ArtifactViewer.svelte').then(m => { ArtifactViewerComp = m.default }).catch(() => { artifactViewerPromise = null })
+   artifactViewerPromise = import('./ArtifactViewer.svelte').then(m => { ArtifactViewerComp = m.default }).catch(() => { artifactViewerPromise = null; if (viewer) close() })
   }
  }
  $: if (viewer) ensureArtifactViewer()
  export let text=''
  export let closeNonce=0
  let previousCloseNonce=closeNonce
- $: if(closeNonce!==previousCloseNonce){previousCloseNonce=closeNonce;viewer=null}
+ $: if(closeNonce!==previousCloseNonce){previousCloseNonce=closeNonce;viewer=null;viewerOpenNotified=false}
  export let onViewerOpened=()=>{}
  export let onViewerClosed=()=>{}
  const controller=new AbortController()
@@ -29,10 +30,10 @@
   }
  }
  $: ordered=entries.map(e=>files.find(f=>f.id===e.id)).filter(Boolean)
- function close(){viewer=null;onViewerClosed()}
- function show(id){viewer=id;onViewerOpened()}
+ function close(){viewer=null;if(viewerOpenNotified){viewerOpenNotified=false;onViewerClosed()}}
+ function show(id){viewer=id;if(!viewerOpenNotified){viewerOpenNotified=true;onViewerOpened()}}
  function retry(id){delete errors[id];delete loading[id];errors={...errors};loading={...loading};resolve(entries)}
- onDestroy(()=>{destroyed=true;controller.abort();if(viewer)onViewerClosed()})
+ onDestroy(()=>{destroyed=true;controller.abort();if(viewerOpenNotified){viewerOpenNotified=false;onViewerClosed()}})
 </script>
 {#if entries.length}
  <section class="library-files" aria-label="Agent Library files">

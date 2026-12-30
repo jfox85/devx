@@ -10,14 +10,17 @@
   import {owner} from './worker.js'
   let ProbeComp = null, SessionComp = null
   let probePromise, sessionPromise
+  let probeLoadError = false, sessionLoadError = false
   function ensureProbe() {
     if (!ProbeComp && !probePromise) {
-      probePromise = import('./Probe.svelte').then(m => { ProbeComp = m.default }).catch(() => { probePromise = null })
+      probeLoadError = false
+      probePromise = import('./Probe.svelte').then(m => { ProbeComp = m.default }).catch(() => { probePromise = null; probeLoadError = true })
     }
   }
   function ensureSession() {
     if (!SessionComp && !sessionPromise) {
-      sessionPromise = import('./Session.svelte').then(m => { SessionComp = m.default }).catch(() => { sessionPromise = null })
+      sessionLoadError = false
+      sessionPromise = import('./Session.svelte').then(m => { SessionComp = m.default }).catch(() => { sessionPromise = null; sessionLoadError = true })
     }
   }
   $: if (hash === '#check') ensureProbe()
@@ -119,10 +122,26 @@
           </div>
         </section>
       {:else if hash==='#check'}
-        {#if ProbeComp}<svelte:component this={ProbeComp}/>{/if}
+        {#if ProbeComp}<svelte:component this={ProbeComp}/>
+        {:else if probeLoadError}
+          <div class="m-auto p-6 text-center text-sm text-slate-400" role="alert">
+            <p>Could not load connection test.</p>
+            <button class="mt-2 p-2 text-cyan-300" on:click={ensureProbe}>Retry</button>
+          </div>
+        {:else}
+          <div class="m-auto p-6 text-center text-sm text-slate-400" role="status">Loading connection test…</div>
+        {/if}
       {:else if id}
         {#if /^Boat-[a-f0-9]{24}~/.test(id)}<div class="lg:hidden"><BoatLeases active={id.split('~')[0]}/></div>{/if}
-        {#if SessionComp}{#key id}<svelte:component this={SessionComp} {directoryRows} {id} {nextSession} onSendNext={sendNext}/>{/key}{/if}
+        {#if SessionComp}{#key id}<svelte:component this={SessionComp} {directoryRows} {id} {nextSession} onSendNext={sendNext}/>{/key}
+        {:else if sessionLoadError}
+          <div class="m-auto p-6 text-center text-sm text-slate-400" role="alert">
+            <p>Could not load session.</p>
+            <button class="mt-2 p-2 text-cyan-300" on:click={ensureSession}>Retry</button>
+          </div>
+        {:else}
+          <div class="m-auto p-6 text-center text-sm text-slate-400" role="status">Loading session…</div>
+        {/if}
       {/if}
     </svelte:fragment>
 

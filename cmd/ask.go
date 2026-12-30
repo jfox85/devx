@@ -100,10 +100,10 @@ var askApproveCmd = &cobra.Command{
 		} else {
 			req, err = store.ApproveAndExecute(ctx, args[0], policy)
 		}
+		notifyAskWebServer()
 		if err != nil {
 			return fmt.Errorf("approve ask %s: %w", args[0], err)
 		}
-		notifyAskWebServer()
 		return printAsk(cmd, req)
 	},
 }

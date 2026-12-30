@@ -34,7 +34,7 @@
     if (!document.head.querySelector('link[data-devx-nerd-font]')) {
       const link = document.createElement('link')
       link.rel = 'stylesheet'
-      link.href = '/pilot/nerd-font.css'
+      link.href = '/pilot/nerd-font.css?v=2'
       link.setAttribute('data-devx-nerd-font', '1')
       document.head.appendChild(link)
     }

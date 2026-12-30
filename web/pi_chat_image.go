@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/base64"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -53,7 +54,9 @@ func wantsBinaryImage(accept, mimeType string) bool {
 		return false
 	}
 	target := strings.ToLower(strings.TrimSpace(mimeType))
-	binaryQ := -1.0
+	exactQ := -1.0
+	imageWildQ := -1.0
+	octetQ := -1.0
 	jsonQ := -1.0
 	for _, part := range strings.Split(accept, ",") {
 		item := strings.TrimSpace(part)
@@ -70,7 +73,7 @@ func wantsBinaryImage(accept, mimeType string) bool {
 					continue
 				}
 				parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-				if err != nil {
+				if err != nil || math.IsNaN(parsed) || parsed < 0 || parsed > 1 {
 					q = 0
 				} else {
 					q = parsed
@@ -79,15 +82,27 @@ func wantsBinaryImage(accept, mimeType string) bool {
 			}
 		}
 		switch mediaType {
-		case target, "image/*", "application/octet-stream":
-			if q > binaryQ {
-				binaryQ = q
+		case target:
+			if q > exactQ {
+				exactQ = q
+			}
+		case "image/*":
+			if q > imageWildQ {
+				imageWildQ = q
+			}
+		case "application/octet-stream":
+			if q > octetQ {
+				octetQ = q
 			}
 		case "application/json":
 			if q > jsonQ {
 				jsonQ = q
 			}
 		}
+	}
+	binaryQ := math.Max(imageWildQ, octetQ)
+	if exactQ >= 0 {
+		binaryQ = exactQ
 	}
 	return binaryQ > 0 && binaryQ >= jsonQ
 }

@@ -854,12 +854,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         if (!/^\d+$/.test(sinceRaw ?? '') || (timeoutRaw !== null && !/^\d+$/.test(timeoutRaw))) return reply(400, { error: 'Invalid wait query' });
         const since = Number(sinceRaw);
         const timeoutMs = timeoutRaw === null ? 10000 : Math.max(100, Math.min(15000, Number(timeoutRaw)));
-        if (chat.revision !== since) return reply(200, chat.snapshot());
+        const initialSnap = chat.snapshot();
+        if (initialSnap.revision !== since) return reply(200, initialSnap);
         await chat.waitForChange(since, timeoutMs, req);
         if (exiting || chat.closed) return reply(409, { error: 'Connection changed' });
         if (req.destroyed || res.writableEnded) return;
-        if (chat.revision === since) { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return; }
-        return reply(200, chat.snapshot());
+        const snap = chat.snapshot();
+        if (snap.revision === since) { res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end(); return; }
+        return reply(200, snap);
       }
       if (req.method === 'GET' && url.pathname === '/capabilities') return reply(200, chat.capabilities());
       if (req.method === 'GET' && url.pathname === '/image') {
