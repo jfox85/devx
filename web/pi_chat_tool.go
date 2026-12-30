@@ -233,18 +233,14 @@ func handlePiChatToolOutput(w http.ResponseWriter, r *http.Request) {
 			bridgeResp.Instance == conn.registry.Instance &&
 			bridgeResp.SessionID == conn.registry.SessionID &&
 			bridgeResp.HistoryGeneration == snap.HistoryGeneration {
-			stillMissing := make([]string, 0)
 			for _, id := range missing {
 				if item, found := bridgeResp.Outputs[id]; found {
 					outputs[id] = item
 					if !item.Streaming && len(item.Text) > piChatToolSummaryThreshold {
 						piChatToolCache.put(toolCacheKey(snap.Instance, snap.SessionID, snap.HistoryGeneration, id), cachedToolOutput{text: item.Text, truncated: item.Truncated})
 					}
-				} else {
-					stillMissing = append(stillMissing, id)
 				}
 			}
-			missing = stillMissing
 		} else if status == http.StatusNotFound {
 			// Fallback for pre-wave2 bridges: walk up to 5 /history pages.
 			missingSet := make(map[string]struct{}, len(missing))

@@ -115,10 +115,6 @@ func handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, artifactpkg.WithComputedFields(sess.Name, []artifactpkg.Artifact{*a})[0])
 }
 
-func handleRemoveArtifact(w http.ResponseWriter, r *http.Request) {
-	handleRemoveArtifactWithHub(w, r, nil)
-}
-
 func handleRemoveArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	sess, ok := artifactSessionFromRequest(w, r)
 	if !ok {
@@ -245,10 +241,6 @@ func serveManifestArtifactFile(w http.ResponseWriter, r *http.Request, sess *ses
 	http.ServeFile(w, r, abs)
 }
 
-func handleUploadArtifact(w http.ResponseWriter, r *http.Request) {
-	handleUploadArtifactWithHub(w, r, nil)
-}
-
 func handleUploadArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	sess, ok := artifactSessionFromRequest(w, r)
 	if !ok {
@@ -362,10 +354,6 @@ type renameArtifactRequest struct {
 	Retention *string  `json:"retention"`
 }
 
-func handleRenameArtifact(w http.ResponseWriter, r *http.Request) {
-	handleRenameArtifactWithHub(w, r, nil)
-}
-
 func handleRenameArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	sess, ok := artifactSessionFromRequest(w, r)
 	if !ok {
@@ -401,10 +389,6 @@ func handleRenameArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *ss
 	invalidateSessionListCache()
 	broadcastArtifactEvent(hub, sess.Name, updated.ID, updated.Title, updated.Focus)
 	writeJSON(w, http.StatusOK, artifactpkg.WithComputedFields(sess.Name, []artifactpkg.Artifact{updated})[0])
-}
-
-func handleArchiveArtifact(w http.ResponseWriter, r *http.Request) {
-	handleArchiveArtifactWithHub(w, r, nil)
 }
 
 func handleArchiveArtifactWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {

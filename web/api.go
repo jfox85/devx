@@ -1504,15 +1504,11 @@ func handleListProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSONWithETag(w, r, http.StatusOK, map[string]any{"projects": aliases, "targets": targets, "agents": agents, "no_worktree": noWorktree, "names": names})
 }
 
-// handleSwitchWindow runs `tmux select-window -t session:index`, which switches
+// handleSwitchWindowWithHub runs `tmux select-window -t session:index`, which switches
 // the active window for ALL clients attached to the session (including the iframe).
 //
 // We target the web-grouped session (<name>-web) so the switch is visible in
 // the browser. Because it is a grouped session, the base session follows too.
-func handleSwitchWindow(w http.ResponseWriter, r *http.Request) {
-	handleSwitchWindowWithHub(w, r, nil)
-}
-
 func handleSwitchWindowWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	name := r.URL.Query().Get("name")
 	window := r.URL.Query().Get("window")
