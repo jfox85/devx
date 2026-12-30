@@ -798,17 +798,20 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if (!toFetch.length) return
     const binding = { ...state.binding }
     const gen = state.snapshot.history_generation ?? 0
+    // Reserve every ID upfront before awaiting the first batch so reactive
+    // callers never double-dispatch later chunks.
+    const allSeqs = new Map()
+    const loadingPatch = { ...state.toolOutputs }
+    for (const id of toFetch) {
+      const seq = (toolOutputSeq.get(id) || 0) + 1
+      toolOutputSeq.set(id, seq)
+      allSeqs.set(id, seq)
+      loadingPatch[id] = { status: 'loading' }
+    }
+    set({ toolOutputs: loadingPatch })
     for (let i = 0; i < toFetch.length; i += 25) {
       const batch = toFetch.slice(i, i + 25)
-      const batchSeqs = new Map()
-      const loadingPatch = { ...state.toolOutputs }
-      for (const id of batch) {
-        const seq = (toolOutputSeq.get(id) || 0) + 1
-        toolOutputSeq.set(id, seq)
-        batchSeqs.set(id, seq)
-        loadingPatch[id] = { status: 'loading' }
-      }
-      set({ toolOutputs: loadingPatch })
+      if (destroyed || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
       const controller = new AbortController()
       toolOutputAborts.add(controller)
       const deadline = setTimeout(() => controller.abort(), 8000)
@@ -826,7 +829,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
         const outputs = data.outputs || {}
         let changed = false
         for (const id of batch) {
-          if (toolOutputSeq.get(id) !== batchSeqs.get(id)) continue
+          if (toolOutputSeq.get(id) !== allSeqs.get(id)) continue
           changed = true
           const item = outputs[id]
           if (item && typeof item.text === 'string') {
@@ -841,7 +844,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
         const next = { ...state.toolOutputs }
         let changed = false
         for (const id of batch) {
-          if (toolOutputSeq.get(id) !== batchSeqs.get(id)) continue
+          if (toolOutputSeq.get(id) !== allSeqs.get(id)) continue
           if (next[id]?.status === 'loading') {
             changed = true
             next[id] = {

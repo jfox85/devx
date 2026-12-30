@@ -763,6 +763,35 @@ it('fetches full tool output lazily when a summarized tool group opens', async (
   expect(byLabel(m.target, 'Search loaded history').textContent).toContain('full expanded output body')
 })
 
+it('does not loop retrying a failed tool output while its group stays open', async () => {
+  let toolCalls = 0
+  const m = render({
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({
+        revision: 2,
+        history_generation: 0,
+        messages: [{ id: 'tool:fail', role: 'tool', name: 'bash', text: 'preview', text_omitted: true, text_bytes: 512 }],
+      }),
+    },
+  }, req => {
+    if (req.path.startsWith('/api/pi-chat/tool-output')) {
+      toolCalls++
+      return new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+    }
+    return json({ available: true, binding: BINDING, snapshot: snapshot() })
+  })
+  await flush()
+  const details = m.target.querySelector('details')
+  details.open = true
+  details.dispatchEvent(new Event('toggle'))
+  await flush()
+  await flush()
+  expect(toolCalls).toBe(1)
+  expect(m.target.textContent).toContain('Retry')
+})
+
 it('does not poll artifacts periodically and refreshes on focus and managed turn completion', async () => {
   vi.useFakeTimers()
   try {

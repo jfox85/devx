@@ -632,7 +632,9 @@
     const ids = []
     for (const item of items) {
       if (item.kind === 'tools' && openToolGroupIds.has(item.id)) {
-        for (const t of item.tools) if (t.text_omitted) ids.push(t.id)
+        for (const t of item.tools) {
+          if (t.text_omitted && !s.toolOutputs?.[t.id]) ids.push(t.id)
+        }
       }
     }
     if (ids.length) chat.loadToolOutputs(ids)

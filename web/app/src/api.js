@@ -71,8 +71,8 @@ export async function openSession(sessionName, { preferredWindow = null, maxMess
   let res = await sendOpen(useSummary)
   if (res.status === 400 && useSummary) {
     await res.body?.cancel?.()
-    legacyDirectToolSummary = true
     res = await sendOpen(false)
+    if (res.ok) legacyDirectToolSummary = true
   }
   if (!res.ok) return null
   const data = await res.json().catch(() => null)

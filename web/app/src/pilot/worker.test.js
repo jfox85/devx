@@ -210,4 +210,19 @@ test('openSession retries without tool_summary when older worker returns 400', a
   await client.openSession('alpha')
   assert.equal(bodies.length, 3)
   assert.equal('tool_summary' in bodies[2], false)
+
+  // Unrelated 400 (retry also fails with 400) does not disable tool_summary.
+  const otherBodies = []
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (url === '/pilot/api/grant') {
+      return Response.json({ token: 'tok', origin: 'https://bad-req-worker.example', session: { name: 'alpha' }, expires: Date.now() / 1000 + 300 })
+    }
+    otherBodies.push(JSON.parse(opts.body))
+    return new Response('bad request', { status: 400 })
+  })
+  const badClient = new WorkerClient('bad~si_one', assert.fail)
+  await assert.rejects(() => badClient.openSession('alpha'), /400/)
+  await assert.rejects(() => badClient.openSession('alpha'), /400/)
+  assert.equal(otherBodies[0].tool_summary, true)
+  assert.equal(otherBodies[2].tool_summary, true)
 })

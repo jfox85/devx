@@ -98,8 +98,8 @@ export class WorkerClient {
     let res = await sendOpen(useToolSummary)
     if (res.status === 400 && useToolSummary) {
       await res.body?.cancel()
-      legacyToolSummaryOrigins.add(grant.origin)
       res = await sendOpen(false)
+      if (res.ok) legacyToolSummaryOrigins.add(grant.origin)
     }
     if (res.status === 403 || res.status === 404) {
       legacyOpenOrigins.add(grant.origin)
