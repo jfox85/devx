@@ -17,8 +17,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/internal/managed"
 	"github.com/jfox85/devx/session"
 )
@@ -219,6 +221,43 @@ func registerPiChatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/pi-chat/commands", handlePiChatReceipt)
 }
 
+var piChatSessionsCache = struct {
+	sync.Mutex
+	key   string
+	store *session.SessionStore
+}{}
+
+func loadSessionsReadOnly() (*session.SessionStore, error) {
+	fp := session.SessionsMetadataFingerprint()
+	if fp != "missing" {
+		key := config.GetSessionsPath() + "|" + fp
+		piChatSessionsCache.Lock()
+		if piChatSessionsCache.key == key && piChatSessionsCache.store != nil {
+			store := piChatSessionsCache.store
+			piChatSessionsCache.Unlock()
+			return store, nil
+		}
+		piChatSessionsCache.Unlock()
+		store, err := session.LoadSessions()
+		if err != nil {
+			return nil, err
+		}
+		piChatSessionsCache.Lock()
+		piChatSessionsCache.key = key
+		piChatSessionsCache.store = store
+		piChatSessionsCache.Unlock()
+		return store, nil
+	}
+	return session.LoadSessions()
+}
+
+func invalidatePiChatSessionsCache() {
+	piChatSessionsCache.Lock()
+	piChatSessionsCache.key = ""
+	piChatSessionsCache.store = nil
+	piChatSessionsCache.Unlock()
+}
+
 // piChatTarget validates user input separately from capability discovery.
 func piChatTarget(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	name, window := r.URL.Query().Get("name"), r.URL.Query().Get("window")
@@ -227,7 +266,7 @@ func piChatTarget(w http.ResponseWriter, r *http.Request) (string, string, bool)
 		writeJSON(w, 400, map[string]string{"error": "valid name and numeric window required"})
 		return "", "", false
 	}
-	store, err := session.LoadSessions()
+	store, err := loadSessionsReadOnly()
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "could not read session store"})
 		return "", "", false
@@ -243,7 +282,7 @@ func piChatTarget(w http.ResponseWriter, r *http.Request) (string, string, bool)
 // record, selected active pane and socket generation. A pane selected later in
 // the same window is a different command destination and must fail closed.
 func connectPiChat(ctx context.Context, name, window string) (*piChatConnection, error) {
-	store, err := session.LoadSessions()
+	store, err := loadSessionsReadOnly()
 	if err != nil {
 		return nil, errPiChatUnavailable
 	}
@@ -723,15 +762,23 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		conn, err := connectPiChat(r.Context(), name, window)
+		var conn *piChatConnection
+		var err error
+		revalidated := false
+		if lastConn != nil && !waitFailed && time.Since(lastValidate) < time.Second {
+			conn = lastConn
+		} else {
+			conn, err = connectPiChat(r.Context(), name, window)
+			revalidated = true
+		}
 		if err == nil && conn.registry.Instance == instance {
 			var snapshot piChatSnapshot
 			snapshot, err = conn.snapshot(r.Context())
-			if err != nil && conn.registry.Agent == "agy" {
-				// The agy bridge keeps its instance and rewrites the registry
-				// when /new switches conversations. One fresh read covers a
-				// registry read just before that switch.
+			if err != nil && (!revalidated || conn.registry.Agent == "agy") {
+				// Revalidate immediately on snapshot error (or when the agy
+				// bridge rewrites its registry on /new) before going offline.
 				if conn, err = connectPiChat(r.Context(), name, window); err == nil && conn.registry.Instance == instance {
+					revalidated = true
 					snapshot, err = conn.snapshot(r.Context())
 				} else {
 					err = errPiChatUnavailable
@@ -739,7 +786,9 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			if err == nil {
 				lastConn = conn
-				lastValidate = time.Now()
+				if revalidated {
+					lastValidate = time.Now()
+				}
 				if !emitSnapshot(snapshot) {
 					return
 				}

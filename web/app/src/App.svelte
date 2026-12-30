@@ -101,7 +101,10 @@
   }
 
   function handleUsageVisibilityChange() {
-    if (!document.hidden) loadUsage()
+    if (!document.hidden) {
+      loadUsage()
+      openEventsSSE()
+    }
   }
 
   async function handleSwitcherSelect(session) {
@@ -184,48 +187,83 @@
       window.addEventListener('devx:pasteImage', pasteImageHandler)
       window.addEventListener(DESKTOP_EVENTS.fileDrop, handleDesktopFileDrop)
       window.addEventListener(DESKTOP_EVENTS.fileDropRejected, handleDesktopFileDropRejected)
-      unsubscribeSSE = subscribeToEvents({
-        show: (event) => {
-          remoteShow = event
-        },
-        flag: (event) => {
-          sessionRefreshTrigger++
-          if (event.flagged) {
-            flashSession = event.session
-            setTimeout(() => { flashSession = null }, 3000)
-            notifyFlag(event, {
-              onNavigate: (name) => openTerminalByName(name),
-              showFallback: (ev) => { flagToastEvent = ev },
-            })
-          }
-        },
-        artifact: (event) => {
-          sessionRefreshTrigger++
-          if (event.focus !== false) {
-            flashSession = event.session
-            setTimeout(() => { flashSession = null }, 3000)
-          }
-          if (activeSession?.name === event.session) {
-            artifactEvent = { ...event, nonce: ++artifactEventNonce }
-          }
-        },
-        usage: (event) => {
-          usage = event
-        },
-        ask: (event) => {
-          if (Array.isArray(event?.requests)) {
-            pushedPendingAsks = { requests: event.requests, nonce: ++askEventNonce }
-          }
-        },
-      })
+      window.addEventListener('pagehide', handlePageHide)
+      window.addEventListener('beforeunload', handleBeforeUnload)
+      window.addEventListener('pageshow', handlePageShow)
+      openEventsSSE()
     }
   })
 
+  let unloadEventsTimer = null
+  function closeEventsSSE() {
+    unsubscribeSSE?.()
+    unsubscribeSSE = null
+  }
+  function openEventsSSE() {
+    clearTimeout(unloadEventsTimer)
+    unloadEventsTimer = null
+    if (!loggedIn || unsubscribeSSE) return
+    unsubscribeSSE = subscribeToEvents({
+      show: (event) => {
+        remoteShow = event
+      },
+      flag: (event) => {
+        sessionRefreshTrigger++
+        if (event.flagged) {
+          flashSession = event.session
+          setTimeout(() => { flashSession = null }, 3000)
+          notifyFlag(event, {
+            onNavigate: (name) => openTerminalByName(name),
+            showFallback: (ev) => { flagToastEvent = ev },
+          })
+        }
+      },
+      artifact: (event) => {
+        sessionRefreshTrigger++
+        if (event.focus !== false) {
+          flashSession = event.session
+          setTimeout(() => { flashSession = null }, 3000)
+        }
+        if (activeSession?.name === event.session) {
+          artifactEvent = { ...event, nonce: ++artifactEventNonce }
+        }
+      },
+      usage: (event) => {
+        usage = event
+      },
+      ask: (event) => {
+        if (Array.isArray(event?.requests)) {
+          pushedPendingAsks = { requests: event.requests, nonce: ++askEventNonce }
+        }
+      },
+    })
+  }
+  const handlePageHide = () => {
+    clearTimeout(unloadEventsTimer)
+    unloadEventsTimer = null
+    closeEventsSSE()
+  }
+  const handleBeforeUnload = () => {
+    closeEventsSSE()
+    clearTimeout(unloadEventsTimer)
+    unloadEventsTimer = setTimeout(() => {
+      unloadEventsTimer = null
+      if (loggedIn && !document.hidden) openEventsSSE()
+    }, 1500)
+  }
+  const handlePageShow = (event) => {
+    if (event.persisted && loggedIn) openEventsSSE()
+  }
+
   onDestroy(() => {
     clearTimeout(closedNoticeTimer)
+    clearTimeout(unloadEventsTimer)
     window.removeEventListener('pointerdown',claimKeyboardFocus,true)
     window.removeEventListener('keydown',claimKeyboardFocus,true)
-    unsubscribeSSE?.()
+    closeEventsSSE()
+    window.removeEventListener('pagehide', handlePageHide)
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+    window.removeEventListener('pageshow', handlePageShow)
     document.removeEventListener('visibilitychange', handleUsageVisibilityChange)
     window.removeEventListener('devx:showUsage', openUsageModal)
     window.removeEventListener('devx:quickSwitcher', toggleSwitcher)

@@ -364,3 +364,55 @@ func TestPiChatEventsLongPollErrorPacesRetries(t *testing.T) {
 		t.Fatalf("expected /wait error retries to be paced (1..3 in 350ms), got %d", calls)
 	}
 }
+
+func TestPiChatEventsFallbackThrottlesTmuxRevalidation(t *testing.T) {
+	invalidatePiChatSessionsCache()
+	t.Cleanup(invalidatePiChatSessionsCache)
+
+	var snap atomic.Value
+	snap.Store(`{"instance":"launch-a","session_id":"pi-session-a","revision":1,"state":"idle","model":"faux","messages":[{"id":"m1","role":"user","text":"one"}]}`)
+	f := startLongPollPiChatFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}, &snap, nil, "")
+
+	var tmuxCalls atomic.Int32
+	oldOut := execTmuxOutput
+	execTmuxOutput = func(args ...string) ([]byte, error) {
+		tmuxCalls.Add(1)
+		return oldOut(args...)
+	}
+	t.Cleanup(func() { execTmuxOutput = oldOut })
+
+	srv := httptest.NewServer(piChatMux())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+f.target("/api/pi-chat/events")+"&instance=launch-a", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	reader := bufio.NewReader(res.Body)
+	if ev, data := readSSEFrame(t, reader); ev != "snapshot" || !strings.Contains(data, `"revision":1`) {
+		t.Fatalf("expected initial rev 1, got %q %q", ev, data)
+	}
+	// Stream snapshot update within ~250ms while tmux revalidation stays throttled to 1s.
+	time.Sleep(150 * time.Millisecond)
+	snap.Store(`{"instance":"launch-a","session_id":"pi-session-a","revision":2,"state":"idle","model":"faux","messages":[{"id":"m1","role":"user","text":"two"}]}`)
+	if ev, data := readSSEFrame(t, reader); ev != "snapshot" || !strings.Contains(data, `"revision":2`) {
+		t.Fatalf("expected rev 2, got %q %q", ev, data)
+	}
+	time.Sleep(450 * time.Millisecond)
+	if calls := tmuxCalls.Load(); calls > 2 {
+		t.Fatalf("expected tmux revalidation throttled during fallback polling (<=2 calls in ~700ms), got %d", calls)
+	}
+
+	// Removing registry still transitions to offline on the next 1s revalidation.
+	if err := os.Remove(filepath.Join(f.sess.Path, ".devx", "pi-chat", "42.json")); err != nil {
+		t.Fatal(err)
+	}
+	if ev, _ := readSSEFrame(t, reader); ev != "offline" {
+		t.Fatalf("expected offline after registry removal, got %q", ev)
+	}
+}

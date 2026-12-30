@@ -145,6 +145,8 @@ func invalidateSessionListCache() {
 	fullStaleScanCache.expires = time.Time{}
 	fullStaleScanCache.payload = nil
 	fullStaleScanCache.Unlock()
+
+	invalidatePiChatSessionsCache()
 }
 
 func getCachedFullStaleScan(key string) (map[string]any, bool) {
