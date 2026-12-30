@@ -660,7 +660,7 @@
   const handlePageShow = event => {
     if (event.persisted && !disposed && !document.hidden) chat.wake()
   }
-  const handleOnline = () => chat.wake()
+  const handleOnline = () => { if (!document.hidden) chat.wake() }
   const handleOffline = () => chat.offline()
 
   onMount(() => {
@@ -678,6 +678,12 @@
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
     if (navigator.onLine === false) chat.offline()
+    if (document.hidden) {
+      hiddenSuspendTimer = setTimeout(() => {
+        hiddenSuspendTimer = null
+        if (document.hidden && !disposed) chat.suspend()
+      }, 10000)
+    }
     tick().then(() => { autoGrow(); scrollIfPinned() })
   })
 

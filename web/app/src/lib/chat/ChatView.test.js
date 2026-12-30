@@ -118,12 +118,32 @@ describe('expanded ChatView', () => {
       await vi.advanceTimersByTimeAsync(1)
       expect(ES.open()).toHaveLength(0)
 
+      // Connectivity returning while still hidden must not reopen a background stream.
+      window.dispatchEvent(new Event('offline'))
+      window.dispatchEvent(new Event('online'))
+      await flush()
+      expect(ES.open()).toHaveLength(0)
+
       Object.defineProperty(document, 'hidden', { value: false, configurable: true })
       document.dispatchEvent(new Event('visibilitychange'))
       await flush()
       expect(ES.open()).toHaveLength(1)
 
       window.dispatchEvent(new Event('pagehide'))
+      expect(ES.open()).toHaveLength(0)
+    } finally {
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+      vi.useRealTimers()
+    }
+  })
+
+  it('suspends after 10s when mounted in a hidden tab', async () => {
+    vi.useFakeTimers()
+    try {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+      const { ES } = render({}, () => json({ available: true, binding: BINDING, snapshot: snapshot() }))
+      expect(ES.open()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(10000)
       expect(ES.open()).toHaveLength(0)
     } finally {
       Object.defineProperty(document, 'hidden', { value: false, configurable: true })

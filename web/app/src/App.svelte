@@ -101,7 +101,10 @@
   }
 
   function handleUsageVisibilityChange() {
-    if (!document.hidden) loadUsage()
+    if (!document.hidden) {
+      loadUsage()
+      openEventsSSE()
+    }
   }
 
   async function handleSwitcherSelect(session) {
@@ -197,6 +200,8 @@
     unsubscribeSSE = null
   }
   function openEventsSSE() {
+    clearTimeout(unloadEventsTimer)
+    unloadEventsTimer = null
     if (!loggedIn || unsubscribeSSE) return
     unsubscribeSSE = subscribeToEvents({
       show: (event) => {
