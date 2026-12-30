@@ -1,6 +1,7 @@
 <!-- web/app/src/lib/SessionList.svelte -->
 <script>
   import { readDirectory, parseDirectoryPage, linkedSession, boatGroup, managedBoat, locationMatches } from './directory.js'
+  import { pilotEventsConnected } from '../pilot/events.js'
   import { onMount, onDestroy, tick } from 'svelte'
   import { allRoutes } from './sessionRoutes.js'
   import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, setAutoResume, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
@@ -28,6 +29,7 @@
   export let refreshTrigger = 0        // bump to force an immediate background reload
   export let flashSession = null       // session name to momentarily highlight
   export let onSessionsLoaded = null   // called with the fresh session list after each load
+  export let onPrewarm = null          // optional speculative prewarm callback for pilot rows
 
   let sessions = []
   let remote = []
@@ -117,11 +119,18 @@
     } else {
       refresh()
     }
-    const timer = setInterval(refresh, 15000)
+    let pollTicks = 0
+    const timer = setInterval(() => {
+      pollTicks++
+      if (pilot && pilotEventsConnected.get() && pollTicks % 4 !== 0) return
+      refresh()
+    }, 15000)
+    if (pilot) window.addEventListener('devx:pilot-directory', refresh)
     document.addEventListener('visibilitychange', refresh)
     return () => {
       request?.abort()
       clearInterval(timer)
+      if (pilot) window.removeEventListener('devx:pilot-directory', refresh)
       window.removeEventListener('devx:row',applyChange)
       document.removeEventListener('visibilitychange', refresh)
     }
@@ -178,9 +187,15 @@
   let prewarmTimer = null
   let prewarmRequested = new Set()
 
-  function schedulePrewarm(name) {
+  function schedulePrewarm(target) {
     clearTimeout(prewarmTimer)
-    prewarmTimer = setTimeout(() => firePrewarm(name), PREWARM_DEBOUNCE_MS)
+    if (target && typeof target === 'object') {
+      if (pilot && target.online && onPrewarm) {
+        prewarmTimer = setTimeout(() => onPrewarm(target, false), PREWARM_DEBOUNCE_MS)
+      }
+      return
+    }
+    prewarmTimer = setTimeout(() => firePrewarm(target), PREWARM_DEBOUNCE_MS)
   }
 
   function cancelPrewarm() {
@@ -682,11 +697,11 @@
     if (e.key === 'ArrowDown' && !inOtherInput && !inOtherControl) {
       e.preventDefault()
       const next = displayOrdered[Math.min(selectedIndex + 1, displayOrdered.length - 1)]
-      if (next) { selectedSessionName = next.name; if (!next.remote) schedulePrewarm(next.name) }
+      if (next) { selectedSessionName = next.name; if (!next.remote) schedulePrewarm(next.name); else if (pilot && next.online && onPrewarm) schedulePrewarm(next) }
     } else if (e.key === 'ArrowUp' && !inOtherInput && !inOtherControl) {
       e.preventDefault()
       const next = displayOrdered[Math.max(selectedIndex - 1, 0)]
-      if (next) { selectedSessionName = next.name; if (!next.remote) schedulePrewarm(next.name) }
+      if (next) { selectedSessionName = next.name; if (!next.remote) schedulePrewarm(next.name); else if (pilot && next.online && onPrewarm) schedulePrewarm(next) }
     } else if (e.key === 'Enter' && !inOtherInput && !inOtherControl) {
       // Not on a held key, and not while an input method is composing: a
       // repeat or a candidate-confirming Enter must never open a session.
@@ -1576,9 +1591,9 @@
             data-session-row={session.name}
             aria-label={session.remote ? `${session.href ? 'Open ' : ''}${session.display_name} on ${host}, ${session.online ? state : 'offline'}${session.online && availability ? ', '+availability : ''}` : undefined}
             disabled={session.remote && !session.href}
-            on:pointerenter={() => !session.remote && schedulePrewarm(session.name)}
+            on:pointerenter={() => session.remote ? (pilot && session.online && onPrewarm && schedulePrewarm(session)) : schedulePrewarm(session.name)}
             on:pointerleave={cancelPrewarm}
-            on:pointerdown={() => !session.remote && firePrewarm(session.name)}
+            on:pointerdown={() => session.remote ? (pilot && session.online && onPrewarm && onPrewarm(session, true)) : firePrewarm(session.name)}
             on:click={event => editable(session) ? handleTitleClick(event, session) : selectSession(session)}
             title={session.remote ? session.display_name + ' · ' + host : 'click to open, double-click to rename'}
           >

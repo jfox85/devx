@@ -87,6 +87,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   const attachmentDrafts = createAttachmentStore({ storage: deps.sessionStorage ?? browserStorage('sessionStorage'), logger })
   const controlKey = String(windowIndex) + ':control'
   let catalogAbort = null, historyAbort = null, historyGeneration = 0, olderMessages = [], catalogAttemptedInstance = null
+  const expandedToolIds = new Set()
+  const toolOutputAborts = new Set()
   const win = String(windowIndex ?? '')
   const baseQuery = () => new URLSearchParams({ name: sessionName, window: win })
 
@@ -112,7 +114,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     connected: false,
     binding: null,
     snapshot: null,
-    messages: [], imagePreviews: {},
+    messages: [], imagePreviews: {}, toolOutputs: {},
     draft: '',promptHistory:[],promptHistoryEnabled:promptHistory.enabled(),promptHistoryIndex:-1,
     error: '',
     failedText: null,
@@ -265,6 +267,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       patch.catalog = null; patch.catalogLoading=false; patch.historyLoading=false; catalogAttemptedInstance=null
       olderMessages = []; historyGeneration++
       patch.historyBefore = null; patch.historyHasMore = false
+      patch.toolOutputs = {}; expandedToolIds.clear()
+      for (const c of toolOutputAborts) c.abort()
+      toolOutputAborts.clear()
       catalogAbort?.abort(); catalogAbort = null; historyAbort?.abort(); historyAbort = null
     }
     Object.assign(patch,promptPatch(binding.session_id))
@@ -276,7 +281,18 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   function acceptSnapshot(snap) {
     const current = state.snapshot
     if (current && current.instance === snap.instance && snap.revision < current.revision) return false
-    if(current&&current.history_generation!==snap.history_generation)imageCache.reset()
+    if(current&&current.history_generation!==snap.history_generation){imageCache.reset();expandedToolIds.clear();for(const c of toolOutputAborts)c.abort();toolOutputAborts.clear();set({toolOutputs:{}})}
+    const finishedExpanded = []
+    if (current && expandedToolIds.size) {
+      const prevByID = new Map()
+      for (const m of current.messages) if (m && m.role === 'tool') prevByID.set(m.id, m)
+      for (const m of snap.messages) {
+        if (m && m.role === 'tool' && m.text_omitted && expandedToolIds.has(m.id)) {
+          const prev = prevByID.get(m.id)
+          if (prev?.streaming && !m.streaming) finishedExpanded.push(m.id)
+        }
+      }
+    }
     let echo = state.echo
     if (echo && echoBaseline) {
       // Any new user message clears the echo (Pi may normalize the text).
@@ -306,6 +322,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     // Bridges that report catalog_revision (agy) change commands and modes live.
     if (state.catalog && current && snap.catalog_revision !== current.catalog_revision && !catalogAbort) { catalogAttemptedInstance = null; loadCatalog() }
     else if (snap.capabilities && !state.catalog && !catalogAbort && catalogAttemptedInstance!==snap.instance) loadCatalog()
+    if (finishedExpanded.length) loadToolOutputs(finishedExpanded, { force: true })
 
     return true
   }
@@ -325,6 +342,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     q.set('instance', state.binding.instance)
     q.set('delta', '1')
     q.set('max_messages', '40')
+    q.set('tool_summary', '1')
     if (state.snapshot && state.snapshot.instance === state.binding.instance) {
       q.set('since_revision', String(state.snapshot.revision))
       q.set('since_session_id', state.binding.session_id)
@@ -452,6 +470,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     try {
       const q = baseQuery()
       q.set('max_messages', '40')
+      q.set('tool_summary', '1')
       const res = await fetchFn(`/api/pi-chat?${q}`, { credentials: 'same-origin', signal: controller.signal })
       if (res.status === 401) { onUnauthorized(); failure = 'Signed out' }
       else if (!res.ok) failure = `Chat discovery failed (${res.status})`
@@ -751,7 +770,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     // Start retaining the visible prefix before awaiting the page; streaming
     // may evict it while the request is in flight, or before a failed-page retry.
     olderMessages=persistedPrefix(mergeHistory(olderMessages,state.snapshot.messages))
-    const q=baseQuery();q.set('instance',binding.instance);q.set('limit','50');if(state.historyBefore)q.set('before',state.historyBefore)
+    const q=baseQuery();q.set('instance',binding.instance);q.set('limit','50');q.set('tool_summary','1');if(state.historyBefore)q.set('before',state.historyBefore)
     set({historyLoading:true,historyError:''});const deadline=setTimeout(()=>controller.abort(),8000)
     try {
       const response=await fetchFn(`/api/pi-chat/history?${q}`,{credentials:'same-origin',signal:controller.signal})
@@ -764,6 +783,59 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       set({messages,historyBefore:data.before||null,historyHasMore:!!data.has_more});seedPrompts(binding.session_id,messages,data.history_generation);return true
     }catch(error){if(!destroyed&&historyAbort===controller)set({historyError:error.message||'Could not load earlier messages.'});return false}
     finally{clearTimeout(deadline);if(historyAbort===controller){historyAbort=null;if(!destroyed)set({historyLoading:false})}}
+  }
+
+  async function loadToolOutputs(ids, { force = false } = {}) {
+    if (destroyed || !state.binding || !state.snapshot || !Array.isArray(ids) || !ids.length) return
+    const unique = [...new Set(ids.filter(id => typeof id === 'string' && id))]
+    for (const id of unique) expandedToolIds.add(id)
+    const toFetch = unique.filter(id => {
+      if (force) return true
+      const existing = state.toolOutputs[id]
+      return !existing || existing.status === 'error'
+    })
+    if (!toFetch.length) return
+    const binding = { ...state.binding }
+    const gen = state.snapshot.history_generation ?? 0
+    for (let i = 0; i < toFetch.length; i += 25) {
+      const batch = toFetch.slice(i, i + 25)
+      const loadingPatch = { ...state.toolOutputs }
+      for (const id of batch) loadingPatch[id] = { status: 'loading' }
+      set({ toolOutputs: loadingPatch })
+      const controller = new AbortController()
+      toolOutputAborts.add(controller)
+      const deadline = setTimeout(() => controller.abort(), 8000)
+      try {
+        const q = baseQuery()
+        q.set('instance', binding.instance)
+        for (const id of batch) q.append('message_id', id)
+        const res = await fetchFn(`/api/pi-chat/tool-output?${q}`, { credentials: 'same-origin', signal: controller.signal })
+        if (res.status === 401) { onUnauthorized(); throw new Error('Signed out') }
+        if (!res.ok) throw new Error('Could not load output')
+        const data = await res.json()
+        if (destroyed || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
+        if (data?.instance !== binding.instance || data?.session_id !== binding.session_id || (data?.history_generation ?? 0) !== gen) return
+        const next = { ...state.toolOutputs }
+        const outputs = data.outputs || {}
+        for (const id of batch) {
+          const item = outputs[id]
+          if (item && typeof item.text === 'string') {
+            next[id] = { status: 'ready', text: item.text, truncated: !!item.truncated, streaming: !!item.streaming }
+          } else {
+            next[id] = { status: 'error', error: 'Output unavailable' }
+          }
+        }
+        set({ toolOutputs: next })
+      } catch (err) {
+        if (destroyed || controller.signal.aborted || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
+        const next = { ...state.toolOutputs }
+        for (const id of batch) next[id] = { status: 'error', error: err?.message || 'Could not load output' }
+        set({ toolOutputs: next })
+      } finally {
+        clearTimeout(deadline)
+        toolOutputAborts.delete(controller)
+      }
+    }
   }
 
   // ---- public API ----------------------------------------------------------
@@ -797,7 +869,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     setPromptHistoryEnabled:enabled=>{if(!enabled&&promptNavigation)restorePromptDraft();promptHistory.setEnabled(enabled);resetPromptNavigation();refreshPromptHistory();return state.promptHistoryEnabled},
     send,
     stop,
-    loadCatalog, loadOlder,
+    loadCatalog, loadOlder, loadToolOutputs,
     loadImage:(messageId,index,retry=false)=>imageCache.load(messageId,index,retry),
     pinImage:key=>imageCache.pin(key),
     imageFailed:(key,url)=>imageCache.fail(key,url),
@@ -842,6 +914,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // offline. Fence their callbacks immediately; keep history and drafts.
       closeStream()
       cancelCatalog();historyAbort?.abort();historyAbort=null
+      for (const c of toolOutputAborts) c.abort()
+      toolOutputAborts.clear()
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()
@@ -871,6 +945,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // unchanged state responds with a tiny event: ready instead of resending.
       closeStream()
       cancelCatalog();historyAbort?.abort();historyAbort=null
+      for (const c of toolOutputAborts) c.abort()
+      toolOutputAborts.clear()
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()
@@ -894,6 +970,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       commandsInFlight.clear()
       closeStream()
       catalogAbort?.abort();catalogAbort=null;historyAbort?.abort();historyAbort=null
+      for (const c of toolOutputAborts) c.abort()
+      toolOutputAborts.clear()
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) { receiptAbort.abort(); receiptAbort = null }

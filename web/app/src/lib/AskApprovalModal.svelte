@@ -3,6 +3,7 @@
   import { approveAsk, denyAsk, listPendingAsks } from '../api.js'
 
   export let bootstrapPending = false
+  export let eventsConnected = false
   export let initialPending = null
   export let pushedPending = null
   let pending = []
@@ -128,7 +129,7 @@
         }
       }
     }
-    timer = setInterval(() => { if (!document.hidden) load() }, 60000)
+    timer = setInterval(() => { if (!document.hidden && !eventsConnected) load() }, 60000)
     document.addEventListener('visibilitychange', handleVisibilityChange)
   })
 

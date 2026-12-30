@@ -6,6 +6,7 @@
   import WindowTabs from '../lib/terminal/WindowTabs.svelte'
   import {listWorkerArtifacts} from './artifacts.js'
   import {WorkerClient,owner} from './worker.js'
+  import {prefetchGrant} from './grantCache.js'
   import {changeSession,sessionDetails} from './sidebar.js'
   import SessionStatusPanel from '../lib/terminal/SessionStatusPanel.svelte'
   let ChatViewComp = null, ArtifactPaneComp = null, TerminalComp = null
@@ -37,6 +38,7 @@
   $: legacy=id.startsWith('Boat~') && fault.includes('original Boat pilot')
   export let nextSession = null
   export let onSendNext = () => {}
+  $: if (nextSession?.online && nextSession?.name?.startsWith('~')) prefetchGrant(nextSession.name.slice(1))
   let opened=false
   let meta={}, statusOpen=false, pinPending=false, actionError=''
   function rowChanged({detail}) {

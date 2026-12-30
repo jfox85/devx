@@ -1,0 +1,85 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  prefetchGrant,
+  peekGrant,
+  consumeGrant,
+  evictGrant,
+  prefetchSessionOpen,
+  consumeSessionOpen,
+  clearGrantCache,
+} from './grantCache.js'
+
+test('grant cache deduplicates in-flight calls, expires entries, evicts on 401, and clears on signout', async () => {
+  clearGrantCache()
+  let calls = 0
+  const grantFn = async (_path, body) => {
+    calls++
+    return { origin: 'https://w.example', token: 'tok-' + calls, session: { name: body.ID }, expires: Date.now() / 1000 + 300 }
+  }
+  const [g1, g2] = await Promise.all([
+    prefetchGrant('mac~si_1', { grantFn }),
+    prefetchGrant('mac~si_1', { grantFn }),
+  ])
+  assert.equal(calls, 1)
+  assert.equal(g1.token, g2.token)
+  assert.equal(peekGrant('mac~si_1').token, 'tok-1')
+  assert.equal(consumeGrant('mac~si_1').token, 'tok-1')
+  assert.equal(peekGrant('mac~si_1'), null)
+
+  await prefetchGrant('mac~si_2', { grantFn })
+  evictGrant('mac~si_2')
+  assert.equal(peekGrant('mac~si_2'), null)
+
+  // Near-expiry grants are ignored.
+  await prefetchGrant('mac~si_3', { grantFn: async () => ({ origin: 'https://w.example', token: 'soon', expires: Date.now() / 1000 + 5 }) })
+  assert.equal(peekGrant('mac~si_3'), null)
+
+  await prefetchGrant('mac~si_4', { grantFn })
+  clearGrantCache()
+  assert.equal(peekGrant('mac~si_4'), null)
+})
+
+test('prefetchSessionOpen is single-use and enforces 5s TTL', async () => {
+  clearGrantCache()
+  let opens = 0
+  const grantFn = async () => ({ origin: 'https://w.example', token: 'tok', session: { name: 'tmux-slug' }, expires: Date.now() / 1000 + 300 })
+  const fetchFn = async (url, opts) => {
+    opens++
+    assert.equal(url, 'https://w.example/api/session/open')
+    const body = JSON.parse(opts.body)
+    assert.equal(body.name, 'tmux-slug')
+    assert.equal(body.tool_summary, true)
+    return Response.json({ protocol: 1, windows: [{ index: 0, name: 'pi', active: true }] })
+  }
+  await prefetchSessionOpen('mac~si_open', 'Pretty Display Name', { grantFn, fetchFn })
+  assert.equal(opens, 1)
+  const first = await consumeSessionOpen('mac~si_open')
+  assert.equal(first.protocol, 1)
+  assert.equal(consumeSessionOpen('mac~si_open'), null)
+
+  // 401 evicts cached grant and returns null.
+  const grant401 = async () => ({ origin: 'https://w.example', token: 'tok401', session: { name: 's401' }, expires: Date.now() / 1000 + 300 })
+  const res401 = await prefetchSessionOpen('mac~si_401', 's401', {
+    grantFn: grant401,
+    fetchFn: async () => new Response('', { status: 401 }),
+  })
+  assert.equal(res401, null)
+  assert.equal(peekGrant('mac~si_401'), null)
+
+  // TTL expiry drops stale entry.
+  const origNow = Date.now
+  try {
+    let t = 1_000_000
+    Date.now = () => t
+    await prefetchSessionOpen('mac~si_ttl', 'alpha', {
+      grantFn: async () => ({ origin: 'https://w.example', token: 'tok', expires: t / 1000 + 300 }),
+      fetchFn,
+    })
+    t += 6000
+    assert.equal(consumeSessionOpen('mac~si_ttl'), null)
+  } finally {
+    Date.now = origNow
+    clearGrantCache()
+  }
+})

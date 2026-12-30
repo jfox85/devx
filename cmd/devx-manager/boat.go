@@ -131,6 +131,12 @@ func (p *pilotServer) boats(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "check Boat status", 503)
 		return
 	}
+	if action == "state" {
+		writePilotJSONWithETag(w, r, rows)
+		return
+	}
+	p.emitEvent("boats", "state")
+	p.emitEvent("directory", "boats")
 	result(w, rows)
 }
 

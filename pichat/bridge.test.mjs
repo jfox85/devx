@@ -794,3 +794,19 @@ test('waitForChange returns immediately when stale, wakes on revision bump, time
   clearTimeout(keepAlive);
  }
 });
+
+test('toolOutputs returns matching bounded tool entries from history and live',t=>{
+ const f=fixture(t);
+ f.chat.history.push({id:'tool:h1',role:'tool',name:'bash',text:'x'.repeat(9000)});
+ f.chat.history.push({id:'u1',role:'user',text:'hi'});
+ f.chat.live.push({id:'tool:l1',role:'tool',name:'read',text:'partial',streaming:true});
+ const res=f.chat.toolOutputs(['tool:h1','tool:l1','u1','tool:missing']);
+ assert.equal(res.instance,f.chat.instance);
+ assert.equal(res.session_id,f.chat.sessionId);
+ assert.equal(res.history_generation,f.chat.historyGeneration);
+ assert.equal(res.outputs['tool:h1'].truncated,true);
+ assert.equal(res.outputs['tool:h1'].text.length,8192);
+ assert.deepEqual(res.outputs['tool:l1'],{text:'partial',streaming:true});
+ assert.equal(res.outputs['u1'],undefined);
+ assert.equal(res.outputs['tool:missing'],undefined);
+});

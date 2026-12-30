@@ -1,4 +1,5 @@
 import {owner} from './worker.js'
+import {pilotEventsConnected} from './events.js'
 
 function createStore(initial) {
   let value = initial
@@ -23,6 +24,7 @@ export const boatsLoadedStore = createStore(false)
 let boatSubscribers = 0
 let boatTimer = null
 let boatPollPending = false
+let lastBoatRefresh = 0
 
 export function seedBoats(rows) {
   if (Array.isArray(rows)) {
@@ -35,6 +37,7 @@ export function seedBoats(rows) {
 export async function refreshBoats() {
   if (boatPollPending || (typeof document !== 'undefined' && document.hidden)) return
   boatPollPending = true
+  lastBoatRefresh = Date.now()
   try {
     const rows = await owner('boat/state')
     leasesStore.set(rows)
@@ -57,8 +60,12 @@ function handleBoatsVisibility() {
 export function startBoatPolling(intervalMs = 10000) {
   boatSubscribers++
   if (boatSubscribers === 1) {
-    boatTimer = setInterval(refreshBoats, intervalMs)
+    boatTimer = setInterval(() => {
+      if (pilotEventsConnected.get() && Date.now() - lastBoatRefresh < 60000) return
+      refreshBoats()
+    }, intervalMs)
     window.addEventListener('devx:boats', refreshBoats)
+    window.addEventListener('devx:pilot-boats', refreshBoats)
     document.addEventListener('visibilitychange', handleBoatsVisibility)
   }
   return () => {
@@ -67,6 +74,7 @@ export function startBoatPolling(intervalMs = 10000) {
       clearInterval(boatTimer)
       boatTimer = null
       window.removeEventListener('devx:boats', refreshBoats)
+      window.removeEventListener('devx:pilot-boats', refreshBoats)
       document.removeEventListener('visibilitychange', handleBoatsVisibility)
     }
   }

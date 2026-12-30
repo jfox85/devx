@@ -168,6 +168,9 @@ func canAppendLastMessage(prev, next []piChatMessage) bool {
 	}
 	prevLast := prev[n-1]
 	nextLast := next[n-1]
+	if prevLast.TextOmitted || nextLast.TextOmitted || prevLast.TextBytes != nextLast.TextBytes {
+		return false
+	}
 	return prevLast.ID == nextLast.ID &&
 		prevLast.Role == nextLast.Role &&
 		prevLast.Name == nextLast.Name &&

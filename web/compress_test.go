@@ -55,13 +55,22 @@ func TestGzipMiddlewareCompressesEligibleAndSkipsExcluded(t *testing.T) {
 		t.Fatalf("expected smaller gzipped body: gz=%d raw=%d", w.Body.Len(), len(largeJSON))
 	}
 
-	// q=0 rejects gzip.
+	// gzip q=0 with br -> Brotli compressed.
 	req = httptest.NewRequest(http.MethodGet, "/json", nil)
 	req.Header.Set("Accept-Encoding", "gzip;q=0, br")
 	w = httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
+	if w.Header().Get("Content-Encoding") != "br" {
+		t.Fatalf("expected br body for gzip;q=0, br, got enc=%q", w.Header().Get("Content-Encoding"))
+	}
+
+	// Both gzip and br rejected -> uncompressed.
+	req = httptest.NewRequest(http.MethodGet, "/json", nil)
+	req.Header.Set("Accept-Encoding", "gzip;q=0, br;q=0")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
 	if w.Header().Get("Content-Encoding") != "" || w.Body.String() != largeJSON {
-		t.Fatalf("expected uncompressed body for gzip;q=0, got enc=%q", w.Header().Get("Content-Encoding"))
+		t.Fatalf("expected uncompressed body for gzip;q=0, br;q=0, got enc=%q", w.Header().Get("Content-Encoding"))
 	}
 
 	// SSE never compressed.

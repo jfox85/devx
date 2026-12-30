@@ -55,13 +55,14 @@ export async function getBootstrap() {
   }
 }
 
-export async function openSession(sessionName, { preferredWindow = null, maxMessages = 40, ackAttention = false, includeArtifacts = true, includeCapabilities = true, signal } = {}) {
+export async function openSession(sessionName, { preferredWindow = null, maxMessages = 40, ackAttention = false, includeArtifacts = true, includeCapabilities = true, toolSummary = true, signal } = {}) {
   const body = { name: sessionName }
   if (preferredWindow != null && !Number.isNaN(preferredWindow)) body.preferred_window = Number(preferredWindow)
   if (maxMessages) body.max_messages = Number(maxMessages)
   if (ackAttention) body.ack_attention = true
   if (includeArtifacts) body.include_artifacts = true
   if (includeCapabilities) body.include_capabilities = true
+  if (toolSummary) body.tool_summary = true
   const res = await apiFetch('/sessions/open', { method: 'POST', body: JSON.stringify(body), signal })
   if (!res.ok) return null
   const data = await res.json().catch(() => null)
@@ -684,12 +685,32 @@ export function isLoggedIn() {
 
 // subscribeToEvents opens an SSE connection to /api/events and registers
 // handlers for each named event type in the handlers map.
-// Example: subscribeToEvents({ show: fn, flag: fn })
+// Example: subscribeToEvents({ show: fn, flag: fn }, { sinceId, sinceEpoch, onOpen, onError, onMeta })
 // Returns a cleanup function that closes the connection.
-export function subscribeToEvents(handlers) {
-  const es = new EventSource('/api/events', { withCredentials: true })
+export function subscribeToEvents(handlers, options = {}) {
+  const params = new URLSearchParams()
+  if (options.sinceId != null && Number.isInteger(options.sinceId) && options.sinceId >= 0) {
+    params.set('since_id', String(options.sinceId))
+  }
+  if (options.sinceEpoch) {
+    params.set('since_epoch', String(options.sinceEpoch))
+  }
+  const url = params.size ? '/api/events?' + params.toString() : '/api/events'
+  const es = new EventSource(url, { withCredentials: true })
+  es.onopen = () => options.onOpen?.()
+  es.onerror = () => options.onError?.()
+  es.addEventListener('ready', (e) => {
+    try {
+      const meta = JSON.parse(e.data)
+      if (meta && typeof meta === 'object') options.onMeta?.(meta)
+    } catch { /* ignore malformed ready metadata */ }
+    options.onOpen?.()
+  })
   for (const [event, fn] of Object.entries(handlers)) {
     es.addEventListener(event, (e) => {
+      if (typeof e?.lastEventId === 'string' && /^\d+$/.test(e.lastEventId)) {
+        options.onMeta?.({ seq: Number(e.lastEventId) })
+      }
       try {
         fn(JSON.parse(e.data))
       } catch { /* ignore malformed events */ }
@@ -699,10 +720,13 @@ export function subscribeToEvents(handlers) {
 }
 
 
-export async function getPiChat(sessionName, windowIndex, { signal, probe = false, maxMessages = 40 } = {}) {
+export async function getPiChat(sessionName, windowIndex, { signal, probe = false, maxMessages = 40, toolSummary = true } = {}) {
   const params = new URLSearchParams({ name: sessionName, window: String(windowIndex) })
   if (probe) params.set('probe', '1')
-  else if (maxMessages) params.set('max_messages', String(maxMessages))
+  else {
+    if (maxMessages) params.set('max_messages', String(maxMessages))
+    if (toolSummary) params.set('tool_summary', '1')
+  }
   const res = await apiFetch('/pi-chat?' + params, { signal })
   await requireOK(res, 'Could not discover Pi Chat')
   return res.json()

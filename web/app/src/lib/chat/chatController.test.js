@@ -74,6 +74,7 @@ describe('createPiChatController — discovery and streaming', () => {
       instance: 'inst-1',
       delta: '1',
       max_messages: '40',
+      tool_summary: '1',
       since_revision: '1',
       since_session_id: 'pi-s1',
     })
@@ -91,7 +92,7 @@ describe('createPiChatController — discovery and streaming', () => {
     t.controller.start()
     await flush()
     expect(t.fetchFn.calls[0].path).toBe('/api/pi-chat')
-    expect(t.fetchFn.calls[0].query).toEqual({ name: 'alpha', window: '0', max_messages: '40' })
+    expect(t.fetchFn.calls[0].query).toEqual({ name: 'alpha', window: '0', max_messages: '40', tool_summary: '1' })
     expect(t.ES.open()).toHaveLength(1)
   })
 
@@ -660,5 +661,47 @@ describe('createPiChatController — delta streaming and fast wake', () => {
     expect(t.ES.instances).toHaveLength(2)
     const u = new URL(t.ES.instances[1].url, 'http://x')
     expect(u.searchParams.get('since_revision')).toBe('7')
+    expect(u.searchParams.get('tool_summary')).toBe('1')
+  })
+
+  it('loads summarized tool outputs on demand and refetches when streaming completes', async () => {
+    const requested = []
+    let call = 0
+    const t = setup({
+      initial: available(snapshot({
+        revision: 1,
+        history_generation: 3,
+        messages: [{ id: 'tool:1', role: 'tool', name: 'bash', text: 'line1', text_omitted: true, text_bytes: 500, streaming: true }],
+      })),
+      handler: (req) => {
+        if (req.path.startsWith('/api/pi-chat/tool-output')) {
+          requested.push(req.path)
+          call++
+          return json({
+            instance: BINDING.instance,
+            session_id: BINDING.session_id,
+            history_generation: 3,
+            outputs: {
+              'tool:1': { text: call === 1 ? 'partial-full' : 'final-full', streaming: call === 1 },
+            },
+          })
+        }
+        return json(available(snapshot({ revision: 1, history_generation: 3 })))
+      },
+    })
+    t.controller.start()
+    await t.controller.loadToolOutputs(['tool:1'])
+    expect(t.state.toolOutputs['tool:1']).toEqual({ status: 'ready', text: 'partial-full', truncated: false, streaming: true })
+    expect(requested).toHaveLength(1)
+
+    // Streaming finishes -> controller automatically refetches final output once.
+    t.ES.instances[0].emit('snapshot', snapshot({
+      revision: 2,
+      history_generation: 3,
+      messages: [{ id: 'tool:1', role: 'tool', name: 'bash', text: 'line1\nline2', text_omitted: true, text_bytes: 900, streaming: false }],
+    }))
+    await flush()
+    expect(requested).toHaveLength(2)
+    expect(t.state.toolOutputs['tool:1']).toEqual({ status: 'ready', text: 'final-full', truncated: false, streaming: false })
   })
 })

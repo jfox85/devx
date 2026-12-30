@@ -718,3 +718,78 @@ it('recovers only a matching worker draft with an explicit warning and no automa
   expect(match.fetchFn.calls.filter(c => c.method==='POST')).toHaveLength(0)
   expect(managedPrompts.get(key)).toBe('')
 })
+
+it('fetches full tool output lazily when a summarized tool group opens', async () => {
+  const m = render({
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({
+        revision: 2,
+        history_generation: 0,
+        messages: [
+          { id: 'tool:big', role: 'tool', name: 'bash', text: 'preview line', text_omitted: true, text_bytes: 2048 },
+        ],
+      }),
+    },
+  }, req => {
+    if (req.path.startsWith('/api/pi-chat/tool-output')) {
+      return json({
+        instance: BINDING.instance,
+        session_id: BINDING.session_id,
+        history_generation: 0,
+        outputs: { 'tool:big': { text: 'full expanded output body' } },
+      })
+    }
+    return json({ available: true, binding: BINDING, snapshot: snapshot() })
+  })
+  await flush()
+  expect(m.fetchFn.calls.filter(c => c.path.startsWith('/api/pi-chat/tool-output'))).toHaveLength(0)
+  const details = m.target.querySelector('details')
+  details.open = true
+  details.dispatchEvent(new Event('toggle'))
+  await flush()
+  expect(m.fetchFn.calls.filter(c => c.path.startsWith('/api/pi-chat/tool-output'))).toHaveLength(1)
+  expect(m.target.textContent).toContain('full expanded output body')
+  expect(m.target.textContent).toContain('2.0 KB')
+})
+
+it('does not poll artifacts periodically and refreshes on focus and managed turn completion', async () => {
+  vi.useFakeTimers()
+  try {
+    let artifactCalls = 0
+    const m = render({
+      initialArtifacts: [],
+      deps: {
+        managed: true,
+        listArtifacts: async () => {
+          artifactCalls++
+          return []
+        },
+      },
+      initial: {
+        available: true,
+        binding: BINDING,
+        snapshot: snapshot({ revision: 1, state: 'running', messages: [] }),
+      },
+    })
+    await flush()
+    expect(artifactCalls).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flush()
+    expect(artifactCalls).toBe(0)
+
+    // Focus wakes refresh once.
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(artifactCalls).toBe(1)
+
+    // Managed turn completion (running -> idle) refreshes once.
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 2, state: 'idle', messages: [] }))
+    await flush()
+    expect(artifactCalls).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})

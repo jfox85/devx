@@ -60,11 +60,16 @@
   let flashSession = null
   let artifactEvent = null
   let artifactEventNonce = 0
+  let windowEvent = null
+  let windowEventNonce = 0
   let pushedPendingAsks = null
   let askEventNonce = 0
   let shareToken = new URLSearchParams(window.location.search).get('share') || ''
 
   let unsubscribeSSE
+  let lastEventsEpoch = ''
+  let lastEventsSeq = null
+  let eventsConnected = false
   let switcherOpen = false
 
   // Provider usage widget: App owns the fetched state so the strip
@@ -198,6 +203,7 @@
   function closeEventsSSE() {
     unsubscribeSSE?.()
     unsubscribeSSE = null
+    eventsConnected = false
   }
   function openEventsSSE() {
     clearTimeout(unloadEventsTimer)
@@ -235,6 +241,20 @@
         if (Array.isArray(event?.requests)) {
           pushedPendingAsks = { requests: event.requests, nonce: ++askEventNonce }
         }
+      },
+      windows: (event) => {
+        if (activeSession?.name === event?.session) {
+          windowEvent = { ...event, nonce: ++windowEventNonce }
+        }
+      },
+    }, {
+      sinceId: lastEventsSeq,
+      sinceEpoch: lastEventsEpoch,
+      onOpen: () => { eventsConnected = true },
+      onError: () => { eventsConnected = false },
+      onMeta: ({ epoch, seq }) => {
+        if (epoch) lastEventsEpoch = epoch
+        if (Number.isInteger(seq) && seq >= 0) lastEventsSeq = seq
       },
     })
   }
@@ -501,7 +521,7 @@
 {:else}
   <Workspace detailOpen={view === 'terminal' && !!activeSession}>
     <SessionList slot="sidebar" {workerID} {directoryEnabled} {bootstrapPending} initialLoad={bootstrapSessions} initialDirectory={bootstrapSessions?.directory || null} onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
-    <Terminal slot="detail" {workerID} {artifactTriggerKey} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession?.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onAttentionAcknowledged={() => { sessionRefreshTrigger++ }} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
+    <Terminal slot="detail" {workerID} {artifactTriggerKey} {eventsConnected} {windowEvent} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession?.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onAttentionAcknowledged={() => { sessionRefreshTrigger++ }} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
 
     <!-- Remote show toast: triggered by devx show <path> from the CLI -->
     {#if remoteShow}
@@ -528,7 +548,7 @@
       <svelte:component this={ShareTargetComp} token={shareToken} onCancel={clearShareToken} onCreated={handleShareCreated} />
     {/if}
 
-    <AskApprovalModal {bootstrapPending} initialPending={bootstrapPendingAsks} pushedPending={pushedPendingAsks} />
+    <AskApprovalModal {bootstrapPending} {eventsConnected} initialPending={bootstrapPendingAsks} pushedPending={pushedPendingAsks} />
 
     {#if usageEnabled && usageModalOpen && UsageDetailModalComp}
       <svelte:component this={UsageDetailModalComp} {usage} {usageDashboardURL} onUsageUpdate={(fresh) => usage = fresh} onClose={() => usageModalOpen = false} />

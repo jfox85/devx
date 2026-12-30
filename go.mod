@@ -5,6 +5,7 @@ go 1.25.0
 toolchain go1.26.9
 
 require (
+	github.com/andybalholm/brotli v1.3.0
 	github.com/blang/semver v3.5.1+incompatible
 	github.com/charmbracelet/bubbles v0.21.0
 	github.com/charmbracelet/bubbletea v1.3.7

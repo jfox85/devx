@@ -1,6 +1,7 @@
 <script>
   import {onMount} from 'svelte'
   import {owner} from './worker.js'
+  import {pilotEventsConnected} from './events.js'
   import {label,deadline,stage,jobStatus,leasesStore,boatsLoadedStore,boatsErrorStore,refreshBoats,seedBoats,startBoatPolling} from './boat.js'
   export let overview=false
   export let onReady=()=>{}
@@ -22,13 +23,14 @@
     if(lease)confirm(lease,'stop',true)
   }
   export let active=''
-  let selected=null, busy=false, dialog, overviewError='', overviewPending=false
+  let selected=null, busy=false, dialog, overviewError='', overviewPending=false, lastOverviewAt=0
   $: leases = $leasesStore
   $: loaded = $boatsLoadedStore
   $: error = overviewError || $boatsErrorStore
   async function updateOverview(){
     if(!overview || overviewPending || document.hidden)return
     overviewPending=true
+    lastOverviewAt=Date.now()
     try {
       await refreshBoats()
       jobs=await owner('boat/jobs')
@@ -62,7 +64,11 @@
     let timer=null
     if(overview){
       updateOverview()
-      timer=setInterval(updateOverview,3500)
+      timer=setInterval(()=>{
+        if (pilotEventsConnected.get() && Date.now() - lastOverviewAt < 10000) return
+        updateOverview()
+      },3500)
+      window.addEventListener('devx:pilot-boats',updateOverview)
       document.addEventListener('visibilitychange',updateOverview)
     } else if (!loaded) {
       refreshBoats()
@@ -71,7 +77,10 @@
       stopPoll()
       clearInterval(timer)
       window.removeEventListener('devx:empty-boat',lastRemoved)
-      if(overview) document.removeEventListener('visibilitychange',updateOverview)
+      if(overview){
+        window.removeEventListener('devx:pilot-boats',updateOverview)
+        document.removeEventListener('visibilitychange',updateOverview)
+      }
     }
   })
 </script>

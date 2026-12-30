@@ -8,6 +8,8 @@
   import {sidebarActions} from './sidebar.js'
   import {managedStart} from './start.js'
   import {owner} from './worker.js'
+  import {pilotEvents} from './events.js'
+  import {prefetchGrant, prefetchSessionOpen, clearGrantCache} from './grantCache.js'
   let ProbeComp = null, SessionComp = null
   let probePromise, sessionPromise
   let probeLoadError = false, sessionLoadError = false
@@ -40,9 +42,30 @@
       location.hash='#session='+job.Session
     }
   }
-  let directoryRows=[], locationFilter=''
+  let directoryRows=[], locationFilter='', idlePrefetched=false
   let queue=[], answered={}, notice=''
-  function loaded(rows){queue=managedQueue(rows)}
+  function loaded(rows){
+    queue=managedQueue(rows)
+    if (loggedIn && !idlePrefetched && rows?.length) {
+      idlePrefetched = true
+      const runIdle = () => {
+        if (!loggedIn || document.hidden) return
+        ensureSession()
+        import('../lib/chat/ChatView.svelte').catch(() => {})
+        if (navigator.connection?.saveData) return
+        const top = rows.find(r => r.online && r.name?.startsWith('~') && r.name !== '~' + id)
+        if (top) prefetchGrant(top.name.slice(1))
+      }
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(runIdle)
+      else setTimeout(runIdle, 1500)
+    }
+  }
+  function handlePrewarm(session, immediate) {
+    if (!session?.remote || !session.online || !session.name?.startsWith('~')) return
+    const sid = session.name.slice(1)
+    if (immediate) prefetchSessionOpen(sid, session.display_name)
+    else prefetchGrant(sid)
+  }
   $: active=id?'~'+id:null
   $: nextSession=nextWaiting(queue,answered,active)
   function sendNext(from) {
@@ -55,7 +78,9 @@
     if(result.next)location.hash=result.next.href
   }
   const route=()=>{hash=location.hash;if(hash!=='#boats')follow=''}
-  const signedOut=()=>{loggedIn=false;queue=[];answered={};notice=''}
+  const signedOut=()=>{loggedIn=false;idlePrefetched=false;queue=[];answered={};notice='';pilotEvents.stop();clearGrantCache()}
+  $: if (loggedIn) pilotEvents.start()
+  else pilotEvents.stop()
   async function login(path){
     pending=true;error=''
     try{
@@ -83,7 +108,7 @@
   onMount(()=>{
     window.addEventListener('devx-signout',signedOut)
     login('me')
-    return ()=>window.removeEventListener('devx-signout',signedOut)
+    return ()=>{window.removeEventListener('devx-signout',signedOut);pilotEvents.stop()}
   })
   $: id=/^#session=([a-zA-Z0-9_-]+~si_[a-f0-9]{24})$/.exec(hash)?.[1]
 </script>
@@ -102,7 +127,7 @@
   <Workspace detailOpen={!!id || hash==='#check' || hash==='#boats'}>
     <svelte:fragment slot="sidebar">
       <div class="flex-1 min-h-0">
-        <SessionList {initialDirectory} bind:directoryRows bind:locationFilter onSessionsLoaded={loaded} {sidebarActions} onDeleteSession={()=>location.hash='#sessions'} {managedStart} pilot directoryOnly directoryEnabled activeSessionName={id ? '~'+id : null}/>
+        <SessionList {initialDirectory} bind:directoryRows bind:locationFilter onSessionsLoaded={loaded} onPrewarm={handlePrewarm} {sidebarActions} onDeleteSession={()=>location.hash='#sessions'} {managedStart} pilot directoryOnly directoryEnabled activeSessionName={id ? '~'+id : null}/>
       </div>
       {#if error}<p class="text-amber-300 p-2">{error}</p>{/if}
       <div class="max-h-36 overflow-auto"><BoatLeases primary {directoryRows} onSelect={worker=>{locationFilter=worker}}/></div>

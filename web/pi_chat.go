@@ -69,10 +69,12 @@ type piChatMessage struct {
 	// ErrorMessage is Pi's error for a failed reply; Text may be a partial reply.
 	ErrorMessage string `json:"error_message,omitempty"`
 	// Notice marks a command result or extension message, not a model reply.
-	Notice    bool   `json:"notice,omitempty"`
-	Streaming bool   `json:"streaming,omitempty"`
-	Timestamp string `json:"timestamp,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
+	Notice      bool   `json:"notice,omitempty"`
+	Streaming   bool   `json:"streaming,omitempty"`
+	Timestamp   string `json:"timestamp,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
+	TextOmitted bool   `json:"text_omitted,omitempty"`
+	TextBytes   int    `json:"text_bytes,omitempty"`
 }
 type piChatWaiting struct {
 	ID          string   `json:"id,omitempty"`
@@ -215,6 +217,7 @@ func registerPiChatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/pi-chat/file", handlePiChatFile)
 	mux.HandleFunc("GET /api/pi-chat/capabilities", handlePiChatCapabilities)
 	mux.HandleFunc("GET /api/pi-chat/history", handlePiChatHistory)
+	mux.HandleFunc("GET /api/pi-chat/tool-output", handlePiChatToolOutput)
 	mux.HandleFunc("GET /api/pi-chat", handlePiChatDiscovery)
 	mux.HandleFunc("GET /api/pi-chat/events", handlePiChatEvents)
 	mux.HandleFunc("POST /api/pi-chat/commands", handlePiChatCommand)
@@ -535,6 +538,9 @@ func handlePiChatDiscovery(w http.ResponseWriter, r *http.Request) {
 	if maxMessages := parsePiChatMaxMessages(r.URL.Query().Get("max_messages")); maxMessages > 0 {
 		snapshot = trimSnapshotMessages(snapshot, maxMessages)
 	}
+	if r.URL.Query().Get("tool_summary") == "1" {
+		snapshot = summarizeToolMessages(snapshot)
+	}
 	writeJSON(w, 200, map[string]any{"available": true, "binding": conn.binding, "snapshot": snapshot})
 }
 func handlePiChatCommand(w http.ResponseWriter, r *http.Request) {
@@ -635,6 +641,7 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 	sinceRev, hasSinceRev := parseSinceRevision(r, instance)
 	sinceSessionID := r.URL.Query().Get("since_session_id")
 	useDelta := r.URL.Query().Get("delta") == "1"
+	useToolSummary := r.URL.Query().Get("tool_summary") == "1"
 	maxMessages := parsePiChatMaxMessages(r.URL.Query().Get("max_messages"))
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -652,6 +659,9 @@ func handlePiChatEvents(w http.ResponseWriter, r *http.Request) {
 	emitSnapshot := func(snapshot piChatSnapshot) bool {
 		if maxMessages > 0 {
 			snapshot = trimSnapshotMessages(snapshot, maxMessages)
+		}
+		if useToolSummary {
+			snapshot = summarizeToolMessages(snapshot)
 		}
 		if !sentInitial {
 			sentInitial = true

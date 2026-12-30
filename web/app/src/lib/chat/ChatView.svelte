@@ -63,9 +63,16 @@
   $: nextLabel = nextSession ? `Send, then open ${nextSession.display_name || nextSession.name}` : ''
   let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
   let lastChatArtifactNonce = null
+  let lastSnapState = null
   $: if (artifactEvent?.nonce && artifactEvent.nonce !== lastChatArtifactNonce && artifactEvent.session === sessionName) {
     lastChatArtifactNonce = artifactEvent.nonce
     refreshArtifacts()
+  }
+  $: if (deps.managed && snap?.state) {
+    if ((lastSnapState === 'running' || lastSnapState === 'waiting') && snap.state === 'idle') {
+      refreshArtifacts()
+    }
+    lastSnapState = snap.state
   }
   // Local files linked from a reply (file:///…), previewed through the chat
   // file endpoint. localViewer = {items, id} while that viewer is open.
@@ -83,7 +90,6 @@
   }
   function closeLocalFile(){if(!localViewer)return;localViewer=null;if(!artifactViewerID)onViewerClosed()}
   const artifactOrigin = typeof window !== 'undefined' ? window.location.origin : ''
-  let artifactTimer
   function artifactHref(raw) {
     try { return new URL(raw, artifactOrigin).href } catch { return raw || '' }
   }
@@ -613,8 +619,23 @@
   }
   function findMessage(id){
     const element=Array.from(listEl?.querySelectorAll('[data-message-id]')||[]).find(element=>element.dataset.messageId===id)
-    const details=element?.closest('details');if(details)details.open=true
+    const details=element?.closest('details')
+    if(details)details.open=true
+    const msg = s.messages.find(m => m && m.id === id)
+    if (msg?.role === 'tool' && msg.text_omitted) chat.loadToolOutputs([id])
     stickToBottom=false;searchOpen=false;element?.scrollIntoView({block:'center',behavior:'auto'});element?.focus()
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return ''
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(bytes >= 10240 ? 0 : 1)} KB`
+    return `${bytes} B`
+  }
+
+  function handleToolGroupToggle(group, event) {
+    if (!event?.currentTarget?.open) return
+    const ids = group.tools.filter(t => t.text_omitted).map(t => t.id)
+    if (ids.length) chat.loadToolOutputs(ids)
   }
 
   function toolSummary(group) {
@@ -666,7 +687,6 @@
   onMount(() => {
     chat.start()
     if (!Array.isArray(initialArtifacts)) refreshArtifacts()
-    artifactTimer = window.setInterval(refreshArtifacts, deps.managed ? 15000 : 30000)
     window.addEventListener('focus', wakeArtifacts)
     document.addEventListener('visibilitychange', wakeArtifacts)
     document.addEventListener('visibilitychange', handleVisibility)
@@ -689,7 +709,6 @@
 
   onDestroy(() => {
     disposed = true
-    clearInterval(artifactTimer)
     clearTimeout(hiddenSuspendTimer)
     clearTimeout(unloadResumeTimer)
     if (artifactViewerID || localViewer) onViewerClosed()
@@ -958,7 +977,7 @@
 
         {#each items as item (item.id)}
           {#if item.kind === 'tools'}
-            <details class="group rounded-xl border border-white/[0.05] bg-white/[0.02] text-[13px]">
+            <details class="group rounded-xl border border-white/[0.05] bg-white/[0.02] text-[13px]" on:toggle={(e) => handleToolGroupToggle(item, e)}>
               <summary class="flex items-center gap-2 px-3 py-2 min-h-[40px] cursor-pointer select-none text-gray-500 list-none [&::-webkit-details-marker]:hidden">
                 <span class="text-gray-600 transition-transform group-open:rotate-90" aria-hidden="true">▸</span>
                 <span class="truncate flex-1 min-w-0">{toolSummary(item)}</span>
@@ -967,14 +986,25 @@
               </summary>
               <div class="border-t border-white/[0.05] divide-y divide-white/[0.05]">
                 {#each item.tools as tool, ti (ti)}
+                  {@const loadedTool = tool.text_omitted ? s.toolOutputs?.[tool.id] : null}
+                  {@const toolBody = loadedTool?.status === 'ready' ? loadedTool.text : tool.text}
                   <div class="px-3 py-2.5" data-message-id={tool.id} tabindex="-1">
                     <div class="flex items-center gap-2 text-[12px] mb-1.5">
                       <span class="{tool.error ? 'text-red-400' : 'text-gray-400'}">{tool.name || 'tool'}</span>
                       {#if tool.error}<span class="text-red-400/80">error</span>{/if}
                       {#if tool.streaming}<span class="text-cyan-300/80 animate-pulse">running</span>{/if}
+                      {#if tool.text_omitted && tool.text_bytes}<span class="text-gray-500">{formatBytes(tool.text_bytes)}</span>{/if}
                     </div>
-                    {#if tool.text}
-                      <pre style="tab-size:8" class="font-mono max-h-48 overflow-auto whitespace-pre text-[12px] leading-[1.55] {tool.error ? 'text-red-300/90' : 'text-gray-400'}">{tool.text}</pre>
+                    {#if toolBody}
+                      <pre style="tab-size:8" class="font-mono max-h-48 overflow-auto whitespace-pre text-[12px] leading-[1.55] {tool.error ? 'text-red-300/90' : 'text-gray-400'}">{toolBody}</pre>
+                    {/if}
+                    {#if tool.text_omitted && loadedTool?.status === 'loading'}
+                      <p class="mt-1 text-[12px] text-gray-500" role="status">Loading full output…</p>
+                    {:else if tool.text_omitted && loadedTool?.status === 'error'}
+                      <p class="mt-1 flex items-center gap-2 text-[12px] text-amber-300">
+                        <span>{loadedTool.error || 'Could not load full output.'}</span>
+                        <button type="button" class="underline text-cyan-300" on:click={() => chat.loadToolOutputs([tool.id], { force: true })}>Retry</button>
+                      </p>
                     {/if}
                   </div>
                 {/each}

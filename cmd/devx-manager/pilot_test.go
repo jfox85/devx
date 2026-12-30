@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
@@ -281,5 +283,182 @@ func TestPilotBootstrapAndAssetCaching(t *testing.T) {
 	}
 	if body.Protocol != 1 || !body.Ok || body.Directory == nil || body.Boats == nil {
 		t.Fatalf("unexpected pilot bootstrap payload: %#v", body)
+	}
+	etag := brec.Header().Get("ETag")
+	if etag == "" || brec.Header().Get("Cache-Control") != "private, no-cache" {
+		t.Fatalf("expected ETag and private, no-cache on bootstrap, got etag=%q cc=%q", etag, brec.Header().Get("Cache-Control"))
+	}
+	br304 := httptest.NewRequest(http.MethodGet, "/pilot/api/bootstrap", nil)
+	br304.Header.Set("Tailscale-User-Login", owner)
+	br304.Header.Set("If-None-Match", etag)
+	br304.AddCookie(cookie)
+	brec304 := httptest.NewRecorder()
+	h.ServeHTTP(brec304, br304)
+	if brec304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 on matching bootstrap ETag, got %d", brec304.Code)
+	}
+}
+
+func TestPilotStaticCachingAndSSE(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("pilot.json must have private POSIX file modes")
+	}
+	const origin = "https://manager.example:8444"
+	const owner = "owner@example.org"
+	dir := t.TempDir()
+	_, key, _ := ed25519.GenerateKey(nil)
+	ep := managed.Endpoint{Origin: "https://mac.example:9443", Enrollment: "first"}
+	data, _ := json.Marshal(pilotConfig{Manager: origin, Owner: owner, Workers: map[string]managed.Endpoint{"mac": ep}, Seed: key.Seed()})
+	if err := os.WriteFile(filepath.Join(dir, "pilot.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	access := fleet.Access{ViewerToken: managed.Random(), Workers: []fleet.WorkerKey{{ID: "mac", Token: managed.Random()}}, Origins: map[string]string{"mac": "https://mac.example"}}
+	assets := fstest.MapFS{
+		"index.html":    {Data: []byte("<html></html>")},
+		"sw.js":         {Data: []byte("// sw")},
+		"nerd-font.css": {Data: []byte("@font-face{}")},
+		"assets/a.js":   {Data: []byte("export const a=1")},
+	}
+	dirAPI := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		result(w, directory.Page{Sessions: []directory.Session{}})
+	})
+	h, err := withPilot(dirAPI, access, dir, assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unhashed static CSS gets 24h cache + strong ETag + 304.
+	cw := httptest.NewRecorder()
+	h.ServeHTTP(cw, httptest.NewRequest(http.MethodGet, "/pilot/nerd-font.css?v=2", nil))
+	if cw.Code != http.StatusOK || cw.Header().Get("Cache-Control") != "public, max-age=86400" || cw.Header().Get("ETag") == "" {
+		t.Fatalf("unexpected nerd-font.css headers: code=%d %v", cw.Code, cw.Header())
+	}
+	c304Req := httptest.NewRequest(http.MethodGet, "/pilot/nerd-font.css?v=2", nil)
+	c304Req.Header.Set("If-None-Match", cw.Header().Get("ETag"))
+	c304 := httptest.NewRecorder()
+	h.ServeHTTP(c304, c304Req)
+	if c304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 on nerd-font.css ETag, got %d", c304.Code)
+	}
+
+	// sw.js stays no-store.
+	sw := httptest.NewRecorder()
+	h.ServeHTTP(sw, httptest.NewRequest(http.MethodGet, "/pilot/sw.js", nil))
+	if sw.Header().Get("Cache-Control") != "no-store" || sw.Header().Get("ETag") != "" {
+		t.Fatalf("expected no-store without ETag on sw.js, got %v", sw.Header())
+	}
+
+	// SSE /pilot/api/events requires login.
+	unauth := httptest.NewRequest(http.MethodGet, "/pilot/api/events", nil)
+	unauth.Header.Set("Tailscale-User-Login", owner)
+	urec := httptest.NewRecorder()
+	h.ServeHTTP(urec, unauth)
+	if urec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated pilot events, got %d", urec.Code)
+	}
+
+	// Login and subscribe.
+	lr := httptest.NewRequest(http.MethodPost, "/pilot/api/login", strings.NewReader(`{}`))
+	lr.Header.Set("Tailscale-User-Login", owner)
+	lr.Header.Set("Origin", origin)
+	lr.Header.Set("X-DevX-Pilot", "1")
+	lrec := httptest.NewRecorder()
+	h.ServeHTTP(lrec, lr)
+	cookie := lrec.Result().Cookies()[0]
+
+	ctx, cancel := context.WithCancel(context.Background())
+	evReq := httptest.NewRequest(http.MethodGet, "/pilot/api/events", nil).WithContext(ctx)
+	evReq.Header.Set("Tailscale-User-Login", owner)
+	evReq.AddCookie(cookie)
+	pr, pw := httptest.NewRecorder(), make(chan struct{})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	_ = pr
+	go func() {
+		defer close(pw)
+		clientReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/pilot/api/events", nil)
+		clientReq.Header.Set("Tailscale-User-Login", owner)
+		clientReq.AddCookie(cookie)
+		res, doErr := http.DefaultClient.Do(clientReq)
+		if doErr != nil {
+			return
+		}
+		defer res.Body.Close()
+		rd := bufio.NewReader(res.Body)
+		var events []string
+		for {
+			line, readErr := rd.ReadString('\n')
+			if readErr != nil {
+				break
+			}
+			if strings.HasPrefix(line, "event: ") {
+				events = append(events, strings.TrimSpace(strings.TrimPrefix(line, "event: ")))
+				if len(events) >= 2 {
+					break
+				}
+			}
+		}
+		if len(events) < 2 || events[0] != "ready" || events[1] != "directory" {
+			t.Errorf("unexpected SSE events: %v", events)
+		}
+	}()
+
+	// Wait briefly for subscription to register, then send 2 identical heartbeats (only first should emit).
+	time.Sleep(100 * time.Millisecond)
+	sendBeat := func() {
+		beat := httptest.NewRequest(http.MethodPost, "/pilot/heartbeat", strings.NewReader(`{"Version":1,"Enrollment":"first","Features":["chat","events","artifacts","probe"]}`))
+		beat.Header.Set("Authorization", "Bearer "+access.Workers[0].Token)
+		beat.Header.Set("X-DevX-Worker", "mac")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, beat)
+		if rec.Code != 200 {
+			t.Errorf("heartbeat code=%d", rec.Code)
+		}
+	}
+	sendBeat()
+	sendBeat()
+	select {
+	case <-pw:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pilot SSE heartbeat event")
+	}
+	cancel()
+
+	// Verify logout closes active SSE streams immediately.
+	evCtx2, evCancel2 := context.WithCancel(context.Background())
+	defer evCancel2()
+	closedCh := make(chan struct{})
+	go func() {
+		defer close(closedCh)
+		req2, _ := http.NewRequestWithContext(evCtx2, http.MethodGet, srv.URL+"/pilot/api/events", nil)
+		req2.Header.Set("Tailscale-User-Login", owner)
+		req2.AddCookie(cookie)
+		res, doErr := http.DefaultClient.Do(req2)
+		if doErr != nil {
+			return
+		}
+		defer res.Body.Close()
+		buf := make([]byte, 1024)
+		for {
+			if _, rErr := res.Body.Read(buf); rErr != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(100 * time.Millisecond)
+	loReq := httptest.NewRequest(http.MethodPost, "/pilot/api/logout", strings.NewReader(`{}`))
+	loReq.Header.Set("Tailscale-User-Login", owner)
+	loReq.Header.Set("Origin", origin)
+	loReq.Header.Set("X-DevX-Pilot", "1")
+	loReq.AddCookie(cookie)
+	loRec := httptest.NewRecorder()
+	h.ServeHTTP(loRec, loReq)
+	if loRec.Code != http.StatusOK {
+		t.Fatalf("logout code=%d", loRec.Code)
+	}
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected logout to close active pilot SSE stream")
 	}
 }

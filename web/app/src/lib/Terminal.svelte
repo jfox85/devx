@@ -61,6 +61,8 @@
   export let session
   export let workerID = ''
   export let artifactEvent = null
+  export let windowEvent = null
+  export let eventsConnected = false
   export let artifactTriggerKey = ''
   export let onAttentionAcknowledged = () => {}
   export let onBack
@@ -188,6 +190,11 @@
   let artifactSearchIndex = 0
   let selectedArtifactID = null
   let lastArtifactEventNonce = null
+  let lastWindowEventNonce = null
+  $: if (windowEvent?.nonce && windowEvent.nonce !== lastWindowEventNonce && windowEvent.session === session?.name) {
+    lastWindowEventNonce = windowEvent.nonce
+    loadWindows({ poll: true })
+  }
   let artifactOverlayMode = 'insert' // insert | open
   let focusedArtifactDismissed = false
   let pasteArtifactNonce = 0
@@ -405,7 +412,12 @@
     } catch { /* ignore cross-origin / not-yet-loaded */ }
   }
 
+  function handleWindowFocus() {
+    if (!document.hidden && session?.name) loadWindows({ poll: true })
+  }
+
   function handleVisibilityChange() {
+    if (!document.hidden && session?.name) loadWindows({ poll: true })
     if (chatActive || piDiscoveryPending) return
     if (document.hidden) {
       hiddenAt = Date.now()
@@ -1598,10 +1610,11 @@
         localArtifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
       }).catch(() => {}), 500)
     }
-    windowPollTimer = setInterval(() => { if (!document.hidden) loadWindows({ poll: true }) }, 3000)
+    windowPollTimer = setInterval(() => { if (!document.hidden && !eventsConnected) loadWindows({ poll: true }) }, 3000)
     // visualViewport fires on mobile when the address bar hides/shows or the
     // soft keyboard appears — more reliable than ResizeObserver alone.
     window.visualViewport?.addEventListener('resize', scheduleRefresh)
+    window.addEventListener('focus', handleWindowFocus)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     window.addEventListener('popstate', handlePopState)
     document.addEventListener('click', handleDocumentClick)
@@ -1625,6 +1638,7 @@
     clearTimeout(keyboardProxyFlushTimer)
     resizeObserver?.disconnect()
     window.visualViewport?.removeEventListener('resize', scheduleRefresh)
+    window.removeEventListener('focus', handleWindowFocus)
     document.removeEventListener('visibilitychange', handleVisibilityChange)
     window.removeEventListener('popstate', handlePopState)
     document.removeEventListener('click', handleDocumentClick)

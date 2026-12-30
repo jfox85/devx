@@ -124,6 +124,7 @@ var managedRoutes = map[string]http.HandlerFunc{
 	"GET /api/pi-chat/image":        handlePiChatImage,
 	"GET /api/pi-chat/capabilities": handlePiChatCapabilities,
 	"GET /api/pi-chat/history":      handlePiChatHistory,
+	"GET /api/pi-chat/tool-output":  handlePiChatToolOutput,
 	"GET /api/pi-chat/events":       handlePiChatEvents,
 	"GET /api/artifacts":            handleListArtifacts,
 	"GET /api/artifacts/file":       handleServeArtifactByID,
