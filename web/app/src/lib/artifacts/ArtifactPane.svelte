@@ -426,7 +426,8 @@
   function insertSelected() { if (selected) onInsert(selected.path || `.artifacts/${selected.file}`) }
   function handleDrop(e) { e.preventDefault(); dragOver = false; handleFiles(e.dataTransfer?.files) }
   function handlePaste(e) {
-    if (readOnlyList || textModalOpen) return
+    const target = e.target instanceof Element ? e.target : e.target?.parentElement
+    if (readOnlyList || viewerOpen || textModalOpen || target?.isContentEditable || target?.matches('input, textarea')) return
     const items = Array.from(e.clipboardData?.items || [])
     const files = items.filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean)
     if (files.length) { e.preventDefault(); handleFiles(files); return }
