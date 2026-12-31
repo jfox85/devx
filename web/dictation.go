@@ -164,9 +164,10 @@ type dictationDial struct {
 // it closes the late connection itself.
 func dialDictation(ctx context.Context, key string) <-chan dictationDial {
 	dialed := make(chan dictationDial)
+	url := dictationURL // read here: this goroutine can outlive a test that set it
 	go func() {
 		dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 10 * time.Second}
-		conn, resp, err := dialer.DialContext(ctx, dictationURL, http.Header{"Authorization": {"Bearer " + key}})
+		conn, resp, err := dialer.DialContext(ctx, url, http.Header{"Authorization": {"Bearer " + key}})
 		if err != nil && resp != nil {
 			err = fmt.Errorf("OpenAI answered %s", resp.Status)
 		}
