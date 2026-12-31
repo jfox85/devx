@@ -189,8 +189,9 @@ test('leaving the session with the panel open leaves no Back entry', async ({ pa
   await expect.poll(() => historyEntry(page)).toBe('artifact-panel')
   await page.getByRole('button', { name: 'Back to session list' }).click()
   await expect.poll(() => historyEntry(page)).toBeNull()
+  // By keyboard: a second click on the same row within 500ms means rename.
+  await page.getByRole('button', { name: /^Chat test/ }).press('Enter')
   // Quick taps settle on what is shown.
-  await page.getByRole('button', { name: /^Chat test/ }).click()
   for (let i = 0; i < 5; i++) await toggle.click()
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   await expect.poll(() => page.evaluate(() => history.state?.devxDepth ?? 0)).toBe(1)
