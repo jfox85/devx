@@ -1557,9 +1557,9 @@
       </div>
     {/if}
     {#if nextSession && s.canSend && !preparing && !dictating}
-      <div class="max-w-[44rem] mx-auto flex justify-end pt-1.5">
+      <div class="max-w-[44rem] mx-auto flex justify-end pt-2.5">
         <button type="button" on:click={() => submit(true)} aria-label={nextLabel} title={`${nextLabel} (Alt+Enter)`}
-          class="min-h-[44px] sm:min-h-0 max-w-full truncate px-3 sm:py-1 rounded-full border border-amber-500/30 text-[12px] text-amber-200 hover:text-amber-50 hover:border-amber-400/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{nextVerb} + next: {nextSession.display_name || nextSession.name}</button>
+          class="min-h-[44px] sm:min-h-0 max-w-full truncate px-3 sm:py-1 rounded-full border border-amber-400/60 bg-amber-400/10 text-[12px] text-amber-200 hover:text-amber-50 hover:border-amber-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{nextLabel}</button>
       </div>
     {/if}
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
