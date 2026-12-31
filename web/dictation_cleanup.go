@@ -90,7 +90,7 @@ var (
 	dictationMidSentence = regexp.MustCompile(`[a-z0-9,] ([A-Z][a-z]{2,})\b`)
 	// Any capitalised word: a name can stand only at the start of sentences.
 	dictationCapitalised = regexp.MustCompile(`\b[A-Z][a-z]{3,}\b`)
-	dictationCodeSpan    = regexp.MustCompile("`([A-Za-z][A-Za-z0-9._/-]{1,59})`")
+	dictationCodeSpan    = regexp.MustCompile("`([A-Za-z][A-Za-z0-9._/-]{0,58}[A-Za-z0-9])`")
 )
 
 // cleanDictationContext drops what looks like a credential, then bounds the

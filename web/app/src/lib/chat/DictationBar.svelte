@@ -61,10 +61,12 @@
     event.preventDefault()
     cancel()
   }
-  // While the words are on their way, plain keys do nothing: the page's own
-  // shortcuts could open another session.
+  // While the words are on their way, the keys that the session list acts on,
+  // with or without a modifier, do nothing: they could open another session.
   function waitingKeydown(event) {
-    if (['Escape', 'Tab'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return
+    if (['Escape', 'Tab'].includes(event.key)) return
+    const modified = event.altKey || event.ctrlKey || event.metaKey
+    if (modified && !['Enter', 'ArrowUp', 'ArrowDown', '/'].includes(event.key) && !(event.shiftKey && event.key.toLowerCase() === 'p')) return
     event.preventDefault()
     event.stopPropagation()
   }

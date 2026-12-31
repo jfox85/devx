@@ -362,8 +362,9 @@ describe('voice dictation', () => {
     const listen = event => seen.push(event.key)
     window.addEventListener('keydown', listen)
     for (const key of ['Enter', 'ArrowDown', 'u', '/', 'Escape', 'Tab']) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    for (const modifier of ['metaKey', 'ctrlKey', 'altKey']) for (const key of ['Enter', 'ArrowUp', '/', 'k']) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, [modifier]: true, bubbles: true, cancelable: true }))
     window.removeEventListener('keydown', listen)
-    expect(seen).toEqual(['Escape', 'Tab'])
+    expect(seen).toEqual(['Escape', 'Tab', 'k', 'k', 'k'])
   })
   it('offers to send at once only for words as spoken', async () => {
     globalThis.localStorage?.removeItem('devx_dictation_cleanup')
