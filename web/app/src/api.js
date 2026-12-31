@@ -244,6 +244,14 @@ export async function deleteSession(name) {
   if (!res.ok) throw new Error(`Failed to delete session: ${res.status}`)
 }
 
+// removeRemoteSessions takes offline sessions of other workers off this
+// machine's list. A row comes back if its worker reports again.
+export async function removeRemoteSessions(rows) {
+  const sessions = Object.fromEntries(rows.map(row => [row.name.slice(1), row.last_seen]))
+  const res = await apiFetch('/directory/remove', { method: 'POST', body: JSON.stringify({ sessions }) })
+  await requireOK(res, 'Failed to remove')
+}
+
 // getWorktreeRepair says what is left of a session whose worktree folder is
 // gone, or null when it has its worktree.
 export async function getWorktreeRepair(name) {
