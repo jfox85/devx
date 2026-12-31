@@ -29,7 +29,7 @@
   import { browserStorage, createPiChatController } from './chatController.js'
   import { createDraftStore } from './chatStorage.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
-  import { prepareAttachment } from './chatAttachments.js'
+  import { ATTACHMENT_LIMITS, prepareAttachment, validateAttachments } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
   import { isDesktop } from '../desktopBridge.js'
@@ -67,7 +67,7 @@
   /** The server has a key for voice dictation. */
   export let dictationEnabled = false
   $: nextLabel = nextSession ? `Send, then open ${nextSession.display_name || nextSession.name}` : ''
-  let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
+  let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false
   let lastChatArtifactNonce = null
   let lastSnapState = null
   let pendingArtifactRefresh = false
@@ -161,7 +161,6 @@
   export function closeViewer() {
     artifactViewerID = null
     localViewer = null
-    libraryCloseNonce++
     if (pendingArtifactRefresh && !disposed && document.visibilityState !== 'hidden') refreshArtifacts()
   }
   function closeChatArtifact() {
@@ -194,6 +193,39 @@
   let copyAttempt = 0
   let disposed = false
   let preparing = 0, attachmentInput, photoInput, cameraInput
+
+  // Capture the Pi destination before drawing, not after asynchronous encoding.
+  export function beginReview() {
+    const id = $chat.binding?.session_id
+    if (!id || !$chat.snapshot || $chat.snapshot.read_only || disposed) return null
+    const images = $chat.attachments.filter(f => f.kind === 'image')
+    const remaining = ATTACHMENT_LIMITS.imageTotal - images.reduce((sum, f) => sum + f.size, 0)
+    const reason = !$chat.snapshot.capabilities?.images ? 'This chat supports notes only.'
+      : images.length >= ATTACHMENT_LIMITS.count || remaining < 32768 ? 'Image limit reached. Remove a draft image to draw, or add a note only.' : ''
+    return {
+      images: !reason,
+      reason,
+      imageBudget: Math.min(remaining, ATTACHMENT_LIMITS.image),
+      async save(item, note, file) {
+        const attachment = file ? await prepareAttachment(file) : {id: crypto.randomUUID(), kind: 'note'}
+        if (disposed || $chat.binding?.session_id !== id || !$chat.snapshot || $chat.snapshot.read_only)
+          throw new Error('Chat changed. Reopen the artifact in the intended chat.')
+        if ($chat.pending) throw new Error('Wait for the previous send to finish.')
+        if (file && !$chat.snapshot.capabilities?.images) throw new Error('This chat no longer accepts images.')
+        const source = item.externalLibrary
+          ? `${item.id} (revision ${item.revision})`
+          : `.artifacts/${item.file} (ID ${item.id})`
+        attachment.name = item.title || item.file
+        attachment.review = { source, note }
+        const error = validateAttachments([...$chat.attachments, attachment])
+        if (error) throw new Error(error)
+        return chat.addAttachment(attachment)
+      },
+    }
+  }
+  $: reviewAction = !deps.managed && s.binding && snap && !snap.read_only ? beginReview : null
+  $: ordinaryFiles = s.attachments.filter(file => !file.review)
+  $: reviews = s.attachments.filter(file => file.review)
   let composerComposing=false
   function startComposerComposition(){composerComposing=true;tick().then(autoGrow)}
   function endComposerComposition(){composerComposing=false;tick().then(autoGrow)}
@@ -865,7 +897,7 @@
 {/snippet}
 
 {#snippet messageArtifactCards(text,user=false,streaming=false)}
-  {#if !deps.managed && !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
+  {#if !deps.managed && !user && !streaming}<LibraryGallery {text} onOpen={openLocalFile}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
   {@const files=!user && !streaming ? replyFiles(text) : []}
@@ -1336,7 +1368,21 @@
   {#if snap?.queue_error}<p role="alert" class="shrink-0 px-4 py-2 text-[13px] text-amber-200">{snap.queue_error}{isPi ? ' Check Terminal before repeating an uncertain message.' : ''}</p>{/if}
   {#if snap?.native_pending}<p class="shrink-0 px-4 py-2 text-[13px] text-gray-400">Pi also has pending input. Manage messages queued in Terminal there.</p>{/if}
   {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Redirect delivery ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'}</span><br />{queued.text}</p>{/each}</details>{/if}
-  {#if s.attachments.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each s.attachments as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
+  {#if reviews.length}
+    <div aria-label="Artifact notes" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">
+      {#each reviews as file (file.id)}
+        <div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] w-72 max-w-full">
+          {#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="Marked copy" class="w-14 h-16 object-contain" />{/if}
+          <label class="flex-1 min-w-0 py-1">
+            <span class="block truncate text-cyan-200" title={file.review.source}>{file.name}</span>
+            <textarea rows="2" class="block w-full bg-transparent" aria-label={'Note for '+file.name} placeholder="Add a note…" disabled={!!s.pending || !s.binding} value={file.review.note} on:input={e=>chat.editReview(file.id,e.currentTarget.value)} on:blur={()=>chat.flushDrafts()}></textarea>
+          </label>
+          <button type="button" aria-label={'Remove note for '+file.name} disabled={!!s.pending || !s.binding} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if ordinaryFiles.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each ordinaryFiles as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
   {#if paletteVisible}
     <div aria-label="{agentLabel} commands" class="shrink-0 px-3 py-2 border-t border-white/10 max-h-64 overflow-auto">
       <div class="flex items-center justify-between"><span class="text-[13px] text-gray-400">Commands · ↑↓ to browse · Tab to complete</span><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close commands" on:click={()=>{commandsOpen=false;paletteHidden=true}}>×</button></div>
@@ -1512,10 +1558,10 @@
 </section>
 
 {#if artifactViewerID && ArtifactViewerComp}
-  <svelte:component this={ArtifactViewerComp} {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
+  <svelte:component this={ArtifactViewerComp} {sessionName} beginReview={reviewAction} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
 {/if}
 {#if localViewer && ArtifactViewerComp}
-  <svelte:component this={ArtifactViewerComp} {sessionName} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
+  <svelte:component this={ArtifactViewerComp} {sessionName} beginReview={localViewer.items[0]?.externalLibrary ? reviewAction : null} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
 {/if}
 
 <style>

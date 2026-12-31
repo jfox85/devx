@@ -14,7 +14,7 @@
 const DRAFT_PREFIX = 'devx_pichat_draft_v1:'
 const PENDING_PREFIX = 'devx_pichat_pending_v1:'
 
-function guardedStorage(storage, logger) {
+function guardedStorage(storage, logger, retryQuota = false) {
   let ok = !!storage
   let warned = false
   function run(fn, fallback) {
@@ -22,7 +22,8 @@ function guardedStorage(storage, logger) {
     try {
       return fn()
     } catch (err) {
-      ok = false
+      // An attachment draft can shrink when the user removes an image.
+      if (!retryQuota || err?.name !== 'QuotaExceededError') ok = false
       if (!warned) {
         warned = true
         try { logger?.warn?.('pi chat: storage unavailable, using memory only', err) } catch { /* never throw */ }
@@ -143,7 +144,7 @@ export function createPendingStore({ storage = globalThis.sessionStorage, logger
 // Prepared attachments belong to a Pi draft, never a second upload queue.
 // Storage failure falls back to the same in-memory behavior as text drafts.
 export function createAttachmentStore({storage=globalThis.sessionStorage,logger=console}={}) {
- const store=guardedStorage(storage,logger),memory=new Map()
+ const store=guardedStorage(storage,logger,true),memory=new Map()
  const key=id=>'devx_pichat_attachments_v1:'+encodeURIComponent(id)
  return {
   get(id){if(!id)return [];if(memory.has(id))return memory.get(id);let value=[];try{value=JSON.parse(store.get(key(id))||'[]')}catch{};if(!Array.isArray(value))value=[];memory.set(id,value);return value},

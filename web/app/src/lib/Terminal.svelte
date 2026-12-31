@@ -1,6 +1,6 @@
 <!-- web/app/src/lib/Terminal.svelte -->
 <script>
-  import { onMount, onDestroy, tick } from 'svelte'
+  import { onMount, onDestroy, tick, setContext } from 'svelte'
   import { getActivePane, getPiChat, listWindows, openSession, getServerProtocol, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, markSessionSeen, getWorktreeRepair } from '../api.js'
   import SoftKeybar from './SoftKeybar.svelte'
   import ImageToast from './ImageToast.svelte'
@@ -832,6 +832,10 @@
     handleArtifactViewerOpened()
   }
 
+  // All three gallery entry points share this history entry. Let an unfinished
+  // review consume Back before closing the viewer beneath it.
+  const viewerBack = setContext('artifactViewerBack', { handle: null })
+
   function handleArtifactViewerOpened() {
     artifactViewerOpen = true
     pushModalHistory('artifact-viewer')
@@ -927,6 +931,8 @@
     historyTarget = null
     for (; closing > 0 && modalStack.length; closing--) {
       const type = modalStack[modalStack.length - 1]
+      // Keep this layer and its parents; syncHistory restores their entries.
+      if (type === 'artifact-viewer' && viewerBack.handle?.()) break
       modalStack = modalStack.slice(0, -1)
       closeLayer(type)
     }
@@ -1257,6 +1263,9 @@
         }
       }
       const active = wins.find(w => w.active)
+      // Keep the current chat mounted behind the modal. The next poll after
+      // closing it can follow an external tmux switch without losing marks.
+      if (poll && artifactViewerOpen && piChat) return
       // An externally selected window must not show the old pane's composer
       // while discovering the new pane, even if discovery fails or is delayed.
       if (piChat && active?.index !== piWindow) {
@@ -1990,7 +1999,7 @@
       <div class={phone ? 'absolute inset-x-0 top-11 bottom-0 z-30 bg-[#0b1020]' : 'min-h-0 min-w-0'} style={artifactPaneCSS}>
         {#if ArtifactPaneComp}
         {#key session.name}
-          <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
+          <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} beginReview={chatActive ? chatComponent?.beginReview : null} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
         {/key}
         {:else if artifactLoadError}
           <div class="p-6 text-center text-sm text-gray-400" role="alert">
@@ -2007,7 +2016,7 @@
   {#if artifactsIsVisible && artifactFullScreen && ArtifactPaneComp}
     <div class="fixed inset-0 z-[1000] bg-[#0b1020] border border-[#1e2d4a] shadow-2xl">
       {#key session.name}
-        <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={true} onToggleFullScreen={() => closeArtifactFullScreen()} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
+        <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} beginReview={chatActive ? chatComponent?.beginReview : null} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={true} onToggleFullScreen={() => closeArtifactFullScreen()} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
       {/key}
     </div>
   {/if}
