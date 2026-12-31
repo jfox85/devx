@@ -458,7 +458,7 @@
       // The project can follow from the new words, so let that settle first.
       await tick()
       promptEl?.setSelectionRange(next.caret, next.caret)
-      if (start && !loading && !preparing) { handleSubmit(true); return }
+      if (start && !loading && !preparing) handleSubmit(true)
     }
     await tick()
     // On a phone, focusing would raise the keyboard over the text to review.

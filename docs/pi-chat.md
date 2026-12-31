@@ -153,9 +153,9 @@ replace the composer. Then:
 - **■** finishes and puts the text in the draft at the caret, for review.
 - **×** or Esc discards the recording.
 
-Recording stops by itself after two minutes, or when the page is hidden, and the
-text goes to the draft. If a message cannot be sent when the transcript arrives,
-it also stays in the draft.
+Recording stops by itself after two minutes, when the page is hidden, or when
+you open another session, and the text goes to that conversation's draft. If a
+message cannot be sent when the transcript arrives, it also stays in the draft.
 
 The new session box has the same microphone. There **↑** finishes and starts the
 session, **■** puts the text in the prompt, and Esc discards only the recording.

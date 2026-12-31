@@ -7,13 +7,15 @@
   export let onDone
   export let sendLabel = 'send'
   export let canSend = true
+  /** Finish, rather than discard, a recording whose bar goes away. */
+  export let keepOnClose = false
   /** Test seam. */
   export let start = startDictation
 
   // Bars keep one size in pixels; a wider box shows more of them.
   const BAR = 2, PITCH = 4, HEIGHT = 32, HISTORY = 240
   let phase = 'starting', partial = '', levels = [], seconds = 0, width = 0
-  let sendAfter = false, session, timer, stopButton, cancelButton, preview
+  let sendAfter = false, session, timer, root, stopButton, cancelButton, preview
 
   $: bars = Math.min(HISTORY, Math.floor(width / PITCH))
   $: elapsed = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
@@ -26,6 +28,9 @@
   function keydown(event) {
     // Escape discards a recording, but not one already being transcribed.
     if (event.key !== 'Escape' || event.defaultPrevented || phase === 'transcribing') return
+    // A dialog over this bar has its own use for Escape, or its own recording.
+    const dialogs = [...document.querySelectorAll('[aria-modal="true"]')]
+    if (dialogs.length && !dialogs.some(dialog => dialog.contains(root))) return
     event.preventDefault()
     session.cancel()
   }
@@ -55,13 +60,14 @@
   onDestroy(() => {
     clearInterval(timer)
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility)
-    session?.cancel()
+    if (keepOnClose) session?.stop()
+    else session?.cancel()
   })
 </script>
 
 <svelte:window on:keydown={keydown} />
 
-<div class="dictation" role="group" aria-label="Voice dictation">
+<div bind:this={root} class="dictation" role="group" aria-label="Voice dictation">
   {#if partial}<div bind:this={preview} class="dictation-text" role="status" aria-label="Live transcript">{partial}</div>{/if}
   <div class="dictation-row">
     <button bind:this={cancelButton} type="button" class="dictation-button" aria-label="Cancel dictation" title="Cancel dictation (Esc)" on:click={() => session?.cancel()}>

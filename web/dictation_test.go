@@ -271,6 +271,7 @@ func TestDictationEndsWhenTheBrowserGoesQuiet(t *testing.T) {
 func TestDictationHidesOpenAIErrors(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // Windows
 	t.Setenv("DEVX_DICTATION_API_KEY", "sk-test")
 	scriptedOpenAI(t, func(conn *websocket.Conn) {
 		_ = conn.WriteJSON(map[string]any{"type": "error", "error": map[string]any{"code": "bad_key", "message": "private detail sk-test"}})

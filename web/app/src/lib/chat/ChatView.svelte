@@ -27,6 +27,7 @@
   import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { createPiChatController } from './chatController.js'
+  import { createDraftStore } from './chatStorage.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
@@ -467,8 +468,25 @@
     dictationSession = s.binding.session_id
     dictating = true
   }
+  // The owner opened another session before the transcript came. Never send it
+  // unseen: put it in its own conversation's draft, through the chat that has
+  // that conversation open by now, if any.
+  const DICTATED_EVENT = 'devx:dictated'
+  function keepDictation(text) {
+    const detail = { sessionId: dictationSession, text }
+    if (!window.dispatchEvent(new CustomEvent(DICTATED_EVENT, { detail, cancelable: true }))) return
+    const drafts = createDraftStore({ storage: deps.localStorage })
+    drafts.set(dictationSession, insertDictation(drafts.get(dictationSession), text).value)
+    drafts.flush()
+  }
+  function handleDictated(event) {
+    if (disposed || event.defaultPrevented || $chat.binding?.session_id !== event.detail?.sessionId) return
+    event.preventDefault()
+    chat.setDraft(insertDictation($chat.draft, event.detail.text).value)
+    tick().then(autoGrow)
+  }
   async function finishDictation(result, send) {
-    if (disposed) return
+    if (disposed) { if (result?.text) keepDictation(result.text); return }
     dictating = false
     if (result?.error) chat.showError(result.error)
     if (result?.text && $chat.binding?.session_id !== dictationSession) {
@@ -483,7 +501,7 @@
       autoGrow()
       inputEl?.setSelectionRange(next.caret, next.caret)
       // Anything that blocks sending leaves the text in the box.
-      if (send && $chat.canSend && !preparing) { submit(); return }
+      if (send && $chat.canSend && !preparing) submit()
     }
     await tick()
     // On a phone, focusing would raise the keyboard over the text to review.
@@ -837,7 +855,7 @@
   })
 </script>
 
-<svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
+<svelte:window on:devx:dictated={handleDictated} on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
 {#snippet artifactCard(artifact)}
   <button type="button" class="chat-artifact-card" title={artifactHref(artifact.linkURL || artifact.url)} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
@@ -1358,7 +1376,7 @@
     on:submit|preventDefault={() => submit()}
   >
     <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing} class:composer-voice={showMic} class:composer-dictating={dictating}>
-      {#if dictating}<DictationBar start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
+      {#if dictating}<DictationBar keepOnClose start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
       <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
       <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} on:focusin={()=>composerVisited=true} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}

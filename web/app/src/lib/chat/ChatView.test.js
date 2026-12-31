@@ -225,6 +225,38 @@ describe('voice dictation', () => {
     expect(m.posts()).toHaveLength(1)
     expect(m.posts()[0].body).toMatchObject({ action: 'send', text: 'Run the tests' })
     expect(byLabel(m.target, 'Voice dictation')).toBeNull()
+    expect(document.activeElement).toBe(byLabel(m.target, 'Message ' + label))
+  })
+  it('keeps words still being transcribed when another session is opened', async () => {
+    const localStorage = fakeStorage()
+    const leave = async text => {
+      const m = voice()
+      unmount(m.component); mounted = mounted.filter(item => item.component !== m.component)
+      const old = render({ dictationEnabled: true, deps: { localStorage, startDictation: callbacks => (old.session = { ...callbacks, stop: vi.fn(), cancel: vi.fn() }) } })
+      byLabel(old.target, 'Dictate message').click(); await flush()
+      old.session.onPhase('recording'); await flush()
+      byLabel(old.target, 'Finish and send').click()
+      unmount(old.component); mounted = mounted.filter(item => item.component !== old.component)
+      expect(old.session.cancel).not.toHaveBeenCalled()
+      return () => { old.session.onDone({ text }); return old.fetchFn.calls.filter(call => call.method === 'POST') }
+    }
+    // Nothing has the conversation open: the words wait in its draft.
+    const first = await leave('first words')
+    expect(first()).toHaveLength(0)
+    // It is open again by the time they come: they join its draft.
+    const second = await leave('second words')
+    const back = render({ deps: { localStorage } })
+    expect(byLabel(back.target, 'Message Pi').value).toBe('first words')
+    expect(second()).toHaveLength(0); await flush()
+    expect(byLabel(back.target, 'Message Pi').value).toBe('first words second words')
+  })
+  it('leaves Escape to a dialog opened over the recording', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    const dialog = document.createElement('div')
+    dialog.setAttribute('aria-modal', 'true'); document.body.append(dialog)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    expect(m.session().cancel).not.toHaveBeenCalled()
   })
   it('puts finished text in the draft without sending it', async () => {
     const m = voice()
