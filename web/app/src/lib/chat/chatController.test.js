@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createPiChatController, MAX_TEXT_BYTES, RECEIPT_GRACE_MS } from './chatController.js'
 import { imageKey } from './chatImages.js'
+import { createDraftStore } from './chatStorage.js'
 import { fakeStorage, makeFakeEventSource, makeFakeFetch, json, deferred, BINDING, snapshot } from './testFakes.js'
 
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
@@ -57,6 +58,24 @@ describe('createPiChatController — discovery and streaming', () => {
     t.ES.instances[1].emit('snapshot', snapshot({ revision: 4 }))
     expect(t.state.connected).toBe(true)
     expect(t.state.snapshot.state).toBe('idle')
+  })
+
+  it('keeps text another chat added to the draft while this one was disconnected', async () => {
+    let up = false
+    const t = setup({ initial: available(), handler: () => json(up ? available() : { available: false }) })
+    t.controller.start()
+    t.ES.instances[0].fail()
+    await vi.advanceTimersByTimeAsync(900)
+    t.controller.setDraft('typed') // not saved yet when the chat goes away
+    await vi.advanceTimersByTimeAsync(100); await flush()
+    expect(t.state.phase).toBe('unavailable')
+    const other = createDraftStore({ storage: t.local })
+    other.set('pi-s1', other.get('pi-s1') + ' dictated'); other.flush()
+    up = true
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(t.state.draft).toBe('typed dictated')
+    expect(createDraftStore({ storage: t.local }).get('pi-s1')).toBe('typed dictated')
+    t.controller.destroy()
   })
 
   it('renders the initial discovery snapshot immediately but enables Send only after the stream opens', async () => {

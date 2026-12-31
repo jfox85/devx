@@ -31,6 +31,7 @@ function guardedStorage(storage, logger) {
     }
   }
   return {
+    ok: () => ok,
     get: key => run(() => storage.getItem(key), null),
     set: (key, value) => run(() => { storage.setItem(key, value); return true }, false),
     remove: key => run(() => { storage.removeItem(key); return true }, false),
@@ -60,8 +61,13 @@ export function createDraftStore({ storage = globalThis.localStorage, debounceMs
   return {
     get(id) {
       if (!id) return ''
-      if (!memory.has(id)) memory.set(id, store.get(keyFor(id)) || '')
-      return memory.get(id)
+      // Read again unless this store has unsaved changes: another chat may
+      // have added to the draft. Memory serves when storage does not work.
+      if (!dirty.has(id)) {
+        const saved = store.get(keyFor(id))
+        if (store.ok()) memory.set(id, saved || '')
+      }
+      return memory.get(id) || ''
     },
     set(id, text) {
       if (!id) return

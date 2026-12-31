@@ -26,7 +26,7 @@
   import TableScroll from './TableScroll.svelte'
   import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
-  import { createPiChatController } from './chatController.js'
+  import { browserStorage, createPiChatController } from './chatController.js'
   import { createDraftStore } from './chatStorage.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
@@ -475,7 +475,7 @@
   function keepDictation(text) {
     const detail = { sessionId: dictationSession, text }
     if (!window.dispatchEvent(new CustomEvent(DICTATED_EVENT, { detail, cancelable: true }))) return
-    const drafts = createDraftStore({ storage: deps.localStorage })
+    const drafts = createDraftStore({ storage: deps.localStorage ?? browserStorage('localStorage') })
     drafts.set(dictationSession, insertDictation(drafts.get(dictationSession), text).value)
     drafts.flush()
   }
