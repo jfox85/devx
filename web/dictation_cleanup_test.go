@@ -165,7 +165,7 @@ func TestDictationCleanUpUsesTheConversation(t *testing.T) {
 		t.Fatalf("replies = %v", replies)
 	}
 	request := <-asked
-	if !strings.HasPrefix(request, "Bearer sk-test ") || !strings.Contains(request, "uses Gatepost") || !strings.Contains(request, `"store":false`) {
+	if !strings.HasPrefix(request, "Bearer sk-test ") || !strings.Contains(request, "Gatepost") || strings.Contains(request, "the owner uses") || !strings.Contains(request, `"store":false`) {
 		t.Fatalf("request = %s", request)
 	}
 	update, _ := json.Marshal(<-upstream)

@@ -11,8 +11,9 @@
   import EffortSelect from './chat/EffortSelect.svelte'
   import { effortLabel, fitEffort } from './chat/effort.js'
   import DictationBar from './chat/DictationBar.svelte'
-  import { CLEANUPS, dictationContext, dictationNotice, dictationSupported, insertDictation, loadCleanup, restoreSpoken, saveCleanup } from './chat/dictation.js'
-  import { DICTATION_KEY, createDictationHotkey, isCovered } from './chat/dictationHotkey.js'
+  import DictationSettings from './chat/DictationSettings.svelte'
+  import { dictationContext, dictationNotice, dictationSupported, insertDictation, restoreSpoken } from './chat/dictation.js'
+  import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './chat/dictationHotkey.js'
   import { modelFromRef } from './chat/modelDisplayName.js'
   import { providerLabel } from './chat/providerNames.js'
   import { providerLogo } from './chat/providerLogos.js'
@@ -731,7 +732,7 @@
                   <button type="button" on:click={() => pickFrom(input())} class="min-h-11 lg:min-h-8 px-2.5 rounded-lg border border-white/10 text-[12px] font-sans text-gray-300 hover:text-white hover:bg-white/5">{label}</button>
                 {/each}
                 {#if showMic}
-                  <label class="min-h-11 lg:min-h-8 pl-2.5 pr-1 flex items-center gap-1 rounded-lg border border-white/10 text-[12px] font-sans text-gray-300">Dictation<select aria-label="Dictation clean up" class="bg-[#101a29] text-gray-300" value={loadCleanup()} on:change={e => saveCleanup(e.currentTarget.value)}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select></label>
+                  <DictationSettings />
                 {/if}
               </div>
             {/if}
@@ -741,8 +742,8 @@
                 type="button"
                 id="session-dictate"
                 aria-label="Dictate prompt"
-                aria-keyshortcuts="Alt+D"
-                title={`Dictate prompt: tap ${DICTATION_KEY}, or hold it to talk (audio is sent to OpenAI)`}
+                aria-keyshortcuts={shortcutAria($dictationShortcut)}
+                title={'Dictate prompt' + ($dictationShortcut ? ': tap ' + shortcutText($dictationShortcut) + ', or hold it to talk' : '') + ' (audio is sent to OpenAI)'}
                 disabled={loading}
                 on:click={dictate}
                 class="ml-auto shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"

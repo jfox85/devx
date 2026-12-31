@@ -155,7 +155,7 @@
       {/if}
     {:else}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <span bind:this={statusElement} on:keydown={waitingKeydown} tabindex="-1" class="dictation-status" role="status">{phase === 'starting' ? 'Starting microphone…' : phase === 'fixing' ? (cleanup === 'rewrite' ? 'Rewriting…' : 'Fixing names…') : 'Transcribing…'}</span>
+      <span bind:this={statusElement} on:keydown={waitingKeydown} tabindex="-1" class="dictation-status" role="status">{phase === 'starting' ? 'Starting microphone…' : phase === 'fixing' ? (cleanup === 'rewrite' ? 'Tidying…' : 'Fixing names…') : 'Transcribing…'}</span>
       {#if phase === 'fixing'}<button type="button" class="dictation-skip" on:click={() => session?.skipCleanup?.()}>Use as spoken</button>{/if}
     {/if}
   </div>

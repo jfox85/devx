@@ -2,8 +2,79 @@
 // to talk and let go to finish.
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '')
-export const DICTATION_KEY = isMac ? '⌥D' : 'Alt+D'
+
+// The shortcut is chosen per browser: { code, label, alt, ctrl, meta, shift }, or
+// null when turned off.
+const SHORTCUT_KEY = 'devx_dictation_shortcut'
+const DEFAULT_SHORTCUT = { code: 'KeyD', label: 'D', alt: true, ctrl: false, meta: false, shift: false }
+const MODIFIERS = ['ctrl', 'alt', 'shift', 'meta']
+
+function readShortcut() {
+  try {
+    const saved = localStorage.getItem(SHORTCUT_KEY)
+    if (saved === 'off') return null
+    const value = JSON.parse(saved)
+    if (value && typeof value.code === 'string' && typeof value.label === 'string') return value
+  } catch { /* the default */ }
+  return DEFAULT_SHORTCUT
+}
+let shortcut = readShortcut()
+const listeners = new Set()
+function announce(value) { shortcut = value; for (const listener of listeners) listener(value) }
+/** A Svelte store of the shortcut. */
+export const dictationShortcut = {
+  subscribe(listener) { listeners.add(listener); listener(shortcut); return () => listeners.delete(listener) },
+  set(value) {
+    try { localStorage.setItem(SHORTCUT_KEY, value ? JSON.stringify(value) : 'off') } catch { /* until the page reloads */ }
+    announce(value)
+  },
+  reset() {
+    try { localStorage.removeItem(SHORTCUT_KEY) } catch { /* until the page reloads */ }
+    announce(DEFAULT_SHORTCUT)
+  },
+}
+// Chosen in another tab.
+if (typeof window !== 'undefined') window.addEventListener('storage', event => { if (!event.key || event.key === SHORTCUT_KEY) announce(readShortcut()) })
+
+/** The shortcut as people write it: ⌥D, or Alt+D. */
+export function shortcutText(value, mac = isMac) {
+  if (!value) return ''
+  const names = mac ? { ctrl: '⌃', alt: '⌥', shift: '⇧', meta: '⌘' } : { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Win' }
+  return [...MODIFIERS.filter(name => value[name]).map(name => names[name]), value.label].join(mac ? '' : '+')
+}
+/** The same for aria-keyshortcuts. */
+export function shortcutAria(value) {
+  if (!value) return undefined
+  const names = { ctrl: 'Control', alt: 'Alt', shift: 'Shift', meta: 'Meta' }
+  return [...MODIFIERS.filter(name => value[name]).map(name => names[name]), value.label].join('+')
+}
+
+const KEY_NAMES = { Space: 'Space', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' }
+/**
+ * What a pressed key makes of a shortcut: { shortcut }, { error } to show, or
+ * null while only modifiers are down.
+ */
+export function shortcutFromKey(event, mac = isMac) {
+  if (['Alt', 'AltGraph', 'Control', 'Meta', 'Shift', 'CapsLock', 'Fn'].includes(event.key)) return null
+  const { code } = event
+  const functionKey = /^F([1-9]|1[0-9]|2[0-4])$/.test(code)
+  const label = functionKey ? code : /^Key[A-Z]$/.test(code) ? code.slice(3) : /^Digit[0-9]$/.test(code) ? code.slice(5) : KEY_NAMES[code]
+  if (!label) return { error: 'That key cannot be used.' }
+  // The letter this keyboard types, which code does not say.
+  const typed = /^[a-z]$/i.test(event.key) && !event.altKey ? event.key.toUpperCase() : label
+  const value = { code, label: typed, alt: event.altKey, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey }
+  const text = shortcutText(value, mac)
+  if (!functionKey && !value.alt && !value.ctrl && !value.meta) return { error: 'Add ' + (mac ? '⌃, ⌥ or ⌘' : 'Ctrl or Alt') + ', or use a function key.' }
+  if (event.key === 'Dead' || (!mac && event.getModifierState?.('AltGraph'))) return { error: text + ' types an accent or a letter.' }
+  const only = (...names) => MODIFIERS.every(name => !!value[name] === names.includes(name))
+  const command = only('meta') || only('ctrl')
+  const used = (command && 'ACVXZYKPRTWNQLF'.includes(typed)) || (only('ctrl', 'shift') && 'SCAO'.includes(typed)) || ((only('meta', 'shift') || only('ctrl', 'shift')) && 'ZTNRV'.includes(typed)) ||
+    (only('ctrl') && code === 'Space') || (only('alt') && /^(Digit[1-9]|Arrow)/.test(code)) || (command && /^Arrow/.test(code))
+  return used ? { error: text + ' is already used by DevX or the browser.' } : { shortcut: value }
+}
+
 export const HOLD_MS = 400
+const KEY_OF = { ctrl: /^Control/, alt: /^Alt/, shift: /^Shift/, meta: /^(Meta|OS)/ }
 
 /** True when a dialog or another overlay is on top of the element. */
 export function isCovered(element) {
@@ -31,7 +102,8 @@ export function isCovered(element) {
  * its own meaning for this key.
  * available(event) says whether the shortcut may act now; recording() whether a
  * recording is open; start() and end(how) act, where
- * how is 'hold' for a key let go and 'blur' for a page left while holding; onHold(held) reports a hold.
+ * how is 'hold' for a key let go and 'blur' for a page left while holding;
+ * onHold(held) reports a hold.
  * Call reset() when a recording ends in another way.
  */
 export function createDictationHotkey({ available, recording, start, end, onHold = () => {}, mac = isMac }) {
@@ -47,7 +119,9 @@ export function createDictationHotkey({ available, recording, start, end, onHold
   }
   return {
     keydown(event) {
-      if (event.code !== 'KeyD' || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return
+      if (!shortcut || event.code !== shortcut.code || event.isComposing) return
+      if (event.altKey !== shortcut.alt || event.ctrlKey !== shortcut.ctrl || event.metaKey !== shortcut.meta || event.shiftKey !== shortcut.shift) return
+      if (event.target?.closest?.('[data-shortcut-input]')) return // choosing a new one
       // Those type a letter or an accent on some keyboards. On a Mac, Option can
       // count as AltGraph.
       if (event.key === 'Dead' || event.keyCode === 229 || (!mac && event.getModifierState?.('AltGraph'))) return
@@ -60,7 +134,11 @@ export function createDictationHotkey({ available, recording, start, end, onHold
       timer = setTimeout(() => { held = true; onHold(true) }, HOLD_MS)
       start()
     },
-    keyup(event) { if (event.code === 'KeyD' || event.key === 'Alt' || /^Alt/.test(event.code)) release('hold') },
+    // Letting go of any of its keys ends a hold. With Command down, a Mac does
+    // not say when the other key comes up.
+    keyup(event) {
+      if (!shortcut || event.code === shortcut.code || MODIFIERS.some(name => shortcut[name] && KEY_OF[name].test(event.code || event.key))) release('hold')
+    },
     // The key may come up in another window, where this page cannot see it.
     blur: () => release('blur'),
     reset() {

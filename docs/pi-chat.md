@@ -156,7 +156,8 @@ caret, or after selected text. Then:
 
 With a keyboard, **⌥D** (Alt+D) does the same. Tap it to start and again to
 finish, or hold it to talk and let go to finish. The text goes to the draft, never
-straight to the agent.
+straight to the agent. To use other keys, open the **+** menu, click **Shortcut** and
+press them; Delete turns it off. Each browser remembers its own.
 
 Recording stops by itself after ten minutes, with a countdown for the last 30
 seconds. It also stops when the page is hidden or a dialog covers it. Each plays a
@@ -172,21 +173,22 @@ Each browser remembers the choice:
 - **Fix names** corrects names that sound like something else ("Div X" for DevX).
   A model lists misheard names, and DevX replaces only words that look like a name
   in the conversation or one of your projects, never a "not" or a number.
-- **Rewrite** also has a model tidy the wording: no fillers or false starts, with
-  punctuation, paragraphs and lists. It is asked to keep every request and doubt.
+- **Tidy** also takes out fillers, stutters and taken-back words ("five, no wait,
+  ten"), and fixes punctuation. It is told to leave your wording and sentences
+  alone otherwise.
 
 A model can get something wrong, so cleaned up text always goes to the draft for
 you to read and send. **↑** is there only for words as spoken. A note says when a
 "no" or "not" was added or dropped. **Use my exact words** under the box puts the
 spoken text back until you edit it or what is before it.
 
-Both send OpenAI up to 12,000 bytes of recent messages and your draft, plus your
-project names, as soon as recording starts. Tool output and subagent reports are
-left out. Credentials in common forms are removed, but no filter finds them all: use
-**As spoken** in a conversation that shows secrets, chosen before you start. The
-rewriting model gets only your words and a list of names, not the conversation.
-Both use `gpt-6.1-terra` and take a second or more. If cleaning up fails, or you
-choose **Use as spoken** while waiting, you get the plain transcript.
+Both send OpenAI a list of names as soon as recording starts: your project names, and
+up to 100 names and file names found in the last 12,000 bytes of messages and your
+draft. The messages themselves are not sent. Tool output and subagent reports are not
+searched. Credentials in common forms are removed first, but no filter finds them
+all: use **As spoken** in a conversation that shows secrets, chosen before you start.
+**Fix names** uses `gpt-6-luna` and **Tidy** uses `gpt-6.1-terra`. If cleaning up fails,
+or you choose **Use as spoken** while waiting, you get the plain transcript.
 
 The new session box has the same microphone. There **↑** finishes and starts the
 session, **■** puts the text in the prompt, and Esc discards only the recording.

@@ -35,8 +35,9 @@
   import { isDesktop } from '../desktopBridge.js'
   import { createInlineComposer } from './inlineComposer.js'
   import DictationBar from './DictationBar.svelte'
-  import { CLEANUPS, dictatedElsewhere, dictationContext, dictationNotice, dictationSupported, insertDictation, loadCleanup, restoreSpoken, saveCleanup, startDictation } from './dictation.js'
-  import { DICTATION_KEY, createDictationHotkey, isCovered } from './dictationHotkey.js'
+  import DictationSettings from './DictationSettings.svelte'
+  import { dictatedElsewhere, dictationContext, dictationNotice, dictationSupported, insertDictation, restoreSpoken, startDictation } from './dictation.js'
+  import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './dictationHotkey.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
   import ModelPicker from './ModelPicker.svelte'
@@ -1481,7 +1482,7 @@
       {#if !selectedHelp.native}<p class="text-amber-200 mt-1">This command opens in Terminal.</p>{/if}
     </div>
   {/if}
-  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={openPromptHistory}>Prompt history</button>{#if showMic}<label class="min-h-[44px] pl-3 pr-1 flex items-center gap-1 rounded-lg border border-white/10">Dictation<select aria-label="Dictation clean up" class="min-h-[42px] bg-transparent text-gray-300" value={loadCleanup()} on:change={event=>saveCleanup(event.currentTarget.value)}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select></label>{/if}<button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
+  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={openPromptHistory}>Prompt history</button>{#if showMic}<DictationSettings />{/if}<button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
@@ -1503,7 +1504,7 @@
         </section>
       {/if}
       {#if showMic}
-        <button type="button" aria-label="Dictate message" aria-keyshortcuts="Alt+D" title={'Dictate message: tap ' + DICTATION_KEY + ', or hold it to talk (audio is sent to OpenAI)'} class="composer-mic composer-control" on:click={dictate}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg></span></button>
+        <button type="button" aria-label="Dictate message" aria-keyshortcuts={shortcutAria($dictationShortcut)} title={'Dictate message' + ($dictationShortcut ? ': tap ' + shortcutText($dictationShortcut) + ', or hold it to talk' : '') + ' (audio is sent to OpenAI)'} class="composer-mic composer-control" on:click={dictate}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg></span></button>
       {/if}
       {#if showStop && !queueInsteadOfStop}
         <button type="button" on:click={() => chat.stop()} disabled={!s.canStop} aria-label={s.stopping?'Stopping…':'Stop'} title={s.stopping?'Stopping…':'Stop'} class="composer-action composer-control composer-stop">

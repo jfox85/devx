@@ -24,13 +24,13 @@ export const DICTATION_ERRORS = {
   partial: 'Dictation was cut off. The words heard so far were kept, but the end may be missing.',
 }
 
-// Cleaning up is a choice kept in this browser. It sends recent conversation
-// text to OpenAI, so it is off until the owner chooses one.
+// Cleaning up is a choice kept in this browser. It sends names from the recent
+// conversation to OpenAI, so it is off until the owner chooses one.
 const CLEANUP_KEY = 'devx_dictation_cleanup'
 export const CLEANUPS = [
   { mode: '', label: 'As spoken', title: 'Keep the words as they were heard' },
-  { mode: 'names', label: 'Fix names', title: 'Correct misheard names only. Sends recent messages to OpenAI.' },
-  { mode: 'rewrite', label: 'Rewrite', title: 'Tidy the wording: no fillers or false starts, with punctuation and lists. Sends recent messages to OpenAI.' },
+  { mode: 'names', label: 'Fix names', title: 'Correct misheard names only. Sends names from recent messages to OpenAI.' },
+  { mode: 'rewrite', label: 'Tidy', title: 'Take out fillers and fix punctuation and names, in your own words. Sends names from recent messages to OpenAI.' },
 ]
 const knownCleanup = mode => (CLEANUPS.some(choice => choice.mode === mode) ? mode : '')
 export function loadCleanup() {
@@ -58,7 +58,7 @@ export const dictatedElsewhere = new Map()
 export function dictationNotice(result) {
   if (result?.error) return result.error
   if (result?.unchanged) return 'Couldn’t clean up the text. These are the words as spoken.'
-  if (result?.check) return 'Rewriting added or dropped a “no” or “not”. Check the text before you send it.'
+  if (result?.check) return 'Tidying added or dropped a “no” or “not”. Check the text before you send it.'
   return ''
 }
 

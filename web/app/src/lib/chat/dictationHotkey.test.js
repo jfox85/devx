@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { HOLD_MS, createDictationHotkey, isCovered } from './dictationHotkey.js'
+import { HOLD_MS, createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutFromKey, shortcutText } from './dictationHotkey.js'
 
 let calls, open, usable, hotkey
 beforeEach(() => {
@@ -14,7 +14,7 @@ beforeEach(() => {
     mac: true,
   })
 })
-afterEach(() => { vi.useRealTimers(); document.body.innerHTML = '' })
+afterEach(() => { dictationShortcut.reset(); vi.useRealTimers(); document.body.innerHTML = '' })
 
 const press = (more = {}) => {
   const event = new KeyboardEvent('keydown', { code: 'KeyD', key: '∂', altKey: true, cancelable: true, ...more })
@@ -72,4 +72,32 @@ it('knows when a dialog covers an element', () => {
   expect(isCovered(document.getElementById('under'))).toBe(true)
   document.body.insertAdjacentHTML('beforeend', '<div aria-modal="true"></div>') // on top of the first
   expect(isCovered(document.getElementById('inside'))).toBe(true)
+})
+
+const pressed = (code, key, more = {}) => ({ code, key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...more })
+it('takes a chosen shortcut, and none when it is off', () => {
+  dictationShortcut.set(shortcutFromKey(pressed('KeyJ', 'j', { metaKey: true, shiftKey: true }), true).shortcut)
+  expect(press()).toBe(false)
+  expect(press({ altKey: false, metaKey: true, shiftKey: true, code: 'KeyJ' })).toBe(true)
+  vi.advanceTimersByTime(HOLD_MS)
+  letGo({ code: 'MetaLeft', key: 'Meta' }) // a Mac says nothing about J
+  expect(calls).toEqual(['start', 'held', 'end hold', 'let go'])
+  dictationShortcut.set(null)
+  expect(press()).toBe(false)
+})
+it('writes shortcuts as people do', () => {
+  const { shortcut } = shortcutFromKey(pressed('KeyM', 'µ', { altKey: true, ctrlKey: true }), true)
+  expect(shortcutText(shortcut, true)).toBe('⌃⌥M')
+  expect(shortcutText(shortcut, false)).toBe('Ctrl+Alt+M')
+  expect(shortcutAria(shortcut)).toBe('Control+Alt+M')
+  expect(shortcutText(shortcutFromKey(pressed('F5', 'F5'), true).shortcut, true)).toBe('F5')
+  // Dvorak: the key that types H.
+  expect(shortcutText(shortcutFromKey(pressed('KeyJ', 'h', { ctrlKey: true, metaKey: true }), true).shortcut, true)).toBe('⌃⌘H')
+  expect(shortcutText(null)).toBe('')
+})
+it('refuses keys that type, or that DevX and the browser use', () => {
+  expect(shortcutFromKey(pressed('AltLeft', 'Alt', { altKey: true }))).toBeNull()
+  for (const event of [pressed('KeyD', 'd'), pressed('KeyD', 'D', { shiftKey: true }), pressed('KeyE', 'Dead', { altKey: true }), pressed('KeyC', 'c', { metaKey: true }), pressed('KeyK', 'k', { ctrlKey: true }), pressed('KeyS', 'S', { ctrlKey: true, shiftKey: true }), pressed('Digit1', '¡', { altKey: true }), pressed('Enter', 'Enter', { altKey: true })]) {
+    expect(shortcutFromKey(event, true).error, event.code).toBeTruthy()
+  }
 })
