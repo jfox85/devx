@@ -110,7 +110,10 @@ test('finishes into the draft for review, and cancel leaves the draft alone', as
   await last.getByRole('button', { name: 'Restore text' }).click()
   await expectComposerValue(editor, 'Please: Run the tests and')
   await expect(last).toBeEmpty()
-  await editor.fill('Please:')
+  // Typed: under load, the editor can miss a second fill(), with or without dictation.
+  await editor.press('ControlOrMeta+A')
+  await page.keyboard.type('Please:')
+  await expectComposerValue(editor, 'Please:')
   await page.getByRole('button', { name: 'Dictate message' }).click()
   await expect(page.getByRole('button', { name: 'Finish dictation' })).toBeFocused()
   await page.getByRole('button', { name: 'Finish dictation' }).click()
