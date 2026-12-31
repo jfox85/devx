@@ -483,7 +483,7 @@
 
   async function submit(next = false) {
     if (!$chat.canSend || preparing || dictating) return
-    cleaned = null
+    cleaned = discarded = null
     voiceNotice = null
     stickToBottom = true
     const sending = $chat.draft
@@ -525,7 +525,8 @@
   }
   // What a discarded recording had heard, until the draft changes.
   let discarded = null
-  $: canRestore = !!discarded && !dictating && s.binding?.session_id === discarded.sessionId && s.draft === discarded.draft
+  $: if (discarded && (s.binding?.session_id !== discarded.sessionId || s.draft !== discarded.draft)) discarded = null
+  $: canRestore = !!discarded && !dictating
   async function restoreDiscarded() {
     if (!canRestore) return
     const result = { text: discarded.text }, next = place($chat.draft, result)
@@ -544,7 +545,7 @@
     if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null; composerVisited = true }
     if (s.error) chat.dismissError()
     voiceNotice = null
-    discarded = null
+    cleaned = discarded = null
     dictationSession = s.binding.session_id
     dictationPlace = { draft: s.draft, at: composerVisited && inputEl ? inputEl.selectionEnd : s.draft.length }
     dictating = true
@@ -607,7 +608,7 @@
     if (disposed) { if (result?.text) keepDictation(result); return }
     dictating = false
     if (result?.error && !result.text) note(result.error)
-    if (result?.discarded) discarded = { text: result.discarded, draft: $chat.draft, sessionId: dictationSession }
+    if (result?.discarded && $chat.binding?.session_id === dictationSession) discarded = { text: result.discarded, draft: $chat.draft, sessionId: dictationSession }
     if (result?.text && $chat.binding?.session_id !== dictationSession) {
       // Never put it in, or send it to, another conversation; never lose it.
       // Its draft has it when it comes back, also after a lost connection.
@@ -1541,9 +1542,9 @@
     <!-- Always there, so that screen readers read out what appears in it. -->
     <div role="status" aria-label="Last dictation" class="max-w-[44rem] mx-auto flex items-center gap-1 px-1 text-[12px] text-gray-400">
       {#if canRestore}
-        <span>Recording discarded.</span><button type="button" on:click={restoreDiscarded} title={discarded.text} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Restore text</button>
+        <span class="mt-1.5">Recording discarded.</span><button type="button" on:click={restoreDiscarded} title={discarded.text} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Restore text</button>
       {:else if spokenDraft !== null}
-        <span>Your dictation was cleaned up.</span><button type="button" on:click={useSpoken} title={cleaned.original} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button>
+        <span class="mt-1.5">Your dictation was cleaned up.</span><button type="button" on:click={useSpoken} title={cleaned.original} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button>
       {/if}
     </div>
     {#if undeliveredWarning && s.draft}

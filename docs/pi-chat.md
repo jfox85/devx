@@ -182,7 +182,7 @@ Each browser remembers the choice:
 A model can get something wrong, so cleaned up text always goes to the draft for
 you to read and send. **↑** is there only for words as spoken. A note says when a
 "no" or "not" was added or dropped. **Use my exact words** under the box puts the
-spoken text back until you edit it or what is before it.
+spoken text back until you edit it or what is before it, or dictate again.
 
 Both send OpenAI a list of names as soon as recording starts: your project names, and
 up to 100 names and file names found in the last 12,000 bytes of messages and your

@@ -379,7 +379,7 @@ test('the + menus say what clean up sends, and fit a narrow phone', async ({ pag
   const box = page.getByRole('dialog', { name: 'New session' })
   await box.getByRole('button', { name: 'Add photos or files' }).click()
   await box.getByLabel('Dictation clean up').selectOption('rewrite')
-  await expect(box.getByText(/^Sends OpenAI your draft near the cursor/)).toBeVisible()
+  await expect(box.locator('p', { hasText: 'Sends OpenAI your draft near the cursor' })).toBeVisible()
   await page.screenshot({ path: resolve(dir, 'new-session-menu-320.png') })
   const outer = await box.locator('#session-prompt').locator('..').boundingBox()
   for (const inner of [box.getByRole('button', { name: 'Dictate prompt' }), box.getByRole('group', { name: 'Dictation settings' })]) {
@@ -388,7 +388,7 @@ test('the + menus say what clean up sends, and fit a narrow phone', async ({ pag
     expect(rect.x + rect.width).toBeLessThanOrEqual(outer.x + outer.width)
   }
   await box.getByRole('button', { name: 'Dictate prompt' }).click()
-  await expect(box.getByText(/^Sends OpenAI your draft near the cursor/)).toBeVisible()
+  await expect(box.locator('p', { hasText: 'Sends OpenAI your draft near the cursor' })).toBeVisible()
   await expect(box.getByRole('radio', { name: 'Fix names' })).toHaveAccessibleDescription(/Sends OpenAI names/)
   await page.screenshot({ path: resolve(dir, 'new-session-tidy-320.png') })
 })

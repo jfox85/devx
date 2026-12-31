@@ -461,7 +461,8 @@
   }
   // What a discarded recording had heard, until the prompt changes.
   let discarded = null
-  $: canRestore = !!discarded && !dictating && prompt === discarded.prompt
+  $: if (discarded && prompt !== discarded.prompt) discarded = null
+  $: canRestore = !!discarded && !dictating
   async function restoreDiscarded() {
     if (!canRestore) return
     const next = placeDictation(prompt, { text: discarded.text }, dictationAt)
@@ -477,7 +478,7 @@
   $: showMic = dictationEnabled && dictationSupported()
   function dictate() {
     error = ''
-    discarded = null
+    cleaned = discarded = null
     addOpen = false
     dictationHeight = promptBox.offsetHeight
     dictationAt = promptEl.selectionEnd

@@ -38,7 +38,16 @@ export function loadCleanup() {
 }
 export function saveCleanup(mode) {
   try { localStorage.setItem(CLEANUP_KEY, mode) } catch { /* applies to this recording only */ }
+  for (const listener of cleanupListeners) listener(mode)
 }
+const cleanupListeners = new Set()
+/** A Svelte store of the choice, for menus that stay open while it changes. */
+export const dictationCleanup = {
+  subscribe(listener) { cleanupListeners.add(listener); listener(loadCleanup()); return () => cleanupListeners.delete(listener) },
+  set: saveCleanup,
+}
+// Chosen in another tab.
+if (typeof window !== 'undefined') window.addEventListener('storage', event => { if (!event.key || event.key === CLEANUP_KEY) for (const listener of cleanupListeners) listener(loadCleanup()) })
 
 /**
  * What a draft becomes when its cleaned up words go back to those spoken, or

@@ -125,7 +125,8 @@
     <span class="dictation-adding">{[addingTo && 'Adding to ' + addingTo, held && phase === 'recording' && 'Let go to finish'].filter(Boolean).join(' · ')}</span>
     <div class="dictation-cleanup" role="radiogroup" aria-label="Clean up">
       {#each CLEANUPS as choice (choice.mode)}
-        <label class:on={cleanup === choice.mode} title={choice.title}><span hidden id={group + choice.mode}>{choice.title} {choice.sends}</span><input type="radio" aria-describedby={group + choice.mode} class="sr-only" name={group} value={choice.mode} checked={cleanup === choice.mode} disabled={!['starting', 'recording'].includes(phase)} on:change={() => chooseCleanup(choice.mode)} />{choice.label}</label>
+        <span hidden id={group + choice.mode}>{choice.title} {choice.sends}</span>
+        <label class:on={cleanup === choice.mode} title={choice.title}><input type="radio" aria-describedby={group + choice.mode} class="sr-only" name={group} value={choice.mode} checked={cleanup === choice.mode} disabled={!['starting', 'recording'].includes(phase)} on:change={() => chooseCleanup(choice.mode)} />{choice.label}</label>
       {/each}
     </div>
   </div>

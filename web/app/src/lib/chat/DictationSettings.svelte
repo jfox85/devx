@@ -1,11 +1,12 @@
 <script>
   // The dictation choices in a + menu: clean up, and the shortcut.
   import { tick } from 'svelte'
-  import { CLEANUPS, loadCleanup, saveCleanup } from './dictation.js'
+  import { CLEANUPS, dictationCleanup } from './dictation.js'
   import { dictationShortcut, shortcutFromKey, shortcutText } from './dictationHotkey.js'
 
-  let cleanup = loadCleanup()
-  $: sends = CLEANUPS.find(choice => choice.mode === cleanup)?.sends
+  const sendsId = 'dictation-sends-' + Math.random().toString(36).slice(2)
+  const sentBy = mode => CLEANUPS.find(choice => choice.mode === mode)?.sends ?? ''
+  $: sends = sentBy($dictationCleanup)
   let choosing = false, message = '', button
 
   // Emptied first, so that the same message twice is also read out twice.
@@ -46,11 +47,11 @@
 </script>
 
 <div class="settings" role="group" aria-label="Dictation settings">
-  <label>Dictation<select aria-label="Dictation clean up" aria-describedby="dictation-sends" bind:value={cleanup} on:change={() => saveCleanup(cleanup)}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select></label>
+  <label>Dictation<select aria-label="Dictation clean up" aria-describedby={sendsId} bind:value={$dictationCleanup} on:change={event => say(sentBy(event.currentTarget.value))}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select></label>
   <button bind:this={button} type="button" data-shortcut-input={choosing ? '' : undefined} class:choosing title="Change the dictation shortcut in this browser"
     on:click={choose} on:keydown={keydown} on:blur={() => { if (choosing) stop('') }}>{choosing ? 'Press keys…' : 'Shortcut ' + (shortcutText($dictationShortcut) || 'off')}</button>
   <span role="status" class:sr-only={!choosing}>{message}</span>
-  <p id="dictation-sends" class:none={!sends}>{sends}</p>
+  <p id={sendsId} class:none={!sends}>{sends}</p>
 </div>
 
 <style>
