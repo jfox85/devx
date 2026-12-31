@@ -1757,6 +1757,90 @@ test('a waiting handoff opens the start box filled in, and starts only when told
   expect(await page.evaluate(() => localStorage.getItem('devx_last_project'))).toBeNull()
 })
 
+for (const [label, width, extra] of [
+  ['new', 390, {}],
+  ['seen', 390, { attention_seen: true }],
+  ['with services', 390, { attention_seen: true, routes: { ui: 'http://ui.localhost' } }],
+  ['with services and logs on a small phone', 320, { attention_seen: true, routes: { ui: 'http://ui.localhost' }, gatepost: { logs_url: 'http://logs.localhost' } }],
+]) {
+  test(`a waiting handoff can be dismissed on a phone (${label})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const inbox = await mockInboxAPI(page)
+    inbox.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, attention_flag: true, attention_kind: 'review', attention_reason: 'Handoff ready: Put docs behind Access', attention_at: '2026-08-18T12:40:00Z', ...extra } : item))
+    await page.goto('/')
+    const row = page.getByRole('list', { name: 'Needs you' }).getByRole('listitem').filter({ hasText: 'Agy chat previews' })
+    const dismiss = row.getByRole('button', { name: 'Dismiss Agy chat previews' })
+    await dismiss.scrollIntoViewIfNeeded()
+    if (process.env.DEVX_SHOTS) await page.screenshot({ path: `${process.env.DEVX_SHOTS}/handoff-dismiss-${label.replaceAll(' ', '-')}.png` })
+    // Nothing may cover any part of the button, such as the row's own icons.
+    for (const name of ['Snooze', 'Review handoff from', 'Dismiss']) {
+      const button = row.getByRole('button', { name: `${name} Agy chat previews` }).filter({ visible: true })
+      const reachable = await button.evaluate(el => {
+        const { left, right, top, bottom } = el.getBoundingClientRect()
+        return [left + 3, (left + right) / 2, right - 3].every(x => el.contains(document.elementFromPoint(x, (top + bottom) / 2)))
+      })
+      expect(reachable, `${name} is not covered`).toBe(true)
+    }
+    // The reason stays readable beside or above the buttons.
+    expect((await row.getByTitle('Handoff ready: Put docs behind Access').boundingBox()).width).toBeGreaterThanOrEqual(90)
+    await dismiss.click()
+    await expect(dismiss).toHaveCount(0)
+    expect(inbox.calls).toEqual(['POST dismiss jf-idle'])
+  })
+}
+
+const uncovered = button => button.evaluate(el => {
+  const { left, right, top, bottom } = el.getBoundingClientRect()
+  return [left + 3, (left + right) / 2, right - 3].every(x => el.contains(document.elementFromPoint(x, (top + bottom) / 2)))
+})
+const crowded = { routes: { ui: 'http://ui.localhost' }, gatepost: { logs_url: 'http://logs.localhost' } }
+
+test('the quota and keep buttons are not covered by the row icons on a small phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 })
+  const inbox = await mockInboxAPI(page)
+  const quota_resume_at = new Date(Date.now() + 2 * 3600_000).toISOString()
+  inbox.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, ...crowded, quota_resume_at, auto_resume: true }
+    : item.name === 'jf-shipped' ? { ...item, ...crowded, done_reason: 'PR merged', auto_done: true } : item))
+  await page.goto('/')
+  const off = page.getByRole('button', { name: "Don't continue Agy chat previews when its quota is back" })
+  await off.scrollIntoViewIfNeeded()
+  expect(await uncovered(off)).toBe(true)
+  await page.getByRole('button', { name: /^Done/ }).click()
+  const keep = page.getByRole('button', { name: 'Keep Usage widget' })
+  await keep.scrollIntoViewIfNeeded()
+  expect(await uncovered(keep)).toBe(true)
+  await keep.click()
+  await expect.poll(() => inbox.calls).toEqual(['POST keep jf-shipped'])
+})
+
+for (const view of ['Recent', 'Projects']) {
+  test(`a long handoff title stays in its row, and only its text opens the session (${view})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const inbox = await mockInboxAPI(page)
+    const attention_reason = 'Handoff ready: ' + 'x'.repeat(120)
+    inbox.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, ...crowded, attention_flag: true, attention_seen: true, attention_kind: 'review', attention_reason, attention_at: '2026-08-18T12:40:00Z' } : item))
+    await page.goto('/')
+    await page.getByRole('button', { name: view, exact: true }).click()
+    const row = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Dismiss Agy chat previews' }) })
+    await row.hover()
+    const review = row.getByRole('button', { name: 'Review handoff from Agy chat previews' })
+    const dismiss = row.getByRole('button', { name: 'Dismiss Agy chat previews' })
+    if (process.env.DEVX_SHOTS) await page.screenshot({ path: `${process.env.DEVX_SHOTS}/handoff-hover-${view}.png` })
+    expect(await uncovered(review)).toBe(true)
+    expect(await uncovered(dismiss)).toBe(true)
+    const [rowBox, reviewBox, dismissBox] = await Promise.all([row, review, dismiss].map(item => item.boundingBox()))
+    expect(dismissBox.x + dismissBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width)
+    // The gap between the buttons does nothing; the reason opens the session.
+    await page.mouse.click((reviewBox.x + reviewBox.width + dismissBox.x) / 2, dismissBox.y + dismissBox.height / 2)
+    await page.waitForTimeout(300) // time for a wrongly opened session to show
+    await expect(page.locator('[role=listitem][aria-current=true]')).toHaveCount(0)
+    expect(inbox.calls).toEqual([])
+    await row.getByTitle(attention_reason).click()
+    await expect(page.locator('[role=listitem][aria-current=true]')).toContainText('Agy chat previews')
+    await expect.poll(() => inbox.calls).toContain('POST seen jf-idle')
+  })
+}
+
 test('a model picker opened before the list arrives still selects the default model', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await mockInboxAPI(page)

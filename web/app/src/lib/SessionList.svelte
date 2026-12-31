@@ -1649,7 +1649,7 @@
        rows carry little metadata, so they stay on one compact line. -->
   {@const stacked = section.showProject || section.showActivity}
   <div
-    class="group relative flex items-stretch rounded-md border transition-colors
+    class="group relative rounded-md border transition-colors
       {isActive ? 'border-[#1c4658] bg-linear-to-r from-[#123242] to-[#102637]'
         : kbHighlight ? 'border-[#2b3950] bg-[#162235]'
         : 'border-transparent hover:bg-[#162235]'}"
@@ -1658,261 +1658,272 @@
     aria-current={isActive ? 'true' : undefined}
   >
     {#if isActive}<span aria-hidden="true" class="absolute -left-px top-2 bottom-2 w-[3px] rounded-sm bg-cyan-400"></span>{/if}
-    <!-- A click anywhere in the row's text opens it; buttons and links in it
-         keep their own job. The title button stays the keyboard target. -->
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="flex-1 min-w-0 pl-2.5 pr-1 py-1.5 cursor-pointer" on:click={event => openFromRow(event, session)}>
-      <div class="flex items-center gap-2 min-h-11 lg:min-h-0 min-w-0">
-        {#if editingName === session.name}
-          <input
-            bind:value={editValue}
-            on:click|stopPropagation
-            on:keydown|stopPropagation={(e) => {
-              if (e.key === 'Enter') { e.target.blur(); submitRename(session) }
-              else if (e.key === 'Escape') cancelRename()
-            }}
-            on:blur={() => {
-              setTimeout(() => { if (editingName === session.name) cancelRename() }, 0)
-            }}
-            aria-label={`Rename ${session.display_name || session.name}`}
-            class="flex-1 bg-transparent text-gray-100 text-sm font-sans outline-none border-b border-cyan-700 min-w-0"
-            data-keeps-focus
-            use:focusAndSelect
-          />
-        {:else}
-          <button
-            type="button"
-            class="self-stretch flex flex-1 items-center min-w-0 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-            data-session-row={session.name}
-            aria-label={session.remote ? `${session.href ? 'Open ' : ''}${session.display_name} on ${host}, ${session.online ? state : 'offline'}${session.online && availability ? ', '+availability : ''}` : undefined}
-            disabled={session.remote && !session.href}
-            on:pointerenter={() => session.remote ? (pilot && session.online && onPrewarm && schedulePrewarm(session)) : schedulePrewarm(session.name)}
-            on:pointerleave={cancelPrewarm}
-            on:pointerdown={() => session.remote ? (pilot && session.online && onPrewarm && onPrewarm(session, true)) : firePrewarm(session.name)}
-            on:click={event => editable(session) ? handleTitleClick(event, session) : selectSession(session)}
-            title={session.remote ? session.display_name + ' · ' + host : 'click to open, double-click to rename'}
-          >
-            <span class="truncate font-sans text-sm leading-[19px] font-medium {isActive ? 'text-[#a4f2ff]' : 'text-[#e9eff9]'}">{session.display_name || session.name}</span>
-          </button>
-        {/if}
-        <span class="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-[#8597b2]">
-          {#if host}<span class="max-w-20 truncate text-cyan-300" title={host}>{managedStart?.label?.(host) || host}</span>{/if}
-          {#if working}<SidebarIcon name="bars" class="text-cyan-300" /><span class="sr-only">Working</span>{/if}
-          <!-- A snoozed row says when it comes back in every view; other rows
-               show how long ago they were active in the Recent view. -->
-          {#if snoozed}
-            <span class="text-violet-300">{snoozeLabel(session.snoozed_until, new Date(activityNow))}</span>
-          {:else if section.showActivity}
-            <time datetime={session.activity_at || ''} title={activity.label} aria-label={activity.label}>{activity.short}</time>
-          {/if}
-          {#if !stacked && session.remote}
-            <span class={session.availability==='chat' && session.online?'text-emerald-300':''}>{availability || state} {pilot?'':'↗'}</span>
-          {:else if !stacked}
-            <span class="hidden lg:inline uppercase tracking-wide text-[9px] px-1 border border-[#233044] rounded-sm" title={`Target: ${targetLabel(session)}`}>{targetLabel(session)}</span>
-            {#if session.artifact_count > 0}
-              <span class="text-cyan-400" title={`${session.artifact_count} artifact${session.artifact_count === 1 ? '' : 's'}`}>◆ {session.artifact_count}</span>
-            {/if}
-            {#each session.status?.badges || [] as badge}
-              <span style="color: {colorMap[session.status?.color] || colorMap.gray}" title={statusTitle(session)}>{badge}</span>
-            {/each}
-          {/if}
-        </span>
-      </div>
-      {#if stacked}
-      <div class="flex items-center gap-1.5 min-w-0 mt-0.5 text-[11px] leading-4 font-mono text-[#8597b2]">
-        {#if session.agent_created}
-          <span class="flex items-center gap-1 shrink-0 text-[10px] text-violet-300" title="Created by an agent"><SidebarIcon name="bot" size={13} />agent</span>
-        {/if}
-        {#if section.showProject && session.project_alias}
-          <span class="shrink-0 max-w-[40%] truncate" title={session.project_alias}>{session.project_alias}</span>
-        {/if}
-        <SidebarIcon name="branch" size={13} class="shrink-0" />
-        <span class="truncate" title={branch}>{branch || session.agent}</span>
-        {#if session.remote}
-          {#if editable(session) && !snoozed && !needsYou}
-            <button type="button" class="lg:hidden min-h-11 min-w-11 text-violet-200" aria-label={`Snooze ${session.display_name}`} aria-expanded={snoozeMenuFor===session.name} on:click={event=>toggleSnoozeMenu(session,event)}><SidebarIcon name="moon" size={14}/></button>
-          {/if}
-          <span class="min-w-0 truncate ml-auto {session.availability==='chat' && session.online?'text-emerald-300':''}">{availability || state} {pilot?'':'↗'}</span>
-        {:else}
-        <span class="hidden lg:inline shrink-0 uppercase tracking-wide text-[9px] px-1 border border-[#233044] rounded-sm" title={`Target: ${targetLabel(session)}`}>{targetLabel(session)}</span>
-        {#if session.artifact_count > 0}
-          <span class="shrink-0 text-cyan-400" title={`${session.artifact_count} artifact${session.artifact_count === 1 ? '' : 's'}`}>◆ {session.artifact_count}</span>
-        {/if}
-        {#if !reason}
-          {#each session.status?.badges || [] as badge}
-            <span class="shrink-0" style="color: {colorMap[session.status?.color] || colorMap.gray}" title={statusTitle(session)}>{badge}</span>
-          {/each}
-        {/if}
-        {/if}
-      </div>
-      {/if}
-      {#if !session.remote && session.done_at && session.done_reason}
-        <!-- Filed by DevX, not the owner: say why, and offer to keep it. -->
-        <div class="flex items-start gap-1.5 min-w-0 mt-1 text-[12.5px] leading-[17px] font-sans text-[#9daec5]">
-          <SidebarIcon name="ok" size={13} class="shrink-0 mt-0.5" />
-          <span class="line-clamp-2 min-w-0" title={`Filed automatically: ${session.done_reason}`}>{session.done_reason}</span>
-          <span class="shrink-0 ml-auto">
+    <div class="flex items-stretch">
+      <!-- A click anywhere in the row's text opens it; buttons and links in it
+           keep their own job. The title button stays the keyboard target. -->
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="flex-1 min-w-0 pl-2.5 pr-1 py-1.5 cursor-pointer" on:click={event => openFromRow(event, session)}>
+        <div class="flex items-center gap-2 min-h-11 lg:min-h-0 min-w-0">
+          {#if editingName === session.name}
+            <input
+              bind:value={editValue}
+              on:click|stopPropagation
+              on:keydown|stopPropagation={(e) => {
+                if (e.key === 'Enter') { e.target.blur(); submitRename(session) }
+                else if (e.key === 'Escape') cancelRename()
+              }}
+              on:blur={() => {
+                setTimeout(() => { if (editingName === session.name) cancelRename() }, 0)
+              }}
+              aria-label={`Rename ${session.display_name || session.name}`}
+              class="flex-1 bg-transparent text-gray-100 text-sm font-sans outline-none border-b border-cyan-700 min-w-0"
+              data-keeps-focus
+              use:focusAndSelect
+            />
+          {:else}
             <button
               type="button"
-              on:click={event => handleKeep(session, event)}
-              aria-label={`Keep ${session.display_name || session.name}`}
-              title="reopen, and never file this session automatically"
-              class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-            >keep</button>
-          </span>
-        </div>
-      {/if}
-      {#if !session.remote && session.quota_resume_at}
-        <div class="flex items-start gap-1.5 min-w-0 mt-1 text-[12.5px] leading-[17px] font-sans text-amber-200">
-          <SidebarIcon name="clock" size={13} class="shrink-0 mt-0.5" />
-          <span class="line-clamp-2 min-w-0">{quotaLabel(session, new Date(activityNow))}</span>
-          <button
-            type="button"
-            on:click={() => handleAutoResume(session)}
-            aria-label={`${session.auto_resume === false ? 'Continue' : "Don't continue"} ${session.display_name || session.name} when its quota is back`}
-            title={session.auto_resume === false ? 'ask the agent to continue when its quota is back' : 'leave this session stopped when its quota is back'}
-            class="shrink-0 ml-auto min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-          >{session.auto_resume === false ? 'auto-resume' : "don't resume"}</button>
-        </div>
-      {/if}
-      {#if reason}
-        <div class="flex items-start gap-1.5 min-w-0 mt-1 text-[12.5px] leading-[17px] font-sans {reasonStyle.color}">
-          <SidebarIcon name={reasonStyle.icon} size={13} class="shrink-0 mt-0.5" />
-          <span class="line-clamp-2 min-w-0" title={reason}>{reason}</span>
-          {#if session.attention_seen}<span class="shrink-0 text-[10px] font-mono text-[#8597b2]" title="You opened this; it stays until answered or dismissed">seen</span>{/if}
-          {#if editable(session)}
-          <span class="shrink-0 ml-auto flex items-center gap-1.5">
-            {#if needsYou}
-              <!-- Phones only: the row has no room for a snooze button there. -->
-              <button
-                type="button"
-                on:click={event => toggleSnoozeMenu(session, event)}
-                aria-expanded={snoozeMenuFor === session.name}
-                aria-label={`Snooze ${session.display_name || session.name}`}
-                class="lg:hidden min-h-11 px-2 text-[11px] font-mono text-violet-200 hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-              >snooze</button>
+              class="self-stretch flex flex-1 items-center min-w-0 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+              data-session-row={session.name}
+              aria-label={session.remote ? `${session.href ? 'Open ' : ''}${session.display_name} on ${host}, ${session.online ? state : 'offline'}${session.online && availability ? ', '+availability : ''}` : undefined}
+              disabled={session.remote && !session.href}
+              on:pointerenter={() => session.remote ? (pilot && session.online && onPrewarm && schedulePrewarm(session)) : schedulePrewarm(session.name)}
+              on:pointerleave={cancelPrewarm}
+              on:pointerdown={() => session.remote ? (pilot && session.online && onPrewarm && onPrewarm(session, true)) : firePrewarm(session.name)}
+              on:click={event => editable(session) ? handleTitleClick(event, session) : selectSession(session)}
+              title={session.remote ? session.display_name + ' · ' + host : 'click to open, double-click to rename'}
+            >
+              <span class="truncate font-sans text-sm leading-[19px] font-medium {isActive ? 'text-[#a4f2ff]' : 'text-[#e9eff9]'}">{session.display_name || session.name}</span>
+            </button>
+          {/if}
+          <span class="flex items-center gap-1.5 shrink-0 text-[11px] font-mono text-[#8597b2]">
+            {#if host}<span class="max-w-20 truncate text-cyan-300" title={host}>{managedStart?.label?.(host) || host}</span>{/if}
+            {#if working}<SidebarIcon name="bars" class="text-cyan-300" /><span class="sr-only">Working</span>{/if}
+            <!-- A snoozed row says when it comes back in every view; other rows
+                 show how long ago they were active in the Recent view. -->
+            {#if snoozed}
+              <span class="text-violet-300">{snoozeLabel(session.snoozed_until, new Date(activityNow))}</span>
+            {:else if section.showActivity}
+              <time datetime={session.activity_at || ''} title={activity.label} aria-label={activity.label}>{activity.short}</time>
             {/if}
-            {#if !session.remote && handoffWaiting(session)}
-              <button
-                type="button"
-                on:click={() => reviewHandoff(session.name)}
-                aria-label={`Review handoff from ${session.display_name || session.name}`}
-                title="check the prompt, then start it in a new session"
-                class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-cyan-300 hover:text-white border border-cyan-900 rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-              >review</button>
-            {/if}
-            {#if staysUntilAnswered(session)}
-              <button
-                type="button"
-                on:click={event => handleDismiss(session, event)}
-                aria-label={`Dismiss ${session.display_name || session.name}`}
-                class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-              >dismiss</button>
+            {#if !stacked && session.remote}
+              <span class={session.availability==='chat' && session.online?'text-emerald-300':''}>{availability || state} {pilot?'':'↗'}</span>
+            {:else if !stacked}
+              <span class="hidden lg:inline uppercase tracking-wide text-[9px] px-1 border border-[#233044] rounded-sm" title={`Target: ${targetLabel(session)}`}>{targetLabel(session)}</span>
+              {#if session.artifact_count > 0}
+                <span class="text-cyan-400" title={`${session.artifact_count} artifact${session.artifact_count === 1 ? '' : 's'}`}>◆ {session.artifact_count}</span>
+              {/if}
+              {#each session.status?.badges || [] as badge}
+                <span style="color: {colorMap[session.status?.color] || colorMap.gray}" title={statusTitle(session)}>{badge}</span>
+              {/each}
             {/if}
           </span>
+        </div>
+        {#if stacked}
+        <div class="flex items-center gap-1.5 min-w-0 mt-0.5 text-[11px] leading-4 font-mono text-[#8597b2]">
+          {#if session.agent_created}
+            <span class="flex items-center gap-1 shrink-0 text-[10px] text-violet-300" title="Created by an agent"><SidebarIcon name="bot" size={13} />agent</span>
+          {/if}
+          {#if section.showProject && session.project_alias}
+            <span class="shrink-0 max-w-[40%] truncate" title={session.project_alias}>{session.project_alias}</span>
+          {/if}
+          <SidebarIcon name="branch" size={13} class="shrink-0" />
+          <span class="truncate" title={branch}>{branch || session.agent}</span>
+          {#if session.remote}
+            {#if editable(session) && !snoozed && !needsYou}
+              <button type="button" class="lg:hidden min-h-11 min-w-11 text-violet-200" aria-label={`Snooze ${session.display_name}`} aria-expanded={snoozeMenuFor===session.name} on:click={event=>toggleSnoozeMenu(session,event)}><SidebarIcon name="moon" size={14}/></button>
+            {/if}
+            <span class="min-w-0 truncate ml-auto {session.availability==='chat' && session.online?'text-emerald-300':''}">{availability || state} {pilot?'':'↗'}</span>
+          {:else}
+          <span class="hidden lg:inline shrink-0 uppercase tracking-wide text-[9px] px-1 border border-[#233044] rounded-sm" title={`Target: ${targetLabel(session)}`}>{targetLabel(session)}</span>
+          {#if session.artifact_count > 0}
+            <span class="shrink-0 text-cyan-400" title={`${session.artifact_count} artifact${session.artifact_count === 1 ? '' : 's'}`}>◆ {session.artifact_count}</span>
+          {/if}
+          {#if !reason}
+            {#each session.status?.badges || [] as badge}
+              <span class="shrink-0" style="color: {colorMap[session.status?.color] || colorMap.gray}" title={statusTitle(session)}>{badge}</span>
+            {/each}
+          {/if}
           {/if}
         </div>
-      {/if}
-    </div>
+        {/if}
+      </div>
 
-    {#if editable(session)}
-    <!-- Actions: always visible on mobile. On desktop they appear on hover or focus;
-         in stacked rows they float over the metadata line so the title keeps the
-         full width, and that line holds no click target for them to cover. -->
-    <div class="flex items-center gap-px pr-1 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 lg:transition-opacity
-      {stacked ? 'lg:absolute lg:right-1 lg:top-[23px] lg:pr-0 lg:rounded lg:bg-[#1a283b] lg:shadow-[0_0_0_1px_#2b3950]' : ''}">
-      <!-- A snoozed session ignores its pin, and on a phone there is room for
-           three 44px actions beside the name, so Wake takes the pin's place. -->
-      {#if !snoozed}
-      <button
-        type="button"
-        data-pin-session={session.name}
-        on:click={() => handlePin(session, true)}
-        disabled={!!pendingPins[session.name]}
-        aria-pressed={!!session.pinned}
-        aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${session.display_name || session.name}`}
-        class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500 {session.pinned ? 'text-cyan-300' : 'text-[#8597b2] hover:text-cyan-300'}"
-        title={session.pinned ? 'unpin session' : 'pin session'}
-      >{#if pendingPins[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="pin" size={14} />{/if}</button>
-      {/if}
-      <!-- Desktop only: a phone row has no room for a fourth 44px action. -->
-      <button
-        type="button"
-        on:click={() => startRename(session)}
-        aria-label={`Rename ${session.display_name || session.name}`}
-        class="hidden lg:grid place-items-center lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-cyan-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-        title="rename session"
-      ><SidebarIcon name="pencil" size={14} /></button>
-      <button
-        type="button"
-        on:click={event => handleDone(session, event)}
-        disabled={!!pendingDone[session.name]}
-        aria-label={`${session.done_at ? 'Reopen' : 'Mark done'} ${session.display_name || session.name}`}
-        class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-emerald-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-        title={session.done_at ? 'reopen (move back to Recent)' : 'mark done (keeps the worktree and branch)'}
-      >{#if pendingDone[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name={session.done_at ? 'reset' : 'ok'} size={14} />{/if}</button>
-      {#if snoozed}
+      {#if editable(session)}
+      <!-- Actions: always visible on mobile. On desktop they appear on hover or focus;
+           in stacked rows they float over the metadata line so the title keeps the
+           full width, and that line holds no click target for them to cover. -->
+      <div class="flex items-center gap-px pr-1 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 lg:transition-opacity
+        {stacked ? 'lg:absolute lg:right-1 lg:top-[23px] lg:pr-0 lg:rounded lg:bg-[#1a283b] lg:shadow-[0_0_0_1px_#2b3950]' : ''}">
+        <!-- A snoozed session ignores its pin, and on a phone there is room for
+             three 44px actions beside the name, so Wake takes the pin's place. -->
+        {#if !snoozed}
         <button
           type="button"
-          on:click={event => handleWake(session, event)}
-          aria-label={`Wake ${session.display_name || session.name}`}
-          class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded text-violet-300 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-          title="wake now (move back to the list)"
-        ><SidebarIcon name="bell" size={14} /></button>
-      {:else}
+          data-pin-session={session.name}
+          on:click={() => handlePin(session, true)}
+          disabled={!!pendingPins[session.name]}
+          aria-pressed={!!session.pinned}
+          aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${session.display_name || session.name}`}
+          class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500 {session.pinned ? 'text-cyan-300' : 'text-[#8597b2] hover:text-cyan-300'}"
+          title={session.pinned ? 'unpin session' : 'pin session'}
+        >{#if pendingPins[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="pin" size={14} />{/if}</button>
+        {/if}
+        <!-- Desktop only: a phone row has no room for a fourth 44px action. -->
         <button
           type="button"
-          on:click={event => toggleSnoozeMenu(session, event)}
-          aria-expanded={snoozeMenuFor === session.name}
-          aria-label={`Snooze ${session.display_name || session.name}`}
-          class="hidden lg:grid place-items-center lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-violet-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-          title="snooze (hide until a time; a question or error wakes it)"
-        ><SidebarIcon name="moon" size={14} /></button>
-      {/if}
-      {#if session.gatepost?.logs_url}
-        <a
-          href={session.gatepost.logs_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="font-mono text-emerald-500 hover:text-emerald-300 text-sm lg:text-[10px] px-3 lg:px-1.5 py-3 lg:py-1 transition-colors"
-          title="Open Gatepost log viewer"
-        >logs</a>
-      {/if}
-      {#if hasRoutes}
+          on:click={() => startRename(session)}
+          aria-label={`Rename ${session.display_name || session.name}`}
+          class="hidden lg:grid place-items-center lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-cyan-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+          title="rename session"
+        ><SidebarIcon name="pencil" size={14} /></button>
         <button
-          on:click={() => toggleRoutes(session)}
-          class="font-mono text-blue-400 hover:text-blue-200 text-sm lg:text-[10px] px-3 lg:px-1.5 py-3 lg:py-1 transition-colors"
-          title="services"
-        >svc</button>
-      {/if}
-      {#if !session.remote || session.deletable}
-      <button
-        type="button"
-        on:click={() => handleDelete(session)}
-        disabled={!!deletingSessions[session.name]}
-        class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500
-          {deletingSessions[session.name] ? 'text-cyan-400 cursor-wait'
-            : pendingDelete === session.name ? 'text-red-300 bg-red-950/70 ring-1 ring-red-500/60'
-            : 'text-[#8597b2] hover:text-red-400'}"
-        title={deletingSessions[session.name] ? 'removing session…' : pendingDelete === session.name ? 'click again to delete (removes the worktree)' : 'delete session (asks again first)'}
-        aria-label={deletingSessions[session.name] ? `removing ${actionLabel}` : pendingDelete === session.name ? `confirm delete ${actionLabel}` : `delete ${actionLabel}`}
-      >{#if deletingSessions[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="trash" size={14} />{/if}</button>
+          type="button"
+          on:click={event => handleDone(session, event)}
+          disabled={!!pendingDone[session.name]}
+          aria-label={`${session.done_at ? 'Reopen' : 'Mark done'} ${session.display_name || session.name}`}
+          class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-emerald-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+          title={session.done_at ? 'reopen (move back to Recent)' : 'mark done (keeps the worktree and branch)'}
+        >{#if pendingDone[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name={session.done_at ? 'reset' : 'ok'} size={14} />{/if}</button>
+        {#if snoozed}
+          <button
+            type="button"
+            on:click={event => handleWake(session, event)}
+            aria-label={`Wake ${session.display_name || session.name}`}
+            class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded text-violet-300 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            title="wake now (move back to the list)"
+          ><SidebarIcon name="bell" size={14} /></button>
+        {:else}
+          <button
+            type="button"
+            on:click={event => toggleSnoozeMenu(session, event)}
+            aria-expanded={snoozeMenuFor === session.name}
+            aria-label={`Snooze ${session.display_name || session.name}`}
+            class="hidden lg:grid place-items-center lg:min-w-6 lg:min-h-6 rounded text-[#8597b2] hover:text-violet-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            title="snooze (hide until a time; a question or error wakes it)"
+          ><SidebarIcon name="moon" size={14} /></button>
+        {/if}
+        {#if session.gatepost?.logs_url}
+          <a
+            href={session.gatepost.logs_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="font-mono text-emerald-500 hover:text-emerald-300 text-sm lg:text-[10px] px-3 lg:px-1.5 py-3 lg:py-1 transition-colors"
+            title="Open Gatepost log viewer"
+          >logs</a>
+        {/if}
+        {#if hasRoutes}
+          <button
+            on:click={() => toggleRoutes(session)}
+            class="font-mono text-blue-400 hover:text-blue-200 text-sm lg:text-[10px] px-3 lg:px-1.5 py-3 lg:py-1 transition-colors"
+            title="services"
+          >svc</button>
+        {/if}
+        {#if !session.remote || session.deletable}
+        <button
+          type="button"
+          on:click={() => handleDelete(session)}
+          disabled={!!deletingSessions[session.name]}
+          class="grid place-items-center min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 rounded transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500
+            {deletingSessions[session.name] ? 'text-cyan-400 cursor-wait'
+              : pendingDelete === session.name ? 'text-red-300 bg-red-950/70 ring-1 ring-red-500/60'
+              : 'text-[#8597b2] hover:text-red-400'}"
+          title={deletingSessions[session.name] ? 'removing session…' : pendingDelete === session.name ? 'click again to delete (removes the worktree)' : 'delete session (asks again first)'}
+          aria-label={deletingSessions[session.name] ? `removing ${actionLabel}` : pendingDelete === session.name ? `confirm delete ${actionLabel}` : `delete ${actionLabel}`}
+        >{#if deletingSessions[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="trash" size={14} />{/if}</button>
+        {/if}
+      </div>
+      {:else if canRemove(session)}
+        {@const armed = removal?.key === session.name}
+        <!-- Confirms in place: a banner above the list would move this button. -->
+        <button
+          type="button"
+          data-remove-remote={session.name}
+          on:click={event => removeRemote(session.name, [session], event)}
+          on:keydown={ignoreRepeat}
+          aria-disabled={!!removal?.busy}
+          class="grid place-items-center self-center shrink-0 min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 mr-1 rounded text-[11px] font-mono focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500
+            {armed ? 'px-1.5 text-red-300 bg-red-950/70' : 'text-[#8597b2] hover:text-red-400'}"
+          title={armed ? 'click again to remove' : `remove from this list (nothing is deleted on ${host})`}
+          aria-label={`${armed ? 'confirm remove' : 'remove'} ${actionLabel}`}
+        >{#if armed}{removal.busy ? '…' : 'Confirm'}{:else}<SidebarIcon name="trash" size={14} />{/if}</button>
       {/if}
     </div>
-    {:else if canRemove(session)}
-      {@const armed = removal?.key === session.name}
-      <!-- Confirms in place: a banner above the list would move this button. -->
-      <button
-        type="button"
-        data-remove-remote={session.name}
-        on:click={event => removeRemote(session.name, [session], event)}
-        on:keydown={ignoreRepeat}
-        aria-disabled={!!removal?.busy}
-        class="grid place-items-center self-center shrink-0 min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 mr-1 rounded text-[11px] font-mono focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500
-          {armed ? 'px-1.5 text-red-300 bg-red-950/70' : 'text-[#8597b2] hover:text-red-400'}"
-        title={armed ? 'click again to remove' : `remove from this list (nothing is deleted on ${host})`}
-        aria-label={`${armed ? 'confirm remove' : 'remove'} ${actionLabel}`}
-      >{#if armed}{removal.busy ? '…' : 'Confirm'}{:else}<SidebarIcon name="trash" size={14} />{/if}</button>
+    <!-- These lines take the row's full width. Beside the row's icons, a phone has
+         no room for their buttons: they ran under the icons and could not be tapped. -->
+    {#if !session.remote && session.done_at && session.done_reason}
+      <!-- Filed by DevX, not the owner: say why, and offer to keep it. -->
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="flex items-start gap-1.5 min-w-0 pl-2.5 pr-1 pb-1.5 text-[12.5px] leading-[17px] font-sans cursor-pointer text-[#9daec5]" on:click={event => openFromRow(event, session)}>
+        <SidebarIcon name="ok" size={13} class="shrink-0 mt-0.5" />
+        <span class="line-clamp-2 min-w-0 wrap-anywhere" title={`Filed automatically: ${session.done_reason}`}>{session.done_reason}</span>
+        <span class="shrink-0 ml-auto">
+          <button
+            type="button"
+            on:click={event => handleKeep(session, event)}
+            aria-label={`Keep ${session.display_name || session.name}`}
+            title="reopen, and never file this session automatically"
+            class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+          >keep</button>
+        </span>
+      </div>
+    {/if}
+    {#if !session.remote && session.quota_resume_at}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="flex items-start gap-1.5 min-w-0 pl-2.5 pr-1 pb-1.5 text-[12.5px] leading-[17px] font-sans cursor-pointer text-amber-200" on:click={event => openFromRow(event, session)}>
+        <SidebarIcon name="clock" size={13} class="shrink-0 mt-0.5" />
+        <span class="line-clamp-2 min-w-0">{quotaLabel(session, new Date(activityNow))}</span>
+        <button
+          type="button"
+          on:click={() => handleAutoResume(session)}
+          aria-label={`${session.auto_resume === false ? 'Continue' : "Don't continue"} ${session.display_name || session.name} when its quota is back`}
+          title={session.auto_resume === false ? 'ask the agent to continue when its quota is back' : 'leave this session stopped when its quota is back'}
+          class="shrink-0 ml-auto min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+        >{session.auto_resume === false ? 'auto-resume' : "don't resume"}</button>
+      </div>
+    {/if}
+    {#if reason}
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="flex flex-wrap items-start gap-1.5 min-w-0 pl-2.5 pr-1 pb-1.5 text-[12.5px] leading-[17px] font-sans cursor-pointer {reasonStyle.color}" on:click={event => openFromRow(event, session)}>
+        <!-- Where there is little room the buttons wrap below the reason. -->
+        <span class="flex flex-[1_1_9rem] lg:flex-[1_1_7rem] items-start gap-1.5 min-w-0">
+          <SidebarIcon name={reasonStyle.icon} size={13} class="shrink-0 mt-0.5" />
+          <span class="line-clamp-2 min-w-0 wrap-anywhere" title={reason}>{reason}</span>
+          {#if session.attention_seen}<span class="shrink-0 text-[10px] font-mono text-[#8597b2]" title="You opened this; it stays until answered or dismissed">seen</span>{/if}
+        </span>
+        {#if editable(session)}
+        <!-- A group, so that a tap between two buttons does not open the session. -->
+        <span role="group" aria-label={`Actions for ${session.display_name || session.name}`} class="shrink-0 ml-auto flex items-center gap-1.5">
+          {#if needsYou}
+            <!-- Phones only: the row has no room for a snooze button there. -->
+            <button
+              type="button"
+              on:click={event => toggleSnoozeMenu(session, event)}
+              aria-expanded={snoozeMenuFor === session.name}
+              aria-label={`Snooze ${session.display_name || session.name}`}
+              class="lg:hidden min-h-11 px-2 text-[11px] font-mono text-violet-200 hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            >snooze</button>
+          {/if}
+          {#if !session.remote && handoffWaiting(session)}
+            <button
+              type="button"
+              on:click={() => reviewHandoff(session.name)}
+              aria-label={`Review handoff from ${session.display_name || session.name}`}
+              title="check the prompt, then start it in a new session"
+              class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-cyan-300 hover:text-white border border-cyan-900 rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            >review</button>
+          {/if}
+          {#if staysUntilAnswered(session)}
+            <button
+              type="button"
+              on:click={event => handleDismiss(session, event)}
+              aria-label={`Dismiss ${session.display_name || session.name}`}
+              class="min-h-11 lg:min-h-0 px-2 lg:px-1.5 text-[11px] font-mono text-[#9daec5] hover:text-white border border-[#233044] rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            >dismiss</button>
+          {/if}
+        </span>
+        {/if}
+      </div>
     {/if}
   </div>
 
