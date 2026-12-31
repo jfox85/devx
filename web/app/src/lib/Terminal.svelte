@@ -184,7 +184,6 @@
   let moreMenuOpen = false
   let statusPanelOpen = false
   let modalStack = []
-  let suppressNextPopState = false
   let splitMode = 'vertical' // vertical | horizontal | artifacts | terminal
   let artifactSearchOpen = false
   let artifactQuery = ''
@@ -219,7 +218,8 @@
   // fullscreen viewer is open: that is part of the covered view.
   let chatViewerOpen = false
   $: viewCovered = phone && artifactsIsVisible && !chatViewerOpen
-  $: syncPanelHistory(phone && artifactsIsVisible)
+  // It is a layer of its own there, so Back closes it.
+  $: setPanelLayer(phone && artifactsIsVisible)
   $: terminalPaneCSS = !artifactsIsVisible || phone ? 'flex: 1 1 0;' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
   $: artifactPaneCSS = phone ? '' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
   $: filteredArtifactSearchItems = artifactSearchItems.filter(a => {
@@ -316,8 +316,9 @@
     actionsMenuOpen = false
     moreMenuOpen = false
     statusPanelOpen = false
-    // syncPanelHistory drops the panel's entry if this session has it closed.
+    // setPanelLayer drops the panel if the incoming session has it closed.
     modalStack = modalStack.filter(type => type === 'artifact-panel')
+    syncHistory()
     artifactSearchOpen = false
     artifactQuery = ''
     artifactSearchItems = []
@@ -769,48 +770,54 @@
   const ACTIVITY_POLL_INTERVAL_MS = 250 // stays below terminal write rate limits
   const FITADDON_SETTLE_MS     = 200   // time for FitAddon → ioctl to propagate
 
+  // Back closes the top layer: modalStack lists the open ones, bottom first, and
+  // syncHistory gives browser history one entry for each. history.go() finishes
+  // later (popstate), so changes made meanwhile are applied when it has.
+  let historyBase = window.history.state?.devxDepth || 0
+  let historyDepth = 0 // our entries above historyBase
+  let traversing = false
+  let destroyed = false
+
+  function syncHistory() {
+    if (traversing || destroyed) return
+    const extra = modalStack.length - historyDepth
+    if (extra < 0) {
+      traversing = true
+      history.go(extra)
+      return
+    }
+    const entry = depth => ({ devxModal: modalStack[depth - 1], devxDepth: historyBase + depth })
+    try {
+      while (historyDepth < modalStack.length) {
+        history.pushState(entry(historyDepth + 1), '', window.location.href)
+        historyDepth++
+      }
+      // Removing a lower layer leaves the entries short by one, not in order.
+      if (historyDepth && history.state?.devxModal !== modalStack[historyDepth - 1]) history.replaceState(entry(historyDepth), '', window.location.href)
+    } catch { /* the browser limits how often history may change */ }
+  }
+
   function pushModalHistory(type) {
     modalStack = [...modalStack, type]
-    try { history.pushState({ devxModal: type }, '', window.location.href) } catch { /* ignore */ }
+    syncHistory()
+  }
+
+  function popModalHistory(type) {
+    if (!modalStack.includes(type)) return
+    modalStack = modalStack.filter(layer => layer !== type)
+    syncHistory()
+  }
+
+  // The panel lies under every other layer, whenever it opens.
+  function setPanelLayer(open) {
+    if (open === modalStack.includes('artifact-panel')) return
+    modalStack = open ? ['artifact-panel', ...modalStack] : modalStack.filter(layer => layer !== 'artifact-panel')
+    syncHistory()
   }
 
   function openArtifactFullScreen() {
     if (!artifactFullScreen) pushModalHistory('artifact-fullscreen')
     artifactFullScreen = true
-  }
-
-  function popModalHistory(type) {
-    // Only its own entry: a viewer torn down on a session switch reports its
-    // close a second time, when the panel's entry is on top.
-    if (modalStack[modalStack.length - 1] !== type) return
-    modalStack = modalStack.slice(0, -1)
-    if (history.state?.devxModal === type) {
-      try {
-        suppressNextPopState = true
-        historySettled = new Promise(resolve => { settleHistory = resolve })
-        history.back()
-      } catch {
-        suppressNextPopState = false
-        settleHistory()
-      }
-    }
-  }
-
-  // On phones the artifacts panel covers the view, so Back closes it. It opens
-  // and closes from many places, some of which also pop another entry, and
-  // history.back() finishes later: wait for that, then match what is on screen.
-  let historySettled = Promise.resolve()
-  let settleHistory = () => {}
-  let destroyed = false
-  async function syncPanelHistory() {
-    await tick()
-    while (suppressNextPopState) await historySettled
-    if (destroyed) return
-    const shown = phone && artifactsIsVisible
-    if (shown === modalStack.includes('artifact-panel')) return
-    if (shown) pushModalHistory('artifact-panel')
-    // Under another entry it stays until Back reaches it, and then does nothing.
-    else if (modalStack[modalStack.length - 1] === 'artifact-panel') popModalHistory('artifact-panel')
   }
 
   function handleChatViewerOpened() {
@@ -903,50 +910,33 @@
   }
 
   function handlePopState() {
-    if (suppressNextPopState) {
-      suppressNextPopState = false
-      settleHistory()
-      return
+    const depth = history.state?.devxDepth || 0
+    historyBase = Math.min(historyBase, depth)
+    historyDepth = depth - historyBase
+    if (traversing) {
+      traversing = false
+    } else {
+      actionsMenuOpen = false
+      while (modalStack.length > historyDepth) {
+        const type = modalStack[modalStack.length - 1]
+        modalStack = modalStack.slice(0, -1)
+        closeLayer(type)
+      }
     }
-    const type = modalStack[modalStack.length - 1]
-    modalStack = modalStack.filter((_, i) => i !== modalStack.length - 1)
-    if (type === 'pane-viewer') {
-      closePaneViewer(false)
-      return
-    }
-    if (type === 'artifact-panel') {
-      if (phone && artifactsIsVisible) closeArtifacts()
-      return
-    }
-    if (type === 'artifact-viewer') {
+    syncHistory()
+  }
+
+  // Closes what Back has just taken off modalStack.
+  function closeLayer(type) {
+    if (type === 'artifact-panel') closeArtifacts()
+    else if (type === 'pane-viewer') closePaneViewer(false)
+    else if (type === 'artifact-fullscreen') closeArtifactFullScreen(false)
+    else if (type === 'artifact-search') closeArtifactSearch(false)
+    else if (type === 'artifact-viewer') {
       artifactViewerOpen = false
       chatViewerOpen = false
       artifactPaneComponent?.closeViewer?.()
       chatComponent?.closeViewer?.()
-      return
-    }
-    if (type === 'artifact-fullscreen') {
-      closeArtifactFullScreen(false)
-      return
-    }
-    if (type === 'artifact-search') {
-      closeArtifactSearch(false)
-      return
-    }
-    if (paneViewerOpen) {
-      closePaneViewer(false)
-      return
-    }
-    if (artifactFullScreen) {
-      closeArtifactFullScreen(false)
-      return
-    }
-    if (artifactSearchOpen) {
-      closeArtifactSearch(false)
-      return
-    }
-    if (actionsMenuOpen) {
-      actionsMenuOpen = false
     }
   }
 
@@ -1502,7 +1492,8 @@
     selectedArtifactID = artifact.id
     artifactPaneOpen = true
     if (splitMode === 'terminal') splitMode = 'vertical'
-    closeArtifactSearch()
+    // Focusing the terminal under the panel would bring up the keyboard.
+    closeArtifactSearch(true, { focus: !phone })
   }
 
   $: if (artifactSearchIndex >= filteredArtifactSearchItems.length) artifactSearchIndex = Math.max(0, filteredArtifactSearchItems.length - 1)
@@ -1736,8 +1727,8 @@
   })
   onDestroy(() => {
     destroyed = true
-    // Leaving with the panel open: do not leave a Back press that does nothing.
-    if (!suppressNextPopState && modalStack[modalStack.length - 1] === 'artifact-panel' && history.state?.devxModal === 'artifact-panel') history.back()
+    // Leaving with layers open: do not leave Back presses that do nothing.
+    if (historyDepth) history.go(-historyDepth)
     window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndeliveredPrompt)
     clearInterval(windowPollTimer)
     piDiscoveryController?.abort()

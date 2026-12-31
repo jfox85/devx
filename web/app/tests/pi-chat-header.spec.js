@@ -158,6 +158,47 @@ test('an open panel splits the view when the window grows, and leaves no Back en
   expect(await draft.evaluate(el => !!el.closest('[inert]'))).toBe(false)
 })
 
+test('growing the window under an open viewer leaves one Back entry, for the viewer', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { toggle, panel } = await startWithArtifacts(page)
+  await toggle.click()
+  await panel.getByRole('button', { name: '[view]' }).click()
+  const viewer = page.getByRole('dialog', { name: 'artifact viewer' })
+  await expect.poll(() => historyEntry(page)).toBe('artifact-viewer')
+  await page.setViewportSize({ width: 1280, height: 844 })
+  await expect.poll(() => page.evaluate(() => history.state?.devxDepth)).toBe(1)
+  await page.goBack()
+  await expect(viewer).toHaveCount(0)
+  await expect(panel).toBeVisible()
+  await expect.poll(() => historyEntry(page)).toBeNull()
+  // And shrinking again puts the panel's entry back under a new viewer.
+  await panel.getByRole('button', { name: '[view]' }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => page.evaluate(() => history.state?.devxDepth)).toBe(2)
+  await page.goBack()
+  await expect(viewer).toHaveCount(0)
+  await expect(panel).toBeVisible()
+  await page.goBack()
+  await expect(panel).toHaveCount(0)
+})
+
+test('leaving the session with the panel open leaves no Back entry', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { toggle } = await startWithArtifacts(page)
+  await toggle.click()
+  await expect.poll(() => historyEntry(page)).toBe('artifact-panel')
+  await page.getByRole('button', { name: 'Back to session list' }).click()
+  await expect.poll(() => historyEntry(page)).toBeNull()
+  // Quick taps settle on what is shown.
+  await page.getByRole('button', { name: /^Chat test/ }).click()
+  for (let i = 0; i < 5; i++) await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect.poll(() => page.evaluate(() => history.state?.devxDepth ?? 0)).toBe(1)
+  await page.goBack()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect.poll(() => historyEntry(page)).toBeNull()
+})
+
 test('a session opened with a focused artifact shows it on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const { panel } = await startWithArtifacts(page)
