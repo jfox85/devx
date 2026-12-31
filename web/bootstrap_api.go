@@ -45,7 +45,7 @@ func (s *Server) composeBootstrap(ctx context.Context, sessionPayload map[string
 	if s.Worker != nil && s.Worker.CanView() {
 		dirCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 		defer cancel()
-		if page, err := s.Worker.Page(dirCtx, ""); err == nil {
+		if page, err := s.directoryPage(dirCtx, ""); err == nil {
 			resp["directory"] = page
 		}
 	}

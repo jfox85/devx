@@ -394,6 +394,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
 	if s.Worker != nil && s.Worker.CanView() {
 		mux.HandleFunc("GET /api/directory", s.handleDirectory)
+		mux.HandleFunc("POST /api/directory/remove", s.handleDirectoryRemove)
 	}
 	// Remote show — uploads a file and broadcasts to all SSE clients.
 	mux.HandleFunc("POST /api/show", s.handleShow)

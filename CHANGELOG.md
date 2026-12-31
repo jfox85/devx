@@ -6,6 +6,11 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Offline Boat sessions
+- Remove offline sessions of other workers from the local web list, one at a
+  time or all Boat sessions together. VMs and snapshots are not touched, and
+  a session returns if its worker reports again.
+
 ### Effort levels
 - Choose Pi's effort when starting a session, in the start box's model picker
   or with `devx session create --model ... --effort ...`.
