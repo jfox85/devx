@@ -15,6 +15,7 @@
   export let fullScreen = false
   export let onToggleFullScreen = () => {}
   export let onInsert = () => {}
+  export let beginReview = null
   export let onStartHandoff = () => {}
   export let onClose = () => {}
   // The host (Terminal) owns browser history so mobile/browser Back closes the
@@ -454,7 +455,7 @@
 
 <svelte:window on:click={handleWindowClick} />
 
-<div class="h-full min-h-0 flex flex-col bg-[#0b1020] text-gray-200 relative outline-none border-l border-[#1e2d4a]" tabindex="0" role="application" aria-label="artifacts panel" on:paste={handlePaste} on:dragenter={(e) => { if (!readOnlyList && Array.from(e.dataTransfer?.items || []).some(i => i.kind === 'file')) dragOver = true }} on:dragover={(e) => e.preventDefault()} on:dragleave={() => { dragOver = false }} on:drop={handleDrop}>
+<div class="h-full min-h-0 flex flex-col bg-[#0b1020] text-gray-200 relative outline-none lg:border-l border-[#1e2d4a]" tabindex="0" role="application" aria-label="artifacts panel" on:paste={handlePaste} on:dragenter={(e) => { if (!readOnlyList && Array.from(e.dataTransfer?.items || []).some(i => i.kind === 'file')) dragOver = true }} on:dragover={(e) => e.preventDefault()} on:dragleave={() => { dragOver = false }} on:drop={handleDrop}>
   <div class="min-h-[44px] shrink-0 flex items-center gap-2 border-b border-[#1e2d4a] px-2 bg-[#0a0e1a]">
     <div class="text-xs font-mono text-cyan-300 flex-1 truncate">artifacts {artifacts.length ? `(${artifacts.length})` : ''}</div>
 
@@ -503,9 +504,8 @@
         </div>
       {/if}
     </div>
-    {#if readOnlyList}
-      <button class="lg:hidden text-cyan-300 min-h-11 min-w-11" aria-label="Close artifacts" on:click={onClose}>✕</button>
-    {:else}
+    <button class="lg:hidden text-cyan-300 min-h-11 min-w-11" aria-label="Close artifacts" on:click={onClose}>✕</button>
+    {#if !readOnlyList}
       <input bind:this={fileInput} class="hidden" type="file" multiple on:change={(e) => { handleFiles(e.target.files); e.target.value = '' }} />
     {/if}
   </div>
@@ -624,7 +624,7 @@
   {/if}
 
   {#if viewerOpen}
-    <ArtifactViewer sessionName={session.name} items={sortedArtifacts.filter(isViewable)} startID={viewerStartID} onClose={closeViewerFromUI} />
+    <ArtifactViewer sessionName={session.name} {beginReview} items={sortedArtifacts.filter(isViewable)} startID={viewerStartID} onClose={closeViewerFromUI} />
   {/if}
 
   {#if textModalOpen || renameModalOpen}

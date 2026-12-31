@@ -62,7 +62,7 @@ test.describe('rename a session — mobile', () => {
     // The name shows even when tmux tabs fill the row below.
     await expect(page.getByRole('tab', { name: '0:pi' })).toBeVisible()
     await expect(header.getByText('Beta', { exact: true })).toBeVisible()
-    for (const name of ['Back to session list', 'Rename Beta', 'Pin Beta']) {
+    for (const name of ['Back to session list', 'Rename Beta', 'Session actions']) {
       const box = await header.getByRole('button', { name }).boundingBox()
       expect(box.width).toBeGreaterThanOrEqual(44)
       expect(box.height).toBeGreaterThanOrEqual(44)
@@ -80,6 +80,15 @@ test.describe('rename a session — mobile', () => {
     expect(api.renames).toEqual([{ name: 'beta', displayName: long }])
     await header.getByRole('button', { name: 'Back to session list' }).click()
     await expect(page.locator('[data-session-row="beta"]')).toHaveText(long)
+  })
+
+  test('the actions menu can start a rename', async ({ page }) => {
+    await mockAPI(page)
+    const header = await openBeta(page)
+    await header.getByRole('button', { name: 'Session actions' }).click()
+    await header.getByRole('menuitem', { name: 'Rename session' }).click()
+    await expect(header.getByRole('textbox', { name: 'Rename Beta' })).toBeFocused()
+    await expect(page.getByRole('menu')).toHaveCount(0)
   })
 
   test('the name cannot be changed or cancelled while it is being saved', async ({ page }) => {

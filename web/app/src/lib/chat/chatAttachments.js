@@ -35,6 +35,19 @@ export async function prepareAttachment(file,{FileReader:Reader=globalThis.FileR
  if(size>ATTACHMENT_LIMITS.text)throw new Error('Each text file must be 64 KiB or smaller.')
  return {id:globalThis.crypto.randomUUID(),name,kind,mimeType:/\.(md|markdown)$/i.test(name)?'text/markdown':/\.json$/i.test(name)?'application/json':'text/plain',size,text}
 }
+// Notes travel with the attachment draft, not in the editable general prompt.
+// Number after removals, including ordinary photos in the wire image order.
+export function turnText(draft, files) {
+ const parts=[draft]
+ let image=0
+ for(const file of files){
+  if(file.kind==='image')image++
+  if(!file.review)continue
+  const label=file.kind==='image'?`Marked image ${image}`:'Artifact'
+  parts.push(`${label}: ${file.review.source}\n${file.review.note.trim()}`.trimEnd())
+ }
+ return parts.filter(Boolean).join('\n\n')
+}
 export function attachmentPayload(files=[]) {
  return {
   ...(files.some(f=>f.kind==='image')?{images:files.filter(f=>f.kind==='image').map(({mimeType,data})=>({type:'image',mimeType,data}))}:{}),

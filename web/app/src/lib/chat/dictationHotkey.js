@@ -7,7 +7,8 @@ export const HOLD_MS = 400
 
 /** True when a dialog or another overlay is on top of the element. */
 export function isCovered(element) {
-  if (!element) return true
+  // The page makes a view inert while another one covers it.
+  if (!element || element.closest('[inert]')) return true
   const overlays = '[aria-modal="true"], [data-overlay]'
   // Overlays fill the page or the pane, so the nearest visible point will do.
   const box = element.getBoundingClientRect()

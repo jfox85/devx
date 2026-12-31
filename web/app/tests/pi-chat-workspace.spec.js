@@ -59,6 +59,9 @@ test('Pi opens Chat without attaching a terminal; switching views preserves shar
 test('shell tab retains the terminal and hides the Pi view toggle', async ({ page }) => {
   await setup(page)
   await expect(page.getByLabel('Message Pi')).toBeVisible()
+  // On a phone the tmux tabs belong to the Terminal view.
+  await expect(page.getByRole('tab')).toHaveCount(0)
+  await page.getByRole('group', { name: 'Workspace view' }).getByRole('button', { name: 'Terminal', exact: true }).click()
   await page.getByRole('tab', { name: '1:shell', exact: true }).click()
   await expect(page.getByTitle('Terminal — chat-test')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Chat', exact: true })).toHaveCount(0)

@@ -68,6 +68,8 @@ it('knows when a dialog covers an element', () => {
   document.body.innerHTML = '<p id="page"></p><div aria-modal="true"><p id="inside"></p></div>'
   expect(isCovered(document.getElementById('page'))).toBe(true)
   expect(isCovered(document.getElementById('inside'))).toBe(false)
+  document.body.insertAdjacentHTML('afterbegin', '<div inert><p id="under"></p></div>')
+  expect(isCovered(document.getElementById('under'))).toBe(true)
   document.body.insertAdjacentHTML('beforeend', '<div aria-modal="true"></div>') // on top of the first
   expect(isCovered(document.getElementById('inside'))).toBe(true)
 })

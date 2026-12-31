@@ -398,7 +398,7 @@ test.describe('provider usage widget — mobile (390px)', () => {
     await page.goto('/')
 
     await page.getByRole('button', { name: /^Alpha/ }).click()
-    const menuButton = page.getByTitle('terminal and artifact actions')
+    const menuButton = page.getByRole('button', { name: 'Session actions' })
     await expect(menuButton).toBeVisible()
 
     await menuButton.click()
