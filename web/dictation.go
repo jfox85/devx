@@ -16,18 +16,24 @@ import (
 )
 
 // Voice dictation: the browser streams 24 kHz mono 16-bit PCM over one
-// websocket, and DevX relays it to OpenAI's realtime transcription. Only audio
-// leaves this machine, and the API key never reaches the browser.
+// websocket, and DevX relays it to OpenAI's realtime transcription. The API key
+// never reaches the browser. Without clean up (dictation_cleanup.go), only the
+// audio leaves this machine.
 //
-// Client protocol: binary frames of audio, then the text frame "stop".
-// Replies: {"partial": "..."} while speaking, then one final {"text": "..."}
-// or {"error": "busy" | "silence" | "failed"}.
+// Client protocol: binary frames of audio, then the text frame "stop", or
+// "stop+names" to fix misheard names, or "stop+rewrite" to tidy the wording.
+// For those, a text frame {"context": "recent conversation"} comes earlier,
+// best before any audio.
+// Replies: {"partial": "..."} while speaking, {"transcript": "..."} before
+// cleaning up, then one final {"text": "..."}, with "cleanup": "failed" when
+// that is
+// still the transcript or "check" when a "not" came or went, or {"error": "busy" | "silence" | "failed"}.
 
 const (
 	dictationModel       = "gpt-live-transcribe"
 	dictationBytesPerSec = 24000 * 2
-	// The browser stops at two minutes; the margin covers its last frames.
-	dictationMaxBytes = dictationBytesPerSec * 125
+	// The browser stops at ten minutes; the margin covers its last frames.
+	dictationMaxBytes = dictationBytesPerSec * 605
 	// Audio held while OpenAI is still connecting.
 	dictationMaxPending   = dictationBytesPerSec * 15
 	dictationChunk        = dictationBytesPerSec
@@ -40,13 +46,14 @@ const (
 var (
 	dictationURL           = "wss://api.openai.com/v1/realtime?intent=transcription"
 	dictationReadyTimeout  = 15 * time.Second
-	dictationRecordTimeout = 135 * time.Second
+	dictationRecordTimeout = 615 * time.Second
 	dictationFinishTimeout = 30 * time.Second
 	// A recording browser sends audio 20 times a second. One that goes quiet
 	// has lost its connection, and OpenAI's must not stay open for it.
 	dictationIdleTimeout = 15 * time.Second
 	// Every start may cost money, so a runaway page cannot open them freely.
-	dictationStarts = newSimpleRateLimiter(12, time.Minute)
+	// Holding a key to talk makes many short recordings.
+	dictationStarts = newSimpleRateLimiter(30, time.Minute)
 	// Recordings at the same time, across all of the owner's browsers.
 	dictationSlots = make(chan struct{}, 3)
 )
@@ -110,7 +117,8 @@ func dictate(ctx context.Context, client *websocket.Conn, fromClient <-chan dict
 	if !dictationStarts.allow("dictation", time.Now()) {
 		return map[string]string{"error": "busy"}
 	}
-	text, err := relayDictation(ctx, client, fromClient, key)
+	var cleanup dictationCleanup
+	text, err := relayDictation(ctx, client, fromClient, key, &cleanup)
 	switch {
 	case errors.Is(err, errDictationCancelled):
 		return nil
@@ -120,7 +128,31 @@ func dictate(ctx context.Context, client *websocket.Conn, fromClient <-chan dict
 	case text == "":
 		return map[string]string{"error": "silence"}
 	}
+	if cleanup.mode != "" {
+		// The browser has the words from here on, whatever happens next.
+		if writeDictation(client, map[string]string{"transcript": text}) != nil {
+			return nil
+		}
+		cleaned, err := cleanDictation(ctx, fromClient, key, text, cleanup)
+		switch {
+		case errors.Is(err, errDictationCancelled):
+			return nil
+		case err != nil:
+			logWebError("dictation clean up: %v", err)
+			return map[string]string{"text": text, "cleanup": "failed"}
+		case negationChanged(text, cleaned):
+			return map[string]string{"text": cleaned, "cleanup": "check"}
+		}
+		text = cleaned
+	}
 	return map[string]string{"text": text}
+}
+
+// dictationCleanup is what the browser asked for beside the transcript.
+type dictationCleanup struct {
+	hints   bool   // listen for the names in context, and those DevX knows
+	context string // recent conversation, empty for a new session
+	mode    string // "names", "rewrite", or "" for the words as spoken
 }
 
 var errDictationCancelled = errors.New("cancelled")
@@ -185,7 +217,7 @@ func dialDictation(ctx context.Context, key string) <-chan dictationDial {
 // relayDictation runs one recording and returns its transcript, "" for
 // silence. This goroutine makes every write to both connections. A client
 // that disconnects before "stop" never has its audio committed.
-func relayDictation(parent context.Context, client *websocket.Conn, fromClient <-chan dictationFrame, key string) (string, error) {
+func relayDictation(parent context.Context, client *websocket.Conn, fromClient <-chan dictationFrame, key string, cleanup *dictationCleanup) (string, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	dialed := dialDictation(ctx, key)
@@ -194,6 +226,7 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 		upstream     *websocket.Conn
 		fromUpstream <-chan dictationFrame
 		pending      bytes.Buffer // audio from before OpenAI was ready
+		started      bool         // the browser has sent something
 		ready        bool
 		stopped      bool
 		total        int
@@ -210,6 +243,23 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 	defer idle.Stop()
 	sendAudio := func(audio []byte) error {
 		return writeDictation(upstream, map[string]any{"type": "input_audio_buffer.append", "audio": audio})
+	}
+	// Sent after the browser's first frame, and again when names to listen for
+	// come later.
+	configure := func() error {
+		transcription := map[string]any{"model": dictationModel}
+		if cleanup.hints {
+			transcription["prompt"] = "A software developer dictating a message to a coding agent."
+			transcription["keywords"] = dictationKeywords(dictationNames(), cleanup.context, dictationMaxKeywords)
+		}
+		return writeDictation(upstream, map[string]any{"type": "session.update", "session": map[string]any{
+			"type": "transcription",
+			"audio": map[string]any{"input": map[string]any{
+				"format":         map[string]any{"type": "audio/pcm", "rate": 24000},
+				"transcription":  transcription,
+				"turn_detection": nil,
+			}},
+		}})
 	}
 	commit := func() error {
 		return writeDictation(upstream, map[string]any{"type": "input_audio_buffer.commit"})
@@ -232,15 +282,10 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 			upstream = dial.conn
 			upstream.SetReadLimit(512 << 10)
 			fromUpstream = readDictation(ctx, upstream)
-			if err := writeDictation(upstream, map[string]any{"type": "session.update", "session": map[string]any{
-				"type": "transcription",
-				"audio": map[string]any{"input": map[string]any{
-					"format":         map[string]any{"type": "audio/pcm", "rate": 24000},
-					"transcription":  map[string]any{"model": dictationModel},
-					"turn_detection": nil,
-				}},
-			}}); err != nil {
-				return "", fmt.Errorf("start: %w", err)
+			if started {
+				if err := configure(); err != nil {
+					return "", fmt.Errorf("start: %w", err)
+				}
 			}
 
 		case frame := <-fromClient:
@@ -251,6 +296,24 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 				return "", errors.New("audio after stop")
 			}
 			idle.Reset(dictationIdleTimeout)
+			var extra struct {
+				Context *string `json:"context"`
+			}
+			isContext := frame.kind == websocket.TextMessage && json.Unmarshal(frame.data, &extra) == nil && extra.Context != nil
+			if isContext {
+				cleanup.hints, cleanup.context = true, cleanDictationContext(*extra.Context)
+			}
+			if !started || isContext {
+				started = true
+				if upstream != nil && !stopped {
+					if err := configure(); err != nil {
+						return "", fmt.Errorf("start: %w", err)
+					}
+				}
+			}
+			if isContext {
+				continue
+			}
 			if frame.kind == websocket.BinaryMessage {
 				total += len(frame.data)
 				if len(frame.data) == 0 || len(frame.data)%2 != 0 || total > dictationMaxBytes || (!ready && total > dictationMaxPending) {
@@ -263,7 +326,13 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 				}
 				continue
 			}
-			if string(frame.data) != "stop" {
+			switch string(frame.data) {
+			case "stop":
+			case "stop+names":
+				cleanup.mode = "names"
+			case "stop+rewrite":
+				cleanup.mode = "rewrite"
+			default:
 				return "", errors.New("unknown message")
 			}
 			// OpenAI rejects a commit of less than 100 ms.
@@ -300,7 +369,11 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 					continue
 				}
 				ready = true
+				flushed := time.Now().Add(dictationWriteTimeout)
 				for pending.Len() > 0 {
+					if time.Now().After(flushed) {
+						return "", errors.New("sending the first audio took too long")
+					}
 					if err := sendAudio(pending.Next(dictationChunk)); err != nil {
 						return "", fmt.Errorf("send audio: %w", err)
 					}

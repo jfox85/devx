@@ -19,7 +19,7 @@ const binding = { instance: 'launch-1', session_id: 'chat-1', pane_id: '%1', win
 async function setup(page, agent) {
   mkdirSync(dir, { recursive: true })
   const conversation = { ...binding, revision: 1, state: 'idle', agent, model: 'faux/faux-1', capabilities: { commands: true, queue: true, runtime_updates: true, queue_edit: true }, messages: [{ id: 'a1', role: 'assistant', text: 'What should I do next?' }] }
-  const posts = [], audio = [], starts = []
+  const posts = [], audio = [], starts = [], texts = []
   await page.addInitScript(data => {
     localStorage.setItem('devx_authed', '1')
     window.EventSource = class { constructor() { this.closed = false } addEventListener(type, callback) { if (type === 'snapshot') setTimeout(() => { if (!this.closed) callback({ data: JSON.stringify(data) }) }, 0) } close() { this.closed = true } }
@@ -43,13 +43,17 @@ async function setup(page, agent) {
   await page.routeWebSocket('**/api/dictation/live', socket => {
     let frames = 0
     socket.onMessage(message => {
+      if (typeof message === 'string') texts.push(message)
+      if (message.startsWith?.('{')) return
+      if (message === 'stop+names') { socket.send(JSON.stringify({ transcript: 'Run the tests in Div X.' })); setTimeout(() => socket.send(JSON.stringify({ text: 'Run the tests in DevX.' })), 300); return }
+      if (message === 'stop+rewrite') { socket.send(JSON.stringify({ transcript: 'um so run the the tests and uh fix what fails' })); setTimeout(() => socket.send(JSON.stringify({ text: 'Run the tests and fix what fails.' })), 800); return }
       if (message === 'stop') { socket.send(JSON.stringify({ text: 'Run the tests and fix what fails.' })); return }
       audio.push(message)
       if (++frames === 5) socket.send(JSON.stringify({ partial: 'Run the tests and' }))
     })
   })
   await page.goto('/')
-  return { posts, audio, starts }
+  return { posts, audio, starts, texts }
 }
 const openChat = page => page.getByRole('button', { name: /^Voice test/ }).click()
 
@@ -106,6 +110,131 @@ test('finishes into the draft for review, and cancel leaves the draft alone', as
   await expectComposerValue(editor, 'Please: Run the tests and fix what fails.')
   await page.screenshot({ path: resolve(dir, 'pi-review-390.png') })
   expect(posts).toHaveLength(0)
+})
+
+for (const width of [390, 1280]) {
+  test(`keeps a long draft in view while adding to it at ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await setup(page, 'pi')
+    await openChat(page)
+    const editor = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+    const draft = 'This is what I said the first time, and it is long enough to wrap on a phone.'
+    await editor.fill(draft)
+    await page.getByRole('button', { name: 'Dictate message' }).click()
+    await expect(page.getByLabel('Live transcript')).toBeVisible()
+    await expect(editor).toBeInViewport({ ratio: 1 })
+    await expectComposerValue(editor, draft)
+    await expect(page.getByText('Adding to your draft')).toBeVisible()
+    // The old text sits above the new.
+    const old = await editor.boundingBox(), added = await page.getByLabel('Live transcript').boundingBox()
+    expect(old.y + old.height).toBeLessThanOrEqual(added.y)
+    await expectFineWaveform(page)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
+    await page.screenshot({ path: resolve(dir, `pi-adding-${width}.png`) })
+    await page.getByRole('button', { name: 'Finish dictation' }).click()
+    await expectComposerValue(editor, draft + ' Run the tests and fix what fails.')
+  })
+}
+
+test('the shortcut works from the editor: tap to start and finish, hold to talk', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 844 })
+  const { posts } = await setup(page, 'pi')
+  await openChat(page)
+  const editor = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+  await editor.fill('First.')
+  await page.keyboard.press('Alt+KeyD')
+  await expect(page.getByLabel('Live transcript')).toBeVisible()
+  await page.keyboard.press('Alt+KeyD')
+  const once = 'First. Run the tests and fix what fails.'
+  await expectComposerValue(editor, once)
+  await expect(editor).toBeFocused()
+  await page.keyboard.down('Alt')
+  await page.keyboard.down('KeyD')
+  await expect(page.getByLabel('Live transcript')).toBeVisible()
+  await expect(page.getByText('Let go to finish')).toBeVisible()
+  await page.screenshot({ path: resolve(dir, 'pi-holding-1280.png') })
+  await page.keyboard.up('KeyD')
+  await page.keyboard.up('Alt')
+  await expectComposerValue(editor, once + ' Run the tests and fix what fails.')
+  expect(posts).toHaveLength(0)
+})
+
+test('fixes names from the conversation when chosen', async ({ page }) => {
+  const { texts } = await setup(page, 'pi')
+  await openChat(page)
+  await page.getByRole('button', { name: 'Dictate message' }).click()
+  await expect(page.getByLabel('Live transcript')).toBeVisible()
+  expect(texts).toEqual([])
+  await page.getByText('Fix names', { exact: true }).click()
+  await page.screenshot({ path: resolve(dir, 'pi-fix-names-390.png') })
+  await page.getByRole('button', { name: 'Finish dictation' }).click()
+  await expect(page.getByText('Fixing names…')).toBeVisible()
+  await expectComposerValue(page.getByRole('combobox', { name: 'Message Pi', exact: true }), 'Run the tests in DevX.')
+  expect(texts[0]).toContain('What should I do next?')
+  expect(texts[1]).toBe('stop+names')
+})
+
+for (const width of [320, 390, 1280]) {
+  test(`rewrites when chosen, and gives the exact words back at ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const { posts } = await setup(page, 'pi')
+    await openChat(page)
+    const editor = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+    await editor.fill('Please:')
+    await page.getByRole('button', { name: 'Dictate message' }).click()
+    await expect(page.getByLabel('Live transcript')).toBeVisible()
+    await page.getByText('Rewrite', { exact: true }).click()
+    await expect(page.getByRole('radio', { name: 'Rewrite' })).toBeChecked()
+    await expect(page.getByRole('button', { name: 'Finish and send' })).toHaveCount(0) // reviewed first
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
+    if (speech) await page.waitForTimeout(3500)
+    await page.screenshot({ path: resolve(dir, `pi-rewrite-choice-${width}.png`) })
+    await page.getByRole('button', { name: 'Finish dictation' }).click()
+    await expect(page.getByText('Rewriting…')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Use as spoken' })).toBeInViewport({ ratio: 1 })
+    await expectComposerValue(editor, 'Please: Run the tests and fix what fails.')
+    await page.screenshot({ path: resolve(dir, `pi-rewritten-${width}.png`) })
+    await page.getByRole('button', { name: 'Use my exact words' }).click()
+    await expectComposerValue(editor, 'Please: um so run the the tests and uh fix what fails')
+    expect(posts).toHaveLength(0)
+  })
+}
+
+test('counts down before the limit', async ({ page }) => {
+  await setup(page, 'pi')
+  await openChat(page)
+  await page.getByRole('button', { name: 'Dictate message' }).click()
+  await expect(page.getByLabel('Live transcript')).toBeVisible()
+  await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 585_000 })
+  await expect(page.getByText(/^1[0-5]s left$/)).toBeVisible()
+  await page.screenshot({ path: resolve(dir, 'pi-countdown-390.png') })
+})
+
+test('works in a scrolled new session box, and stops when a dialog covers it', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 420 })
+  await setup(page, 'pi')
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('devx:newSession')))
+  const box = page.getByRole('dialog', { name: 'New session' })
+  await expect(box.getByRole('button', { name: 'Dictate prompt' })).toBeVisible()
+  await box.locator('#session-prompt').evaluate(el => { let node = el; while (node && node.scrollHeight <= node.clientHeight + 40) node = node.parentElement; node.scrollTop = 190 })
+  await page.keyboard.press('Alt+KeyD')
+  await expect(box.getByLabel('Live transcript')).toHaveCount(1)
+  await page.keyboard.press('Alt+KeyD')
+  await expect(box.locator('#session-prompt')).toHaveValue('Run the tests and fix what fails.')
+  await page.keyboard.press('Alt+KeyD')
+  await expect(box.getByRole('button', { name: 'Finish dictation' })).toHaveCount(1)
+  await box.locator('#session-model').click()
+  // The picker keeps the focus, and the keys, when the recording ends behind it.
+  const picker = page.locator('[data-overlay] section[role=dialog]')
+  await expect(picker).toBeVisible()
+  await page.waitForTimeout(600)
+  expect(await picker.evaluate(el => el.contains(document.activeElement))).toBe(true)
+  await expect(box.locator('#session-prompt')).toHaveValue(/fails\. Run the tests and fix what fails\.$/)
+  await page.keyboard.press('Alt+KeyD')
+  await expect(box.getByRole('group', { name: 'Voice dictation' })).toHaveCount(0) // behind the picker
+  await page.keyboard.press('Escape')
+  await expect(picker).toHaveCount(0)
+  await expect(box).toBeVisible()
 })
 
 for (const width of [390, 1280]) {

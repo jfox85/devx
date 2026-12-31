@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DICTATION_ERRORS, DICTATION_MAX_SECONDS, WORKLET, insertDictation, levelFromRMS, openMicrophone, startDictation } from './dictation.js'
+import { DICTATION_ERRORS, DICTATION_MAX_SECONDS, WORKLET, dictationContext, dictationNotice, insertDictation, restoreSpoken, levelFromRMS, openMicrophone, startDictation } from './dictation.js'
 
 class FakeSocket {
   constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; this.sent = []; FakeSocket.last = this }
@@ -9,7 +9,7 @@ class FakeSocket {
   reply(message) { this.onmessage({ data: JSON.stringify(message) }) }
 }
 
-function record() {
+function record(options = {}) {
   const mic = { closed: 0, tail: null }
   const calls = { phases: [], levels: [], partials: [], done: [] }
   const session = startDictation({
@@ -17,19 +17,23 @@ function record() {
     onLevel: level => calls.levels.push(level),
     onPartial: text => calls.partials.push(text),
     onDone: result => calls.done.push(result),
+    ...options,
   }, {
     WebSocket: FakeSocket,
     openMicrophone: (onAudio, onLost, signal) => new Promise((resolve, reject) => {
-      const opened = { close: () => { mic.closed++ }, flush: async () => { if (mic.tail) onAudio(mic.tail, 0.1) } }
+      const opened = { close: sound => { mic.closed++; mic.sound = sound }, flush: async () => { if (mic.tail) onAudio(mic.tail, 0.1) } }
       Object.assign(mic, { onAudio, onLost, signal, refuse: name => reject(Object.assign(new Error(name), { name })), allow: () => resolve(opened) })
     }),
   })
+  sessions.push(session)
   return { session, mic, calls }
 }
 const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve() }
 
 beforeEach(() => { vi.useFakeTimers(); FakeSocket.last = null })
-afterEach(() => vi.useRealTimers())
+// Every recording ends, as in the page, so that the next can have the microphone.
+const sessions = []
+afterEach(async () => { for (const session of sessions.splice(0)) session.cancel(); await settle(); vi.useRealTimers() })
 
 describe('startDictation', () => {
   it('keeps audio recorded before the socket opens, then returns the transcript', async () => {
@@ -87,8 +91,72 @@ describe('startDictation', () => {
     mic.allow(); await settle()
     FakeSocket.last.open()
     vi.advanceTimersByTime(DICTATION_MAX_SECONDS * 1000); await settle()
+    expect(mic.sound).toBe(true)
+    const owner = record()
+    owner.mic.allow(); await settle(); owner.session.stop(); await settle()
+    expect(owner.mic.sound).toBe(false)
+    const cancelled = record()
+    cancelled.mic.allow(); await settle(); cancelled.session.cancel()
+    expect(cancelled.mic.sound).toBe(false)
+    const lost = record()
+    lost.mic.allow(); await settle(); lost.mic.onLost()
+    expect(lost.mic.sound).toBe(true)
     expect(calls.phases).toEqual(['recording', 'transcribing'])
-    expect(FakeSocket.last.sent).toEqual(['stop'])
+  })
+  it('sends the conversation first, and only when names are to be fixed', async () => {
+    const { session, mic, calls } = record({ cleanup: 'names', context: () => 'about Gatepost' })
+    mic.allow(); await settle()
+    mic.onAudio('one', 0.1)
+    FakeSocket.last.open()
+    session.stop(); await settle()
+    expect(FakeSocket.last.sent).toEqual(['{"context":"about Gatepost"}', 'one', 'stop+names'])
+    FakeSocket.last.reply({ transcript: 'the gate post' })
+    FakeSocket.last.reply({ text: 'the Gatepost' })
+    expect(calls).toMatchObject({ phases: ['recording', 'transcribing', 'fixing'], done: [{ text: 'the Gatepost', original: 'the gate post' }] })
+
+    const later = record({ context: () => 'about Gatepost' })
+    later.mic.allow(); await settle()
+    FakeSocket.last.open()
+    later.mic.onAudio('one', 0.1)
+    expect(FakeSocket.last.sent).toEqual(['one'])
+    later.session.setCleanup('names'); later.session.setCleanup(''); later.session.setCleanup('rewrite')
+    later.session.stop(); await settle()
+    expect(FakeSocket.last.sent).toEqual(['one', '{"context":"about Gatepost"}', 'stop+rewrite'])
+  })
+  it('keeps the words that arrived when the connection is lost', async () => {
+    const partly = record()
+    partly.mic.allow(); await settle()
+    FakeSocket.last.open(); FakeSocket.last.reply({ partial: 'a long thought ' }); FakeSocket.last.onclose()
+    expect(partly.calls.done).toEqual([{ text: 'a long thought', error: DICTATION_ERRORS.partial }])
+    const unfixed = record({ cleanup: 'names' })
+    unfixed.mic.allow(); await settle()
+    FakeSocket.last.open(); unfixed.session.stop(); await settle()
+    FakeSocket.last.reply({ transcript: 'all of it' }); FakeSocket.last.onclose()
+    expect(unfixed.calls.done).toEqual([{ text: 'all of it', unchanged: true }])
+  })
+  it('keeps what a microphone heard when it is lost while stopping', async () => {
+    const { session, mic, calls } = record()
+    mic.allow(); await settle()
+    FakeSocket.last.open(); mic.onAudio('one', 0.1)
+    session.stop(); mic.onLost(); await settle()
+    expect(FakeSocket.last.sent).toEqual(['one', 'stop'])
+    FakeSocket.last.reply({ text: 'all of it' })
+    expect(calls.done).toEqual([{ text: 'all of it' }])
+  })
+  it('takes the words as spoken instead of waiting, and says when cleaning up failed', async () => {
+    const skipped = record({ cleanup: 'rewrite' })
+    skipped.mic.allow(); await settle()
+    FakeSocket.last.open(); skipped.session.skipCleanup(); skipped.session.stop(); await settle()
+    skipped.session.skipCleanup()
+    expect(skipped.calls.done).toEqual([])
+    FakeSocket.last.reply({ transcript: 'um yes' }); skipped.session.skipCleanup()
+    FakeSocket.last.reply({ text: 'Yes.' })
+    expect(skipped.calls.done).toEqual([{ text: 'um yes' }])
+    const failed = record({ cleanup: 'rewrite' })
+    failed.mic.allow(); await settle()
+    FakeSocket.last.open(); failed.session.stop(); await settle()
+    FakeSocket.last.reply({ transcript: 'um yes' }); FakeSocket.last.reply({ text: 'um yes', cleanup: 'failed' })
+    expect(failed.calls.done).toEqual([{ text: 'um yes', unchanged: true }])
   })
   it('gives up when no transcript comes, or when it never connects', async () => {
     const silent = record()
@@ -138,6 +206,15 @@ describe('openMicrophone', () => {
       expect(contexts.at(-1).state).toBe('closed')
     }
   })
+  it('waits for the last microphone to be let go', async () => {
+    const first = record()
+    first.mic.allow(); await settle()
+    allow = null
+    openMicrophone(() => {}, () => {}).catch(() => {}); await settle()
+    expect(allow).toBeNull()
+    first.session.cancel(); await settle()
+    expect(allow).toBeTruthy()
+  })
   it('gives up, releasing the microphone, when audio never starts', async () => {
     const opening = openMicrophone(() => {}, () => {})
     const failed = expect(opening).rejects.toThrow('timed out')
@@ -172,6 +249,33 @@ describe('the audio worklet', () => {
   })
 })
 
+it('takes the newest conversation text, within a limit', () => {
+  const messages = Array.from({ length: 50 }, (_, i) => ({ role: i % 2 ? 'user' : 'assistant', text: 'n' + i + ' ' + 'x'.repeat(900) }))
+  const context = dictationContext(messages, 'my draft')
+  expect(context.length).toBeLessThanOrEqual(40_000)
+  expect(context.split('\n').slice(0, -1).every(line => line.endsWith('x'.repeat(900)))).toBe(true) // whole messages
+  expect(context).toContain('n49')
+  expect(context).not.toContain('n1 ')
+  expect(context.endsWith('my draft')).toBe(true)
+  expect(dictationContext(undefined)).toBe('')
+  // The end of a very long message, not nothing.
+  const long = dictationContext([{ role: 'assistant', text: 'start\n' + ('line of text\n'.repeat(5000)) + 'the end' }], 'draft')
+  expect(long).toMatch(/^assistant: line of text\n[\s\S]*the end\ndraft$/)
+  expect(dictationContext([{ role: 'tool', text: 'raw' }, { role: 'assistant', text: 'raw', subagent_notice: {} }])).toBe('')
+})
+it('goes back to the spoken words only while nothing before them or in them changed', () => {
+  const cleaned = { before: 'Yes. ', text: 'Yes.', original: 'um yes' }
+  expect(restoreSpoken('Yes. Yes. No.', cleaned)).toBe('Yes. um yes No.')
+  expect(restoreSpoken('Yes. Yes, please.', cleaned)).toBeNull()
+  expect(restoreSpoken('So: Yes. Yes.', cleaned)).toBeNull()
+  expect(restoreSpoken('Yes.', cleaned)).toBeNull()
+})
+it('tells the owner what did not go as asked', () => {
+  expect(dictationNotice(null)).toBe('')
+  expect(dictationNotice({ text: 'x' })).toBe('')
+  expect(dictationNotice({ text: 'x', check: true })).toContain('not')
+  expect(dictationNotice({ text: 'x', unchanged: true, error: 'lost' })).toBe('lost')
+})
 it('spaces dictated text from the words around it', () => {
   expect(insertDictation('', 'Hi')).toEqual({ value: 'Hi', caret: 2 })
   expect(insertDictation('Fix', 'the bug')).toEqual({ value: 'Fix the bug', caret: 11 })

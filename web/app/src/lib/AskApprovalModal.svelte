@@ -146,7 +146,7 @@
 </script>
 
 {#if current}
-  <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+  <div data-overlay class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
     <div bind:this={dialog} class="w-full max-w-lg rounded-xl border border-amber-400/40 bg-[#111827] p-5 shadow-2xl text-gray-100" role="dialog" aria-modal="true" aria-labelledby="ask-approval-title" tabindex="-1" on:keydown={handleKeydown}>
       <div class="mb-3 text-xs font-mono uppercase tracking-widest text-amber-300">Pending DevX ask approval</div>
       <h2 id="ask-approval-title" class="text-lg font-semibold mb-3">Allow responder agent?</h2>

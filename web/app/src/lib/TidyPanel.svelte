@@ -65,7 +65,7 @@
 </script>
 
 <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
-<div class="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-6 bg-black/50">
+<div data-overlay class="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-6 bg-black/50">
   <div bind:this={panel} role="dialog" aria-modal="true" aria-label="Tidy project folder" tabindex="-1" on:keydown={keydown}
     class="w-full max-w-lg max-h-full overflow-y-auto bg-[#0d1117] border border-[#1e2d4a] rounded-lg p-4 space-y-3 text-[13px] font-sans text-gray-300 outline-none">
     <h2 class="text-gray-100 text-base font-semibold">{result ? 'Folder tidied' : 'Tidy the main folder'}</h2>

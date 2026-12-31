@@ -23,7 +23,7 @@
   onDestroy(() => window.removeEventListener('keydown', handleWindowKeydown))
 </script>
 
-<div class="absolute inset-0 z-50 bg-black/70 flex items-start justify-center p-8" on:click={onClose}>
+<div data-overlay class="absolute inset-0 z-50 bg-black/70 flex items-start justify-center p-8" on:click={onClose}>
   <div class="w-full max-w-2xl bg-[#0b1020] border border-[#1e2d4a] rounded-lg shadow-xl overflow-hidden" on:click|stopPropagation>
     <div class="flex items-center border-b border-[#1e2d4a] px-3 py-2 gap-2">
       <div class="text-[11px] font-mono text-cyan-300 shrink-0">{mode === 'open' ? 'open' : 'insert'}</div>

@@ -81,6 +81,14 @@ breaking changes, which are always called out).
   box: a microphone, a live waveform and transcript, then send (or start)
   directly or review the text first. Set `dictation_api_key` (an OpenAI key) to turn it on; see
   [docs/pi-chat.md](docs/pi-chat.md#voice-dictation).
+- Dictation shortcut: tap ⌥D (Alt+D) to start and finish, or hold it to talk.
+- Dictation keeps the text already in the box in view and only adds to it. It can
+  run for ten minutes, counts down the last 30 seconds and sounds when it stops by
+  itself. A broken connection no longer loses the words heard so far.
+- Optional clean up while dictating: "Fix names" corrects misheard names from the
+  recent conversation, and "Rewrite" has a model tidy the wording, with a way back
+  to the exact words. Choose in the recording bar or the **+** menu. Off by default
+  because both send recent messages to OpenAI.
 
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated
