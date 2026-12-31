@@ -24,7 +24,7 @@
   let phase = 'starting', partial = '', levels = [], seconds = 0, width = 0
   let cleanup = loadCleanup()
   const group = 'dictation-cleanup-' + Math.random().toString(36).slice(2)
-  let sendAfter = false, tooEarly = false, session, timer, root, stopButton, cancelButton, statusElement, preview
+  let sendAfter = false, tooEarly = false, away = false, session, timer, leftTimer, root, stopButton, cancelButton, statusElement, preview
 
   $: sends = CLEANUPS.find(choice => choice.mode === cleanup)?.sends
   $: bars = Math.min(HISTORY, Math.floor(width / PITCH))
@@ -42,7 +42,7 @@
   export function end(how) {
     if (phase !== 'starting') return finish(false)
     // The browser's question about the microphone also takes the page's focus.
-    if (how === 'blur') return
+    if (how === 'blur') { away = true; return }
     tooEarly = how === 'hold'
     cancel()
   }
@@ -89,6 +89,13 @@
         // off those that a stray Enter must not press now.
         if (next !== 'recording') { clearInterval(timer); tick().then(() => focus(statusElement)); return }
         if (isCovered(root)) { cancel(); return }
+        // The key was let go in another window. Focus comes back by itself after
+        // the microphone question; when it does not, nobody means to record.
+        if (away) leftTimer = setTimeout(() => {
+          if (phase !== 'recording' || document.hasFocus()) return
+          tooEarly = true
+          cancel()
+        }, 1000)
         const since = Date.now()
         timer = setInterval(() => {
           seconds = Math.floor((Date.now() - since) / 1000)
@@ -112,6 +119,7 @@
   })
   onDestroy(() => {
     clearInterval(timer)
+    clearTimeout(leftTimer)
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', visibility)
     if (keepOnClose) session?.stop()
     else session?.cancel()

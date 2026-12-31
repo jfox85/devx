@@ -256,9 +256,10 @@ func TestDictationRewriteMustStillBeWhatWasSaid(t *testing.T) {
 }
 
 func TestDictationCleanUpStopsWhenTheBrowserLeaves(t *testing.T) {
-	stopped := make(chan struct{})
+	arrived, stopped := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
+		close(arrived)
 		<-r.Context().Done()
 		close(stopped)
 	}))
@@ -267,7 +268,10 @@ func TestDictationCleanUpStopsWhenTheBrowserLeaves(t *testing.T) {
 	dictationCleanupURL = srv.URL
 	defer func() { dictationCleanupURL = old }()
 	fromClient := make(chan dictationFrame)
-	time.AfterFunc(50*time.Millisecond, func() { fromClient <- dictationFrame{err: io.EOF} })
+	go func() {
+		<-arrived
+		fromClient <- dictationFrame{err: io.EOF}
+	}()
 	if _, err := cleanDictation(t.Context(), fromClient, "k", "words", dictationCleanup{mode: "rewrite"}); err != errDictationCancelled {
 		t.Fatalf("err = %v", err)
 	}
@@ -393,5 +397,36 @@ func TestDictationTidyFitsTheTextAroundTheCursor(t *testing.T) {
 	before, after := dictationAround(strings.Repeat("é", 5000), strings.Repeat("é", 5000))
 	if before != strings.Repeat("é", 600) || after != strings.Repeat("é", 200) {
 		t.Fatalf("%d before, %d after", len(before), len(after))
+	}
+}
+
+func TestDictationHidesSecretsTheCursorIsIn(t *testing.T) {
+	for _, tc := range [][4]string{
+		{"password: ", "hunter2 then", "password: ", "… then"},
+		{"password: hun", "ter2 then", "password: …", " then"},
+		{"pass", "word: hunter2 then", "pass", "word: … then"},
+		{"é password: hunter2, and", " then", "é password: … and", " then"},
+		{"token=hunter2 a ", "b token=hunter2", "token=… a ", "b token=…"},
+		{"key 1234abcd5678", "efgh9012ijkl ok", "key …", " ok"},
+		{"Run the", " tests", "Run the", " tests"},
+		{"", "", "", ""},
+	} {
+		if before, after := dictationAround(tc[0], tc[1]); before != tc[2] || after != tc[3] {
+			t.Errorf("%q|%q became %q|%q", tc[0], tc[1], before, after)
+		}
+	}
+}
+
+func TestDictationFixesKeepWholeNumbers(t *testing.T) {
+	names := []string{"v12", "port８０８１", "gpt-6.1-terra", "api-2"}
+	for _, tc := range []struct{ text, heard, correct, want string }{
+		{"use v1.2", "v1.2", "v12", "use v1.2"},
+		{"use port８０８０", "port８０８０", "port８０８１", "use port８０８０"},
+		{"use GPT 6.1 Terra", "GPT 6.1 Terra", "gpt-6.1-terra", "use gpt-6.1-terra"},
+		{"use API 2", "API 2", "api-2", "use api-2"},
+	} {
+		if got := applyDictationFixes(tc.text, []dictationFix{{tc.heard, tc.correct}}, names); got != tc.want {
+			t.Errorf("%q = %q, want %q", tc.text, got, tc.want)
+		}
 	}
 }

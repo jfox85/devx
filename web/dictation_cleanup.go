@@ -89,7 +89,9 @@ var (
 	dictationOpaque = regexp.MustCompile(`[A-Za-z0-9+=_-]{24,}`)
 
 	dictationNegation = regexp.MustCompile(`(?i)\b(?:no|not|never|none|nor|neither|nothing|nobody|nowhere|cannot|without|(?:do|does|did|is|are|was|were|has|have|had|ca|wo|could|should|would)nt)\b|n['’]t\b`)
-	dictationNumber   = regexp.MustCompile(`[0-9]`)
+	dictationDigit    = regexp.MustCompile(`[0-9]`)
+	// A whole number, so that 1.2 is not 12.
+	dictationNumber = regexp.MustCompile(`\p{Nd}+(?:[.,:/]\p{Nd}+)*`)
 	// "No wait, make it ten" and "maybe, I don't know, like" may go unmentioned.
 	dictationAside = regexp.MustCompile(`(?i)\b(?:no,? (?:wait|actually|sorry|i mean)\b|i (?:don['’]?t|do not) know,)`)
 
@@ -107,26 +109,53 @@ var (
 // cleanDictationContext drops what looks like a credential, then bounds the
 // conversation text. In that order: a cut could hide what a secret is.
 func cleanDictationContext(text string) string {
-	text = strings.ToValidUTF8(text, "")
-	for _, secret := range dictationSecrets {
-		text = secret.ReplaceAllString(text, "${1}…")
-	}
-	text = dictationOpaque.ReplaceAllStringFunc(text, func(run string) string {
-		if len(dictationNumber.FindAllString(run, -1)) >= 3 {
-			return "…"
-		}
-		return run
-	})
+	text, _ = redactDictation(strings.ToValidUTF8(text, ""), 0)
 	if len(text) > dictationMaxContext {
 		text = strings.ToValidUTF8(text[len(text)-dictationMaxContext:], "")
 	}
 	return text
 }
 
+// redactDictation replaces what looks like a credential with "…". It returns
+// where the cursor, a byte offset, is after that.
+func redactDictation(text string, cursor int) (string, int) {
+	const mark = "…"
+	replace := func(pattern *regexp.Regexp, wanted func(string) bool) {
+		var out strings.Builder
+		from, moved := 0, cursor
+		for _, match := range pattern.FindAllStringSubmatchIndex(text, -1) {
+			start, end := match[0], match[1]
+			if len(match) > 2 && match[3] >= 0 {
+				start = match[3] // the first group stays
+			}
+			if wanted != nil && !wanted(text[start:end]) {
+				continue
+			}
+			out.WriteString(text[from:start])
+			out.WriteString(mark)
+			if cursor >= end {
+				moved += len(mark) - (end - start)
+			} else if cursor > start {
+				moved = out.Len()
+			}
+			from = end
+		}
+		out.WriteString(text[from:])
+		text, cursor = out.String(), moved
+	}
+	for _, secret := range dictationSecrets {
+		replace(secret, nil)
+	}
+	replace(dictationOpaque, func(run string) bool { return len(dictationDigit.FindAllString(run, -1)) >= 3 })
+	return text, cursor
+}
+
 // dictationAround bounds the text on each side of the cursor, without what looks
-// like a credential.
+// like a credential, also when the cursor is in the middle of one.
 func dictationAround(before, after string) (string, string) {
-	left, right := []rune(cleanDictationContext(before)), []rune(cleanDictationContext(after))
+	before = strings.ToValidUTF8(before, "")
+	text, cursor := redactDictation(before+strings.ToValidUTF8(after, ""), len(before))
+	left, right := []rune(text[:cursor]), []rune(text[cursor:])
 	return string(left[max(0, len(left)-600):]), string(right[:min(len(right), 200)])
 }
 

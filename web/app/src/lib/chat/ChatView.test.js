@@ -530,6 +530,27 @@ describe('voice dictation', () => {
     expect(last()).toBe('')
     expect(m.posts()).toHaveLength(0)
   })
+  it('tidies with the conversation it was recorded in', async () => {
+    const m = voice({}, { messages: [{ id: 'a1', role: 'assistant', text: 'About Gatepost' }] })
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 3, session_id: 'pi-s2', messages: [{ id: 'b1', role: 'assistant', text: 'About Caddy' }] })); await flush()
+    expect(m.session().context().context).toContain('Gatepost')
+    expect(m.session().context().context).not.toContain('Caddy')
+  })
+  it.each([[false, 'gives up'], [true, 'goes on']])('with the page left while the microphone started, and focus back: %s, it %s', async back => {
+    vi.useFakeTimers()
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(back)
+    try {
+      const m = voice()
+      window.dispatchEvent(Object.assign(new KeyboardEvent('keydown', { code: 'KeyD', key: '∂', altKey: true, cancelable: true }), { getModifierState: () => false })); flushSync()
+      vi.advanceTimersByTime(500); window.dispatchEvent(new Event('blur')); flushSync()
+      expect(m.session().cancel).not.toHaveBeenCalled()
+      m.session().onPhase('recording'); flushSync()
+      vi.advanceTimersByTime(1100); flushSync()
+      expect(m.session().cancel).toHaveBeenCalledTimes(back ? 0 : 1)
+      expect(m.target.textContent.includes('You let go before the microphone was ready')).toBe(!back)
+    } finally { hasFocus.mockRestore(); vi.useRealTimers() }
+  })
   it('cancels on Escape and shows errors', async () => {
     const m = voice()
     byLabel(m.target, 'Dictate message').click(); await flush()

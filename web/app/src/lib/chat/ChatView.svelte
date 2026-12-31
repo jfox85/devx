@@ -547,7 +547,7 @@
     voiceNotice = null
     cleaned = discarded = null
     dictationSession = s.binding.session_id
-    dictationPlace = { draft: s.draft, at: composerVisited && inputEl ? inputEl.selectionEnd : s.draft.length }
+    dictationPlace = { messages: s.messages, draft: s.draft, at: composerVisited && inputEl ? inputEl.selectionEnd : s.draft.length }
     dictating = true
     // The draft stays in view; show the end of it, where the words will go.
     tick().then(() => { const element = inputEl; if (element && (!composerVisited || element.selectionEnd === s.draft.length)) element.scrollTop = element.scrollHeight })
@@ -570,7 +570,7 @@
   // Where the words go, which clean up also fits them to: after a selection,
   // never over it, since dictating only ever adds. An editor nobody has opened
   // has its caret at the start: append. So too when the draft has changed.
-  let dictationPlace = { draft: '', at: 0 }
+  let dictationPlace = { messages: [], draft: '', at: 0 }
   const place = (draft, result, from = dictationPlace) => placeDictation(draft, result, draft === from.draft ? from.at : draft.length)
   const DICTATED_EVENT = 'devx:dictated'
   function keepDictation(result) {
@@ -1517,7 +1517,7 @@
     on:submit|preventDefault={() => submit()}
   >
     <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing} class:composer-voice={showMic} class:composer-dictating={dictating}>
-      {#if dictating}<DictationBar bind:this={dictationBar} keepOnClose held={dictationHeld} addingTo={s.draft.trim() ? 'your draft' : ''} context={() => cleanupContext(s.messages, dictationPlace.draft, dictationPlace.at)} start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
+      {#if dictating}<DictationBar bind:this={dictationBar} keepOnClose held={dictationHeld} addingTo={s.draft.trim() ? 'your draft' : ''} context={() => cleanupContext(dictationPlace.messages, dictationPlace.draft, dictationPlace.at)} start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
       <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
       <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} on:focusin={()=>composerVisited=true} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}
