@@ -257,6 +257,27 @@ test('tidied words carry on the sentence at the cursor', async ({ page }) => {
   await page.evaluate(() => localStorage.removeItem('devx_dictation_cleanup'))
 })
 
+test('words go after a link chosen in a draft nobody has opened', async ({ page }) => {
+  await setup(page, 'pi')
+  await openChat(page)
+  const editor = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+  await editor.fill('See https://example.com before release')
+  await page.waitForTimeout(600) // saved
+  await page.reload()
+  await openChat(page)
+  const chip = editor.locator('[data-inline-url]')
+  await expect(chip).toHaveCount(1)
+  // A touch on the link selects it without focusing the editor.
+  await chip.evaluate(el => {
+    const box = el.getBoundingClientRect(), point = { identifier: 1, target: el, clientX: box.x + 8, clientY: box.y + 8 }
+    for (const type of ['touchstart', 'touchend']) el.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches: type === 'touchstart' ? [point] : [], changedTouches: [point] }))
+  })
+  await expect(page.getByRole('dialog', { name: 'Link options' })).toBeVisible()
+  await page.getByRole('button', { name: 'Dictate message' }).click()
+  await page.getByRole('button', { name: 'Finish dictation' }).click()
+  await expectComposerValue(editor, 'See https://example.com Run the tests and fix what fails. before release')
+})
+
 test('counts down before the limit', async ({ page }) => {
   await setup(page, 'pi')
   await openChat(page)

@@ -395,19 +395,3 @@ func TestDictationTidyFitsTheTextAroundTheCursor(t *testing.T) {
 		t.Fatalf("%d before, %d after", len(before), len(after))
 	}
 }
-
-func TestDictationDropsWordsTheModelRepeated(t *testing.T) {
-	for _, tc := range []struct{ answer, before, said, want string }{
-		{"I think I should wait.", "I think", "I should wait.", "I should wait."},
-		{"I think I should wait.", "Hm. I  think ", "I should wait.", "I should wait."},
-		{"Run the tests. Then stop.", "Run the tests.", "Run the tests. Then stop.", "Run the tests. Then stop."},
-		{"I should wait.", "I think I", "I should wait.", "I should wait."},
-		{"Then stop.", "Run the tests.", "Then stop.", "Then stop."},
-		{"I thinking.", "I think", "I thinking.", "I thinking."},
-		{"é", "a b", "é", "é"},
-	} {
-		if got := dropRepeated(tc.answer, tc.before, tc.said); got != tc.want {
-			t.Errorf("%q after %q = %q, want %q", tc.answer, tc.before, got, tc.want)
-		}
-	}
-}

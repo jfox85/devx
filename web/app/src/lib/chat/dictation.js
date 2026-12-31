@@ -146,8 +146,8 @@ export function insertDictation(value, text, at = value.length) {
   let before = value.slice(0, at)
   const after = value.slice(at)
   // Tidied words can start with the punctuation that the text before them lacks.
-  // That goes right after the last word; .env does not.
-  const joins = /^([,;:!?]|\.(\s|$))/.test(text)
+  // That goes right after the last word; .env and :8080 do not.
+  const joins = /^[.,;:!?]+(\s|$)/.test(text)
   if (joins) before = before.replace(/[^\S\n]+$/, '')
   const lead = before && !joins && !/[\s([{]$/.test(before) ? ' ' : ''
   const trail = after && !/^[\s.,;:!?)\]}]/.test(after) ? ' ' : ''

@@ -522,7 +522,7 @@
   $: dictationCanSend = s.connected && !waiting && !!snap && !snap.read_only && (snap.state === 'idle' || !!flags.queue) && !s.busyReason && !s.tooLong && !s.pending && !s.controlPending && !preparing
   function dictate() {
     actionsOpen = false; commandsOpen = false; paletteHidden = true
-    if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null }
+    if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null; composerVisited = true }
     if (s.error) chat.dismissError()
     voiceNotice = null
     dictationSession = s.binding.session_id

@@ -316,7 +316,7 @@ func rewriteDictation(ctx context.Context, url, key, text string, cleanup dictat
 	if err != nil {
 		return "", err
 	}
-	answer = dropRepeated(strings.TrimSpace(answer), cleanup.before, text)
+	answer = strings.TrimSpace(answer)
 	// Tidying shortens a little. Much longer is an answer or an addition, and
 	// much shorter a summary: neither is what the owner said.
 	was, now := utf8.RuneCountInString(text), utf8.RuneCountInString(answer)
@@ -324,22 +324,6 @@ func rewriteDictation(ctx context.Context, url, key, text string, cleanup dictat
 		return "", fmt.Errorf("rewrite of %d characters has %d", was, now)
 	}
 	return answer, nil
-}
-
-// dropRepeated takes off words from before the cursor that a model wrote again
-// at the start of its answer, unless the speaker said them again.
-func dropRepeated(answer, before, said string) string {
-	startsWith := func(s, prefix string) bool {
-		return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
-	}
-	words := strings.Fields(before)
-	for i := max(0, len(words)-30); i < len(words)-1; i++ {
-		tail := strings.Join(words[i:], " ")
-		if rest := answer[min(len(answer), len(tail)):]; startsWith(answer, tail) && strings.HasPrefix(rest, " ") && !startsWith(said, tail) {
-			return strings.TrimSpace(rest)
-		}
-	}
-	return answer
 }
 
 // askDictationModel returns the model's whole answer, or an error when it is

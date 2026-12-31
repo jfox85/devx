@@ -299,7 +299,7 @@ it('spaces dictated text from the words around it', () => {
   // Punctuation joins the word before it.
   expect(insertDictation('Run it', '. Then stop.').value).toBe('Run it. Then stop.')
   expect(insertDictation('Run it ', ', but not today.').value).toBe('Run it, but not today.')
-  expect(insertDictation('Open the', '.env file').value).toBe('Open the .env file')
+  for (const code of ['.env', '!important', ':8080', '?debug=1']) expect(insertDictation('Add ', code).value).toBe('Add ' + code)
 })
 it('maps loudness to a bounded bar height', () => {
   expect(levelFromRMS(0)).toBe(0)
