@@ -133,6 +133,42 @@ Attachment drafts are retained until confirmed admission. The browser checks
 that recovery state can be saved before sending. Storage failure blocks sending
 with an explicit error. A delayed Stop cannot interrupt a later run.
 
+## Voice dictation
+
+The web Chat composer has a microphone for both Pi and Antigravity. To turn it
+on, give DevX an OpenAI API key and restart `devx web`. Either put it in your own
+`~/.config/devx/config.yaml`:
+
+```yaml
+dictation_api_key: "sk-..."
+```
+
+or set `DEVX_DICTATION_API_KEY` in the environment of `devx web`. A key in a
+project's `.devx/config.yaml` is ignored. Without a key there is no microphone.
+
+Tap the microphone and allow access. A live waveform and the words so far
+replace the composer. Then:
+
+- **↑** finishes and sends straight away (or queues / redirects while the agent works).
+- **■** finishes and puts the text in the draft at the caret, for review.
+- **×** or Esc discards the recording.
+
+Recording stops by itself after two minutes, or when the page is hidden, and the
+text goes to the draft. If a message cannot be sent when the transcript arrives,
+it also stays in the draft.
+
+The new session box has the same microphone. There **↑** finishes and starts the
+session, **■** puts the text in the prompt, and Esc discards only the recording.
+
+Audio streams through DevX to OpenAI's `gpt-live-transcribe` as you speak and is
+billed to that key. DevX keeps it in memory only and never gives the key to the
+browser. Cancelling cannot recall audio already sent. At most 12 recordings can
+start per minute.
+
+Browsers allow the microphone only on HTTPS or localhost. A reverse proxy must
+pass WebSocket upgrades for `/api/dictation/live`. The native desktop app, Terminal
+view and Pilot (sessions on other workers) do not have dictation.
+
 ## Managed agents and containers
 
 New MCP-managed launches expose **read-only Chat** alongside existing agent

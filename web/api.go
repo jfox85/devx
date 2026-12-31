@@ -40,6 +40,7 @@ func registerAPIRoutesWithHub(mux *http.ServeMux, hub *sseHub) {
 	registerPiChatRoutes(mux)
 	mux.HandleFunc("GET /api/agent-library/file", handleLibraryFile)
 	mux.HandleFunc("GET /api/health", handleHealth)
+	mux.HandleFunc("GET /api/dictation/live", handleDictation)
 	mux.HandleFunc("POST /api/login", handleLogin)
 	mux.HandleFunc("GET /api/sessions", handleListSessions)
 	mux.HandleFunc("GET /api/sessions/stale", handleStaleSessions)
@@ -240,6 +241,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"default_session_target": defaultTarget,
 		"agents":                 agents,
 		"default_agent":          defaultAgent,
+		"dictation_enabled":      dictationKey() != "",
 		"usage_enabled":          s.usageEnabled(),
 		"usage_dashboard_url":    s.usageDashboardURL(),
 	}

@@ -367,6 +367,7 @@ Useful user-global config (`~/.config/devx/config.yaml`; executable Gatepost com
 
 ```yaml
 web_secret_token: "..."              # required for `devx web`
+dictation_api_key: "sk-..."          # optional OpenAI key: voice dictation in web Chat
 gatepost:
   agent_image: gatepost-pi-agent:latest
   # Prefer packaged commands when available:
