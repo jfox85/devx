@@ -5,6 +5,7 @@
 
   export let src
   export let title
+  export let saving = false
 
   const TOOLS = [
     { id: 'pen', label: 'Pen', path: 'M4 20l1-5L16 4l4 4L9 19z' },
@@ -53,6 +54,7 @@
   export function hasMarks() { return !!(strokes.length || active) }
 
   export async function renderFile(maxBytes) {
+    if (active) throw new Error('Finish the current stroke before adding to the draft.')
     if (!strokes.length) return null
     if (!size || !image) throw new Error('The image is still loading. Try again in a moment.')
     return renderMarkedFile(image, size, strokes, title, maxBytes)
@@ -152,7 +154,7 @@
   }
 
   function pointerdown(e) {
-    if (!frame || e.button !== 0) return
+    if (saving || !frame || e.button !== 0) return
     if (e.pointerType === 'pen') cancelGesture() // a resting palm may have landed first
     else if (active?.fromPen) return
     if (pointers.size >= 2) return
@@ -222,6 +224,7 @@
   }
 
   function keydown(e) {
+    if (saving) return
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
       e.preventDefault()
       e.stopPropagation()
@@ -247,6 +250,8 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="markup"
+  inert={saving}
+  aria-busy={saving}
   on:keydown={keydown}
   on:touchstart|passive|stopPropagation={() => {}}
   on:touchend|stopPropagation={() => {}}
@@ -261,11 +266,11 @@
       {/each}
     </div>
     <div class="tool-group">
-      <button type="button" class="markup-btn" aria-label="Undo" title="Undo" disabled={!history.length} on:click={undo}>
+      <button type="button" class="markup-btn" aria-label="Undo" title="Undo" disabled={saving || !history.length} on:click={undo}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10H8" /></svg>
         Undo
       </button>
-      <button type="button" class="markup-btn" title="Clear all marks" disabled={!strokes.length} on:click={clear}>
+      <button type="button" class="markup-btn" title="Clear all marks" disabled={saving || !strokes.length} on:click={clear}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 14 11-11 7 7-11 11H8l-5-5zM8 9l7 7m-5 5h11"/></svg>
         Clear
       </button>

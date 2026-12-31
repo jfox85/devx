@@ -61,6 +61,24 @@ describe('bounded private Pi prompt history',()=>{
  })
 })
 describe('prompt recall controller',()=>{
+ it('records one composed review after rejection, retry and transcript reconciliation',async()=>{
+  const sent=[]
+  const t=controller({handler:req=>{
+   sent.push(req.body.text)
+   return json({request_id:req.body.request_id,state:sent.length===1?'rejected':'accepted'})
+  }})
+  t.c.setDraft('General')
+  t.c.addAttachment({id:'note',kind:'note',review:{source:'report',note:'Fix table'}})
+  await t.c.send()
+  expect(t.state.draft).toBe('General')
+  expect(t.state.attachments).toHaveLength(1)
+  expect(t.state.promptHistory).toEqual([])
+  await t.c.send()
+  const composed='General\n\nArtifact: report\nFix table'
+  expect(sent).toEqual([composed,composed])
+  t.ES.instances[0].emit('snapshot',snapshot({revision:3,messages:[user('persisted',composed,10001)]}))
+  expect(t.state.promptHistory.map(row=>row.text)).toEqual([composed])
+ })
  it('restores exact drafts and restores before clearing',()=>{
   const t=controller({messages:[user('a','older',1),user('b','newer\nline',2)]});t.c.setDraft('unfinished\n draft')
   expect(t.c.recallPrompt('older')).toBe(true);expect(t.state.draft).toBe('newer\nline');t.c.recallPrompt('older');expect(t.state.draft).toBe('older')

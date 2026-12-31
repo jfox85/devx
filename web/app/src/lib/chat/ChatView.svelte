@@ -93,11 +93,18 @@
     lastSnapState = snap.state
   }
   // Local files linked from a reply (file:///…), previewed through the chat
-  // file endpoint. localViewer = {items, id} while that viewer is open.
+  // file endpoint. Library viewers subscribe to their own gallery instead.
   let localViewer = null
+  $: libraryGallery = localViewer?.gallery
   $: localFileQuery = !deps.managed && s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
   function replyFiles(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
-  function openLocalFile(items,id){if(!items.length)return;const wasOpen=!!(artifactViewerID||localViewer);localViewer={items,id};if(!wasOpen)onViewerOpened()}
+  function openFileViewer(viewer) {
+    const wasOpen = !!(artifactViewerID || localViewer)
+    localViewer = viewer
+    if (!wasOpen) onViewerOpened()
+  }
+  function openLocalFile(items,id){if(items.length)openFileViewer({items,id})}
+  function openLibraryFile(gallery,id){openFileViewer({gallery,id})}
   // An inline chip opens the reply's whole file set, so prev/next work as in
   // the card strip. The reply is found from the clicked chip's message.
   function openLinkedFile(node,path,label){
@@ -954,7 +961,7 @@
 {/snippet}
 
 {#snippet messageArtifactCards(text,user=false,streaming=false)}
-  {#if !deps.managed && !user && !streaming}<LibraryGallery {text} onOpen={openLocalFile}/>{/if}
+  {#if !deps.managed && !user && !streaming}<LibraryGallery {text} onOpen={openLibraryFile}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
   {@const files=!user && !streaming ? replyFiles(text) : []}
@@ -1628,7 +1635,7 @@
   <svelte:component this={ArtifactViewerComp} {sessionName} beginReview={reviewAction} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
 {/if}
 {#if localViewer && ArtifactViewerComp}
-  <svelte:component this={ArtifactViewerComp} {sessionName} beginReview={localViewer.items[0]?.externalLibrary ? reviewAction : null} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
+  <svelte:component this={ArtifactViewerComp} {sessionName} beginReview={libraryGallery ? reviewAction : null} items={$libraryGallery ?? localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
 {/if}
 
 <style>

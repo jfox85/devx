@@ -218,7 +218,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   }
   function acceptedPrompt(record){
     if(!['send','command'].includes(record.command.action))return
-    promptHistory.record(record.command.session_id,'request:'+record.command.instance+':'+record.command.request_id,record.draft??record.command.text,record.createdAt>0?record.createdAt:undefined)
+    // Match the transcript, including review notes. Only rejection restores the raw draft.
+    promptHistory.record(record.command.session_id,'request:'+record.command.instance+':'+record.command.request_id,record.command.text,record.createdAt>0?record.createdAt:undefined)
   }
   function recallPrompt(direction){
     if(direction==='restore')return restorePromptDraft()

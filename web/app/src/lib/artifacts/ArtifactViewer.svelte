@@ -211,7 +211,7 @@
 
   <div class="relative flex-1 min-h-0">
     {#if marking}
-      <MarkupCanvas bind:this={canvas} src={current.url} title={current.title}/>
+      <MarkupCanvas bind:this={canvas} src={current.url} title={current.title} {saving}/>
     {:else if resource && !current?.url}
       <div class="p-6 text-sm text-gray-400" role="status">{$resource?.error || 'Loading preview…'}</div>
     {:else if !current || !isViewable(current)}

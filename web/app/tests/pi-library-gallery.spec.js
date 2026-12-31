@@ -9,7 +9,7 @@ const snapshot = { ...binding, revision: 1, state: 'idle', model: 'devx-faux/fau
   { id: 'a1', role: 'assistant', text: 'The same conversation in Chat.' },
 ] }
 
-async function setup(page, { available = true, conversation = snapshot, catalog = null, failOnce = false, contentHandler = null } = {}) {
+async function setup(page, { available = true, conversation = snapshot, catalog = null, failOnce = false, contentHandler = null, beforeMetadata = null } = {}) {
   let active = 0, failedOnce=false
   const terminalRequests = []
   const commandPosts = []
@@ -27,6 +27,7 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
         const body=key==='image'?'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="teal"/></svg>':key==='html'?'<h1>Safe HTML report</h1><script>document.body.dataset.scriptRan="yes";parent.postMessage("unsafe-preview-script","*")</script>':key==='pdf'?previewPDF:'# Report\n\n| A | B |\n|---|---|\n| One | Two |'
         return route.fulfill({contentType:key==='image'?'image/svg+xml':item.mime,headers:{'Content-Security-Policy':"sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"},body})
       }
+      await beforeMetadata?.(key)
       return route.fulfill({json:{...item,revision:1}})
     }
     if (url.pathname === '/api/sessions') json = { sessions: [{ name: 'chat-test', display_name: 'Chat test', project_alias: 'devx', branch: 'main', target_type: 'host', status: { priority: 5, color: 'green', badges: [] }, stale: {}, ports: {}, routes: {} }], stale_summary: { total: 1 } }
@@ -110,6 +111,36 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
     const ctx=document.createElement('canvas').getContext('2d');ctx.drawImage(img,0,0)
     return Array.from(ctx.getImageData(100,50,1,1).data)
   },images[0])).toEqual([255,59,48,255])
+ })
+ test('late metadata extends only the matching open gallery without resetting review',async({page})=>{
+  const base='https://agentlibrary.croutonhq.com/team/demo/a/art_'
+  const gates={}
+  for(const key of ['report','other']){
+    let release
+    const ready=new Promise(resolve=>{release=resolve})
+    gates[key]={ready,release}
+  }
+  await setup(page,{beforeMetadata:key=>gates[key]?.ready,conversation:{...snapshot,capabilities:{images:true},messages:[
+    {id:'a1',role:'assistant',text:`[Shot](${base}image) [Report](${base}report)`},
+    {id:'a2',role:'assistant',text:`[Other](${base}other)`},
+  ]}})
+  const button=name=>page.getByRole('button',{name,exact:true})
+  await button('Preview Screenshot').click()
+  await button('Mark up & reply').click()
+  const note=page.getByLabel('Artifact note',{exact:true})
+  await note.fill('Keep this note')
+  for(const [key,title] of [['report','Report'],['other','Other response']]){
+    gates[key].release()
+    await expect(button('Preview '+title)).toHaveCount(1)
+  }
+  await expect(note).toHaveValue('Keep this note')
+  await note.fill('')
+  await button('Cancel').click()
+  await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Screenshot')
+  await expect(button('View Other response')).toHaveCount(0)
+  await button('View Report').click()
+  await expect(page.getByRole('heading',{name:'Report',exact:true})).toBeVisible()
+  await captureEvidence(page,{path:'.artifacts/late-gallery.png'})
  })
  test('response file gallery renders markdown and scopes navigation',async({page})=>{
  await page.setViewportSize({width:390,height:844})

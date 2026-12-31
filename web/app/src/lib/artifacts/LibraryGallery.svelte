@@ -1,5 +1,6 @@
 <script>
  import { onDestroy } from 'svelte'
+ import { writable } from 'svelte/store'
  import ArtifactThumbnail from './ArtifactThumbnail.svelte'
  import {libraryLinks,libraryFile} from './libraryLinks.js'
  export let text=''
@@ -16,9 +17,11 @@
    catch(e){if(!destroyed)errors={...errors,[item.id]:e.message}}
   }
  }
- $: ordered=entries.map(e=>files.find(f=>f.id===e.id)).filter(Boolean)
- // Keep the viewer in ChatView: streaming messages can change ID or leave the list.
- function show(id){onOpen(ordered,id)}
+ // One store per gallery: late metadata updates only its own viewer. ChatView
+ // retains the last list even when the originating message leaves the transcript.
+ const gallery = writable([])
+ $: gallery.set(entries.map(e=>files.find(f=>f.id===e.id)).filter(Boolean))
+ function show(id){onOpen(gallery,id)}
  function retry(id){delete errors[id];delete loading[id];errors={...errors};loading={...loading};resolve(entries)}
  onDestroy(()=>{destroyed=true;controller.abort()})
 </script>

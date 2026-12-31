@@ -65,6 +65,57 @@ for (const width of [1180,390]) test.describe(`markup layout at ${width}`,()=>{
   expect(posts).toHaveLength(0)
  })
 })
+ test('paste in a panel review edits the note, not a new artifact',async({page,context})=>{
+  await context.grantPermissions(['clipboard-read','clipboard-write'])
+  await start(page,{images:true})
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('devx:toggleArtifacts')))
+  const panel=page.getByLabel('artifacts panel')
+  await panel.getByRole('button',{name:'Select Mobile composer',exact:true}).click()
+  await panel.getByRole('button',{name:'[view]',exact:true}).click()
+  await viewer(page).getByText('Mark up & reply').click()
+  const note=viewer(page).getByLabel('Artifact note')
+  await page.evaluate(()=>navigator.clipboard.writeText('Pasted feedback'))
+  await viewer(page).focus()
+  await page.keyboard.press('ControlOrMeta+v')
+  await expect(panel.getByText('New text artifact',{exact:true})).toHaveCount(0)
+  await note.focus()
+  await page.keyboard.press('ControlOrMeta+v')
+  await expect(note).toHaveValue('Pasted feedback')
+  await expect(panel.getByText('New text artifact',{exact:true})).toHaveCount(0)
+  await captureEvidence(page,{path:resolve(dir,'pasted-note.png')})
+ })
+ test('export freezes strokes and history until the marked copy is ready',async({page})=>{
+  await start(page,{images:true})
+  await artifactButton(page.locator('[data-message-id="assistant-art"]'),'Mobile composer').click()
+  const v=viewer(page),button=name=>v.getByRole('button',{name,exact:true})
+  await button('Mark up & reply').click()
+  const stage=v.getByLabel('Draw on Mobile composer')
+  await expect(stage.locator('img')).toBeVisible()
+  await stage.click()
+  await expect(button('Undo')).toBeEnabled()
+  const drawing=()=>stage.locator('canvas').evaluate(el=>el.toDataURL())
+  const before=await drawing()
+  await page.evaluate(()=>{
+    const encode=HTMLCanvasElement.prototype.toBlob
+    HTMLCanvasElement.prototype.toBlob=function(...args){
+      HTMLCanvasElement.prototype.toBlob=encode
+      window.finishExport=()=>encode.apply(this,args)
+    }
+  })
+  await button('Add to draft').click()
+  await page.waitForFunction(()=>!!window.finishExport)
+  await expect(v.getByTitle('Undo')).toBeDisabled()
+  await expect(v.getByTitle('Clear all marks')).toBeDisabled()
+  // Real pointer input: inert controls should not take a click or keyboard focus.
+  for(const el of [stage,v.getByTitle('Undo'),v.getByTitle('Clear all marks')]){
+    const box=await el.boundingBox()
+    await page.mouse.click(box.x+box.width/2,box.y+box.height/2+(el===stage?40:0))
+    expect(await drawing()).toBe(before)
+  }
+  await captureEvidence(page,{path:resolve(dir,'export-in-progress.png')})
+  await page.evaluate(()=>window.finishExport())
+  await expect(v.getByText(/Added to chat draft/)).toBeVisible()
+ })
  test('side panel collects a marked image in the active chat without posting',async({page})=>{
   const {posts}=await start(page,{images:true})
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('devx:toggleArtifacts')))
