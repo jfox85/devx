@@ -43,16 +43,47 @@ var addedToOwnSession = regexp.MustCompile(`(?m)^\s*File ".*", line \d+, in (new
 
 var ansiSequence = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
-// tmuxpLoadError turns a failed `tmuxp load` into an error fit to show. tmuxp
-// prints a Python traceback; its last line says what went wrong.
+// maxTmuxpReason caps, in characters, how much of tmuxp's output an error shows.
+const maxTmuxpReason = 300
+
+// tmuxpReason picks out of tmuxp's output, as one line, what went wrong: the
+// exception with its whole message if there is a Python traceback, otherwise
+// the last line that is not blank.
+func tmuxpReason(text string) string {
+	// The first error is the cause. tmuxp can hit a second one by asking what
+	// to do about it with nobody there to answer.
+	text, _, _ = strings.Cut(text, "\nDuring handling of the above exception")
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	start := len(lines) - 1
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !strings.Contains(lines[i], "Traceback (most recent call last)") {
+			continue
+		}
+		// Stack frames are indented; the exception is the first line that is not.
+		for j := i + 1; j < len(lines); j++ {
+			if lines[j] != "" && !strings.HasPrefix(lines[j], " ") {
+				start = j
+				break
+			}
+		}
+		break
+	}
+	reason := []rune(strings.Join(strings.Fields(strings.Join(lines[start:], " ")), " "))
+	if len(reason) > maxTmuxpReason {
+		return string(reason[:maxTmuxpReason]) + "…"
+	}
+	return string(reason)
+}
+
+// tmuxpLoadError turns a failed `tmuxp load` into an error fit to show, since
+// tmuxp prints a Python traceback.
 func tmuxpLoadError(err error, output []byte) error {
 	text := ansiSequence.ReplaceAllString(string(output), "")
 	if outOfTerminals(text) {
 		return ErrOutOfTerminals
 	}
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	if last := strings.TrimSpace(lines[len(lines)-1]); last != "" {
-		return fmt.Errorf("failed to load tmuxp session: %w: %s", err, last)
+	if reason := tmuxpReason(text); reason != "" {
+		return fmt.Errorf("failed to load tmuxp session: %w: %s", err, reason)
 	}
 	return fmt.Errorf("failed to load tmuxp session: %w", err)
 }

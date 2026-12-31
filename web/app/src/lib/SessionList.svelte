@@ -1284,7 +1284,7 @@
   <!-- Error banner (shown above list, doesn't replace it) -->
   {#if error}
     <div role="alert" class="px-3 py-1.5 bg-red-950/40 border-b border-red-900/50 text-red-400 text-[11px] font-mono flex items-center justify-between shrink-0">
-      <span>{error}</span>
+      <span class="min-w-0 max-h-32 overflow-y-auto [overflow-wrap:anywhere]">{error}</span>
       <span class="flex items-center gap-2 ml-2">
         {#if loadFailed}<button on:click={() => load()} class="text-red-300 hover:text-white underline">Retry</button>{/if}
         <button on:click={() => error = ''} class="text-red-600 hover:text-red-400">×</button>
@@ -1293,7 +1293,7 @@
   {/if}
 
   {#if cleanupMessage}
-    <div class="px-3 py-1.5 bg-cyan-950/20 border-b border-cyan-900/40 text-cyan-400 text-[11px] font-mono shrink-0 [overflow-wrap:anywhere]">
+    <div data-testid="sidebar-notice" class="px-3 py-1.5 bg-cyan-950/20 border-b border-cyan-900/40 text-cyan-400 text-[11px] font-mono shrink-0 max-h-32 overflow-y-auto [overflow-wrap:anywhere]">
       <span class="inline-block animate-pulse mr-1">●</span>{cleanupMessage}
     </div>
   {/if}
