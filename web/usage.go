@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jfox85/devx/usage"
@@ -152,14 +153,16 @@ func (s *Server) startBackground() {
 			defer close(done)
 			// A run that outlived the last shutdown finishes first, so two
 			// never file at once.
+			// Even when cancelled: done must not close while it still runs.
 			if previous != nil {
-				select {
-				case <-previous:
-				case <-ctx.Done():
-					return
-				}
+				<-previous
 			}
+			// Both loops end with ctx; done closes after the later one.
+			var resume sync.WaitGroup
+			resume.Add(1)
+			go func() { defer resume.Done(); s.quotaResumeLoop(ctx) }()
 			s.autoDoneLoop(ctx)
+			resume.Wait()
 		}()
 	}
 	if s.usageOpts == nil || s.usageCancel != nil {

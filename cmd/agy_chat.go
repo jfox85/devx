@@ -25,7 +25,8 @@ var agyChatCmd = &cobra.Command{
 
 This pane runs 'agy acp' and serves the session window's Chat view in the
 DevX web app and desktop app: messages, tool calls, permission prompts, stop,
-models, modes (/mode plan) and agy's slash commands. A permission prompt
+models, modes (/mode plan) and agy's slash commands. While agy works, a
+message can wait in the queue or redirect the current turn. A permission prompt
 flags the session "agy needs your permission" until it is answered. Local
 file links in replies (worktree files and agy's conversation folder) open in
 the Chat's file viewer.
@@ -68,12 +69,13 @@ func parseAgyChatArgs(args []string) (agyChatOptions, error) {
 // agyChatBridgeArgs returns node's arguments for the bridge. A conversation id
 // (after a terminal hand-off) takes precedence over --continue.
 // model is the one chosen for the session's first launch, if any. modelDir is
-// where the bridge remembers each conversation's model; it is outside the
-// worktree, so repository files cannot stand in for it.
-func agyChatBridgeArgs(bridge, bin, conversation, handoffFile, modelDir, model string, o agyChatOptions) []string {
+// where the bridge remembers each conversation's model, and queueDir where it
+// keeps queued messages; both are outside the worktree, so repository files
+// cannot stand in for them.
+func agyChatBridgeArgs(bridge, bin, conversation, handoffFile, modelDir, queueDir, model string, o agyChatOptions) []string {
 	// agy acp has no --settings flag and does not stop at the folder-trust
 	// prompt, so unlike the TUI it needs no per-run trusted workspace.
-	out := []string{bridge, "--agy", bin, "--handoff-file", handoffFile, "--model-dir", modelDir, "--devx", devxExecutable()}
+	out := []string{bridge, "--agy", bin, "--handoff-file", handoffFile, "--model-dir", modelDir, "--queue-dir", queueDir, "--devx", devxExecutable()}
 	if o.yolo {
 		out = append(out, "--agy-arg", "--dangerously-skip-permissions")
 	}
@@ -186,7 +188,7 @@ func runAgyChat(cmd *cobra.Command, args []string) error {
 	conversation := ""
 	for {
 		startModel := agy.ModelID(sess.StartModel)
-		child := exec.CommandContext(cmd.Context(), node, agyChatBridgeArgs(bridge, bin, conversation, handoffFile, filepath.Join(runtimeDir, "agy-models"), startModel, opts)...)
+		child := exec.CommandContext(cmd.Context(), node, agyChatBridgeArgs(bridge, bin, conversation, handoffFile, filepath.Join(runtimeDir, "agy-models"), filepath.Join(runtimeDir, "agy-queues"), startModel, opts)...)
 		child.Env = env
 		child.Dir = sess.Path
 		child.Stdin, child.Stdout, child.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()

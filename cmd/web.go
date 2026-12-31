@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jfox85/devx/internal/reporter"
 	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/web"
 	"github.com/spf13/cobra"
@@ -30,10 +31,25 @@ func webPIDPath() string {
 	return filepath.Join(home, ".config", "devx", "web.pid")
 }
 
+var workerConfig string
+
+func init() {
+	webCmd.Flags().StringVar(&workerConfig, "worker-config", "", "Report session summaries using a private worker JSON file (absolute path)")
+}
+
 func runWeb(cmd *cobra.Command, args []string) error {
 	token := viper.GetString("web_secret_token")
 	port := viper.GetInt("web_port")
 	bind := viper.GetString("web_bind")
+
+	var worker *reporter.Worker
+	if workerConfig != "" {
+		var err error
+		worker, err = reporter.Load(workerConfig)
+		if err != nil {
+			return err
+		}
+	}
 
 	if webDaemonFlag {
 		// Validate token before daemonizing so errors are caught in foreground
@@ -47,6 +63,7 @@ func runWeb(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	srv.Worker = worker
 	if dir, runtimeErr := pichat.DefaultRuntimeDir(); runtimeErr == nil {
 		srv.EnablePiChatRuntimeUpdates(dir)
 	}
@@ -108,7 +125,11 @@ func startWebDaemon(port int) error {
 		return fmt.Errorf("devx web is already running (pid %d, port %d); use devx web stop first", running, port)
 	}
 
-	cmd := exec.Command(self, "web")
+	args := []string{"web"}
+	if workerConfig != "" {
+		args = append(args, "--worker-config", workerConfig)
+	}
+	cmd := exec.Command(self, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdin = nil
 	// Redirect daemon output to a log file so errors are not silently lost.

@@ -30,3 +30,5 @@ web/dist/
 __pycache__/
 *.pyc
 .boat-test/
+
+/web/pilot-dist/

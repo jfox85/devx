@@ -2,6 +2,13 @@
 const base = '/api'
 import { piChatFetch } from './lib/piChatTransport.js'
 
+let serverProtocol = 0
+export function getServerProtocol() { return serverProtocol }
+
+let sessionsCache = { etag: '', data: null }
+const windowsCache = new Map()
+let legacyDirectToolSummary = false
+
 // handle401 clears the auth marker and reloads so the login form reappears.
 function handle401() {
   localStorage.removeItem('devx_authed')
@@ -13,15 +20,16 @@ function handle401() {
 // in script-readable localStorage would expose it to XSS. The server's auth
 // middleware checks the cookie that was set at login time.
 async function apiFetch(path, options = {}) {
+  const { ignore401 = false, ...fetchOptions } = options
   const res = await piChatFetch(base + path, {
-    ...options,
+    ...fetchOptions,
     credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      ...options.headers,
+      ...fetchOptions.headers,
     },
   })
-  if (res.status === 401) {
+  if (res.status === 401 && !ignore401) {
     handle401()
     throw new Error('Unauthorized')
   }
@@ -33,10 +41,58 @@ export async function listSessions() {
   return data.sessions || []
 }
 
+export async function getBootstrap() {
+  try {
+    const res = await apiFetch('/bootstrap', { ignore401: true })
+    if (!res.ok) return null
+    const data = await res.json().catch(() => null)
+    if (!data || !(data.protocol >= 1) || !data.settings || !Array.isArray(data.sessions)) {
+      return null
+    }
+    serverProtocol = data.protocol
+    return data
+  } catch {
+    return null
+  }
+}
+
+export async function openSession(sessionName, { preferredWindow = null, maxMessages = 40, ackAttention = false, includeArtifacts = true, includeCapabilities = true, toolSummary = true, signal } = {}) {
+  const sendOpen = (withSummary) => {
+    const body = { name: sessionName }
+    if (preferredWindow != null && !Number.isNaN(preferredWindow)) body.preferred_window = Number(preferredWindow)
+    if (maxMessages) body.max_messages = Number(maxMessages)
+    if (ackAttention) body.ack_attention = true
+    if (includeArtifacts) body.include_artifacts = true
+    if (includeCapabilities) body.include_capabilities = true
+    if (withSummary) body.tool_summary = true
+    return apiFetch('/sessions/open', { method: 'POST', body: JSON.stringify(body), signal })
+  }
+  const useSummary = toolSummary && !legacyDirectToolSummary
+  let res = await sendOpen(useSummary)
+  if (res.status === 400 && useSummary) {
+    await res.body?.cancel?.()
+    res = await sendOpen(false)
+    if (res.ok) legacyDirectToolSummary = true
+  }
+  if (!res.ok) return null
+  const data = await res.json().catch(() => null)
+  if (!data || !(data.protocol >= 1) || (!Array.isArray(data.windows) && !data.repair)) {
+    return null
+  }
+  return data
+}
+
 export async function listSessionsWithSummary() {
-  const res = await apiFetch('/sessions')
+  const headers = sessionsCache.etag ? { 'If-None-Match': sessionsCache.etag } : {}
+  const res = await apiFetch('/sessions', { headers })
+  if (res.status === 304 && sessionsCache.data) {
+    return sessionsCache.data
+  }
   await requireOK(res, 'Failed to list sessions')
-  return res.json()
+  const data = await res.json()
+  const etag = res.headers?.get?.('ETag') || ''
+  if (etag) sessionsCache = { etag, data }
+  return data
 }
 
 export async function getStaleSummary(days) {
@@ -85,6 +141,7 @@ export async function createSession(name, project, options = {}) {
   if (options.agent) body.agent = options.agent
   if (options.yolo) body.yolo = true
   if (options.model) body.model = options.model
+  if (options.effort) body.effort = options.effort
   const res = await apiFetch('/sessions', {
     method: 'POST',
     body: JSON.stringify(body),
@@ -110,8 +167,11 @@ export async function startSession(prompt, project, options = {}) {
   if (options.agent) body.agent = options.agent
   if (options.yolo) body.yolo = true
   if (options.model) body.model = options.model
+  if (options.effort) body.effort = options.effort
   if (options.title) body.title = options.title
   if (options.handoff) body.handoff = options.handoff
+  if (options.images) body.images = options.images
+  if (options.attachments) body.attachments = options.attachments
   const res = await apiFetch('/sessions/start', { method: 'POST', body: JSON.stringify(body) })
   if (!res.ok) {
     const err = await res.json().catch(() => ({}))
@@ -182,6 +242,14 @@ async function pollSessionCreate(name, onProgress, { timeoutMs = 300000, interva
 export async function deleteSession(name) {
   const res = await apiFetch('/sessions?name=' + encodeURIComponent(name), { method: 'DELETE' })
   if (!res.ok) throw new Error(`Failed to delete session: ${res.status}`)
+}
+
+// removeRemoteSessions takes offline sessions of other workers off this
+// machine's list. A row comes back if its worker reports again.
+export async function removeRemoteSessions(rows) {
+  const sessions = Object.fromEntries(rows.map(row => [row.name.slice(1), row.last_seen]))
+  const res = await apiFetch('/directory/remove', { method: 'POST', body: JSON.stringify({ sessions }) })
+  await requireOK(res, 'Failed to remove')
 }
 
 // getWorktreeRepair says what is left of a session whose worktree folder is
@@ -272,6 +340,13 @@ export async function wakeSession(name) {
   await requireOK(res, 'Failed to wake session')
 }
 
+// setAutoResume chooses whether DevX continues the session's agent when its
+// provider quota comes back.
+export async function setAutoResume(name, on) {
+  const res = await apiFetch('/sessions/auto-resume?name=' + encodeURIComponent(name), { method: on ? 'POST' : 'DELETE' })
+  await requireOK(res, 'Failed to change auto-resume')
+}
+
 // keepSession reopens a session DevX filed by itself and keeps it out of
 // automatic filing.
 export async function keepSession(name) {
@@ -319,9 +394,20 @@ export async function login(token) {
 }
 
 export async function listWindows(sessionName, { signal } = {}) {
-  const res = await apiFetch('/windows?name=' + encodeURIComponent(sessionName), { signal })
+  const cached = windowsCache.get(sessionName)
+  const headers = cached?.etag ? { 'If-None-Match': cached.etag } : {}
+  const res = await apiFetch('/windows?name=' + encodeURIComponent(sessionName), { signal, headers })
+  if (res.status === 304 && cached) {
+    return cached.windows.slice()
+  }
   const data = await res.json()
-  return data.windows || []
+  const windows = data.windows || []
+  const etag = res.headers?.get?.('ETag') || ''
+  if (etag) {
+    if (windowsCache.size >= 32) windowsCache.delete(windowsCache.keys().next().value)
+    windowsCache.set(sessionName, { etag, windows })
+  }
+  return windows
 }
 
 export async function getActivePane(sessionName) {
@@ -380,6 +466,19 @@ export async function prewarmTerminal(sessionName) {
 }
 
 export async function recordSessionActivity(sessionName, attempt, stillCurrent = () => true) {
+  if (serverProtocol >= 1) {
+    const res = await apiFetch('/terminal/activity', {
+      method: 'POST',
+      body: JSON.stringify({ session: sessionName, attempt }),
+    })
+    try {
+      await requireOK(res, 'Terminal frame is not ready')
+    } catch (error) {
+      error.stage = 'receipt'
+      throw error
+    }
+    return true
+  }
   const receiptRes = await apiFetch('/terminal/activity-receipt', {
     method: 'POST',
     body: JSON.stringify({ session: sessionName, attempt }),
@@ -604,23 +703,54 @@ export function isLoggedIn() {
 
 // subscribeToEvents opens an SSE connection to /api/events and registers
 // handlers for each named event type in the handlers map.
-// Example: subscribeToEvents({ show: fn, flag: fn })
+// Example: subscribeToEvents({ show: fn, flag: fn }, { sinceId, sinceEpoch, onOpen, onError, onMeta })
 // Returns a cleanup function that closes the connection.
-export function subscribeToEvents(handlers) {
-  const es = new EventSource('/api/events', { withCredentials: true })
+export function subscribeToEvents(handlers, options = {}) {
+  const params = new URLSearchParams()
+  if (options.sinceId != null && Number.isInteger(options.sinceId) && options.sinceId >= 0) {
+    params.set('since_id', String(options.sinceId))
+  }
+  if (options.sinceEpoch) {
+    params.set('since_epoch', String(options.sinceEpoch))
+  }
+  const url = params.size ? '/api/events?' + params.toString() : '/api/events'
+  const es = new EventSource(url, { withCredentials: true })
+  let closed = false
+  es.onopen = () => { if (!closed) options.onOpen?.() }
+  es.onerror = () => { if (!closed) options.onError?.() }
+  es.addEventListener('ready', (e) => {
+    if (closed) return
+    try {
+      const meta = JSON.parse(e.data)
+      if (meta && typeof meta === 'object') options.onMeta?.(meta)
+    } catch { /* ignore malformed ready metadata */ }
+    if (!closed) options.onOpen?.()
+  })
   for (const [event, fn] of Object.entries(handlers)) {
     es.addEventListener(event, (e) => {
+      if (closed) return
+      if (typeof e?.lastEventId === 'string' && /^\d+$/.test(e.lastEventId)) {
+        options.onMeta?.({ seq: Number(e.lastEventId) })
+      }
       try {
-        fn(JSON.parse(e.data))
+        if (!closed) fn(JSON.parse(e.data))
       } catch { /* ignore malformed events */ }
     })
   }
-  return () => es.close()
+  return () => {
+    closed = true
+    es.close()
+  }
 }
 
 
-export async function getPiChat(sessionName, windowIndex, { signal } = {}) {
+export async function getPiChat(sessionName, windowIndex, { signal, probe = false, maxMessages = 40, toolSummary = true } = {}) {
   const params = new URLSearchParams({ name: sessionName, window: String(windowIndex) })
+  if (probe) params.set('probe', '1')
+  else {
+    if (maxMessages) params.set('max_messages', String(maxMessages))
+    if (toolSummary) params.set('tool_summary', '1')
+  }
   const res = await apiFetch('/pi-chat?' + params, { signal })
   await requireOK(res, 'Could not discover Pi Chat')
   return res.json()

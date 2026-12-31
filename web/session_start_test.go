@@ -2,11 +2,14 @@ package web
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -193,6 +196,137 @@ func TestStartSessionNamesCreatesAndSendsThePrompt(t *testing.T) {
 			t.Fatalf("session not updated: %+v", got)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStartSessionSendsAttachmentsWithThePrompt(t *testing.T) {
+	f := setupStart(t, nil)
+	code, body := f.post(t, `{"prompt":"Fix this layout","agent":"pi","images":[{"type":"image","mimeType":"image/png","data":"`+testChatPNG+`"}],"attachments":[{"name":"notes.md","mimeType":"text/markdown","text":"see here"}]}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, body)
+	}
+	if got := f.settle(t, body["name"]); got["state"] != firstPromptSent {
+		t.Fatalf("state = %v", got)
+	}
+	sent, _ := json.Marshal(f.chat.lastCommand.Load())
+	for _, want := range []string{`"mimeType":"image/png"`, testChatPNG, `"name":"notes.md"`, `"text":"see here"`} {
+		if !strings.Contains(string(sent), want) {
+			t.Errorf("sent %s, missing %s", sent, want)
+		}
+	}
+}
+
+// An agent DevX cannot send to gets the files by path, in the prompt the owner
+// is handed back.
+func TestStartSessionKeepsFilesForAPromptItHandsBack(t *testing.T) {
+	f := setupStart(t, nil)
+	_, body := f.post(t, `{"prompt":"Fix this layout","agent":"codex","images":[{"type":"image","mimeType":"image/png","data":"`+testChatPNG+`"}],"attachments":[{"name":"..","mimeType":"text/plain","text":"dots"},{"name":"my page.html","mimeType":"text/plain","text":"<script>x</script>"}]}`)
+	if got := f.settle(t, body["name"]); got["state"] != firstPromptManual {
+		t.Fatalf("state = %v", got)
+	}
+	w := httptest.NewRecorder()
+	f.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/sessions/start-status?name="+body["name"], nil))
+	var status struct{ Files []string }
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || len(status.Files) != 3 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, ".devx", "uploads", body["name"])
+	png, _ := base64.StdEncoding.DecodeString(testChatPNG)
+	for i, want := range []string{string(png), "dots", "<script>x</script>"} {
+		got, err := os.ReadFile(status.Files[i])
+		if err != nil || string(got) != want || filepath.Dir(status.Files[i]) != dir || strings.Contains(status.Files[i], " ") {
+			t.Errorf("file %d at %q: %v", i, status.Files[i], err)
+		}
+	}
+	// The saved page must not run as a DevX page.
+	w = httptest.NewRecorder()
+	handleServeUpload(w, httptest.NewRequest(http.MethodGet, "/uploads/"+body["name"]+"/"+filepath.Base(status.Files[2]), nil))
+	if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+		t.Fatalf("%d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+}
+
+// Where the agent runs decides which path it can read a saved file at.
+func TestSavedFilePathsAreOnesTheAgentCanRead(t *testing.T) {
+	f := setupStart(t, nil)
+	files := startFiles{Attachments: []piChatTextAttachment{{Name: "a.md", MIMEType: "text/markdown", Text: "x"}}}
+	for target, wantPrefix := range map[string]string{"gatepost": "/root/.devx/uploads/", "docker": ""} {
+		store, err := session.LoadSessions()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Mutate(func(fresh *session.SessionStore) error {
+			sess := *f.chat.sess
+			sess.Name, sess.Target.Type = target, target
+			sess.Target.Gatepost.Enabled = target == "gatepost"
+			fresh.Sessions[target] = &sess
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := files.save(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantPrefix == "" && len(paths) != 0 {
+			t.Errorf("%s: %v is not mounted in the container", target, paths)
+		}
+		if wantPrefix != "" && (len(paths) != 1 || !strings.HasPrefix(paths[0], wantPrefix)) {
+			t.Errorf("%s: %v", target, paths)
+		}
+	}
+}
+
+// Without the session record DevX cannot tell which path the agent can read.
+func TestFilesAreNotSavedForASessionThatCannotBeRead(t *testing.T) {
+	setupStart(t, nil)
+	files := startFiles{Attachments: []piChatTextAttachment{{Name: "a.md", MIMEType: "text/markdown", Text: "x"}}}
+	if paths, err := files.save("no-such-session"); err == nil || len(paths) != 0 {
+		t.Fatalf("paths=%v err=%v", paths, err)
+	}
+}
+
+func TestStartSessionRefusesBadAttachmentsBeforeCreating(t *testing.T) {
+	f := setupStart(t, nil)
+	for _, bad := range []string{
+		`"images":[{"type":"image","mimeType":"image/jpeg","data":"` + testChatPNG + `"}]`,
+		`"attachments":[{"name":"../x.md","mimeType":"text/markdown","text":"x"}]`,
+	} {
+		if code, body := f.post(t, `{"prompt":"Fix this layout",`+bad+`}`); code != http.StatusBadRequest || body["error"] == "" {
+			t.Errorf("%s: %d %v", bad, code, body)
+		}
+	}
+	if f.creates.Load() != 0 {
+		t.Fatalf("created %d sessions", f.creates.Load())
+	}
+}
+
+// The largest set of files the browser allows must fit in the request.
+func TestStartSessionAcceptsTheLargestAllowedImages(t *testing.T) {
+	f := setupStart(t, nil)
+	png := make([]byte, 1<<20)
+	copy(png, "\x89PNG\r\n\x1a\n")
+	image := `{"type":"image","mimeType":"image/png","data":"` + base64.StdEncoding.EncodeToString(png) + `"}`
+	code, body := f.post(t, `{"prompt":"Fix this layout","images":[`+image+`,`+image+`]}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, body)
+	}
+	if got := f.settle(t, body["name"]); got["state"] != firstPromptSent {
+		t.Fatalf("state = %v", got)
+	}
+}
+
+// A model that takes no images refuses for good: say why, do not wait it out.
+func TestStartSessionReportsRefusedAttachmentsAtOnce(t *testing.T) {
+	f := setupStart(t, nil)
+	firstPromptTimeout = time.Minute
+	f.chat.postState.Store("rejected")
+	f.chat.postError.Store("The selected model does not accept images")
+	_, body := f.post(t, `{"prompt":"Fix this layout","images":[{"type":"image","mimeType":"image/png","data":"`+testChatPNG+`"}]}`)
+	got := f.settle(t, body["name"])
+	if got["state"] != firstPromptFailed || !strings.Contains(got["message"], "does not accept images") {
+		t.Fatalf("state = %v", got)
 	}
 }
 

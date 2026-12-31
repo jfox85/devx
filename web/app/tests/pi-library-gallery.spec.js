@@ -9,7 +9,7 @@ const snapshot = { ...binding, revision: 1, state: 'idle', model: 'devx-faux/fau
   { id: 'a1', role: 'assistant', text: 'The same conversation in Chat.' },
 ] }
 
-async function setup(page, { available = true, conversation = snapshot, catalog = null, failOnce = false, contentHandler = null } = {}) {
+async function setup(page, { available = true, conversation = snapshot, catalog = null, failOnce = false, contentHandler = null, beforeMetadata = null } = {}) {
   let active = 0, failedOnce=false
   const terminalRequests = []
   const commandPosts = []
@@ -27,6 +27,7 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
         const body=key==='image'?'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="teal"/></svg>':key==='html'?'<h1>Safe HTML report</h1><script>document.body.dataset.scriptRan="yes";parent.postMessage("unsafe-preview-script","*")</script>':key==='pdf'?previewPDF:'# Report\n\n| A | B |\n|---|---|\n| One | Two |'
         return route.fulfill({contentType:key==='image'?'image/svg+xml':item.mime,headers:{'Content-Security-Policy':"sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"},body})
       }
+      await beforeMetadata?.(key)
       return route.fulfill({json:{...item,revision:1}})
     }
     if (url.pathname === '/api/sessions') json = { sessions: [{ name: 'chat-test', display_name: 'Chat test', project_alias: 'devx', branch: 'main', target_type: 'host', status: { priority: 5, color: 'green', badges: [] }, stale: {}, ports: {}, routes: {} }], stale_summary: { total: 1 } }
@@ -53,6 +54,94 @@ async function setup(page, { available = true, conversation = snapshot, catalog 
   terminalRequests.activateWindow = index => { active = index }
   return terminalRequests
 }
+ test('markup and report notes join one general reply with pinned Library revisions',async({page})=>{
+  await page.setViewportSize({width:390,height:844})
+  const base='https://agentlibrary.croutonhq.com/team/demo/a/art_'
+  const conversation={...snapshot,capabilities:{images:true},messages:[{id:'a1',role:'assistant',text:`[Image](${base}image) [Report](${base}report)`}]}
+  // Keep the stream live across the edit; a fulfilled SSE route closes immediately.
+  await page.addInitScript(snap=>{
+    window.EventSource=class {
+      addEventListener(type,cb){
+        if(type!=='snapshot')return
+        const emit=value=>{if(!this.closed)cb({data:JSON.stringify(value)})}
+        window.finishTurn=()=>emit({...snap,revision:2,messages:[{...snap.messages[0],id:'persisted'}]})
+        setTimeout(()=>emit(snap),0)
+      }
+      close(){this.closed=true}
+    }
+  },conversation)
+  const {commandPosts,activateWindow}=await setup(page,{conversation})
+  const button=name=>page.getByRole('button',{name,exact:true})
+  await button('Preview Screenshot').click()
+  await button('Mark up & reply').click()
+  await expect(button('Pen')).toHaveAttribute('aria-pressed','true')
+  const stage=page.getByLabel('Draw on Screenshot')
+  await expect(stage.locator('img')).toBeVisible()
+  const box=await stage.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2
+  for(const tool of ['Pen','Arrow','Ellipse']){
+    await button(tool).click()
+    await page.mouse.move(x-40,y-20);await page.mouse.down();await page.mouse.move(x+40,y+20,{steps:5});await page.mouse.up()
+  }
+  await button('Undo').click()
+  await page.getByLabel('Artifact note',{exact:true}).fill('Look here')
+  await page.evaluate(()=>window.finishTurn())
+  await expect(page.locator('[data-message-id="persisted"]')).toHaveCount(1)
+  activateWindow(1)
+  const poll=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/windows')
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+  await poll
+  await expect(page.getByLabel('Artifact note',{exact:true})).toHaveValue('Look here')
+  activateWindow(0)
+  await button('Add to draft').click()
+  await button('View Report').click()
+  await button('Reply about this').click()
+  await page.getByLabel('Artifact note',{exact:true}).fill('Update table')
+  await button('Add to draft').click()
+  await button('close viewer').click()
+  expect(commandPosts).toHaveLength(0)
+  await page.getByRole('textbox',{name:'Note for Screenshot',exact:true}).fill('Align this')
+  await page.getByRole('combobox',{name:'Message Pi',exact:true}).fill('General feedback')
+  await button('Send').click()
+  await expect.poll(()=>commandPosts.length).toBe(1)
+  const [{text,images}]=commandPosts
+  expect(text).toBe(`General feedback\n\nMarked image 1: ${base}image (revision 1)\nAlign this\n\nArtifact: ${base}report (revision 1)\nUpdate table`)
+  expect(images).toHaveLength(1)
+  expect(await page.evaluate(async image=>{
+    const img=new Image();img.src=`data:${image.mimeType};base64,${image.data}`;await img.decode()
+    const ctx=document.createElement('canvas').getContext('2d');ctx.drawImage(img,0,0)
+    return Array.from(ctx.getImageData(100,50,1,1).data)
+  },images[0])).toEqual([255,59,48,255])
+ })
+ test('late metadata extends only the matching open gallery without resetting review',async({page})=>{
+  const base='https://agentlibrary.croutonhq.com/team/demo/a/art_'
+  const gates={}
+  for(const key of ['report','other']){
+    let release
+    const ready=new Promise(resolve=>{release=resolve})
+    gates[key]={ready,release}
+  }
+  await setup(page,{beforeMetadata:key=>gates[key]?.ready,conversation:{...snapshot,capabilities:{images:true},messages:[
+    {id:'a1',role:'assistant',text:`[Shot](${base}image) [Report](${base}report)`},
+    {id:'a2',role:'assistant',text:`[Other](${base}other)`},
+  ]}})
+  const button=name=>page.getByRole('button',{name,exact:true})
+  await button('Preview Screenshot').click()
+  await button('Mark up & reply').click()
+  const note=page.getByLabel('Artifact note',{exact:true})
+  await note.fill('Keep this note')
+  for(const [key,title] of [['report','Report'],['other','Other response']]){
+    gates[key].release()
+    await expect(button('Preview '+title)).toHaveCount(1)
+  }
+  await expect(note).toHaveValue('Keep this note')
+  await note.fill('')
+  await button('Cancel').click()
+  await expect(page.getByTestId('artifact-viewer-title')).toHaveText('Screenshot')
+  await expect(button('View Other response')).toHaveCount(0)
+  await button('View Report').click()
+  await expect(page.getByRole('heading',{name:'Report',exact:true})).toBeVisible()
+  await captureEvidence(page,{path:'.artifacts/late-gallery.png'})
+ })
  test('response file gallery renders markdown and scopes navigation',async({page})=>{
  await page.setViewportSize({width:390,height:844})
  const one='https://agentlibrary.croutonhq.com/team/demo/a/art_image',two='https://agentlibrary.croutonhq.com/team/demo/a/art_report'

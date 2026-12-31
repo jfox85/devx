@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -26,15 +27,22 @@ import (
 	"github.com/jfox85/devx/ask"
 	"github.com/jfox85/devx/caddy"
 	"github.com/jfox85/devx/config"
+	"github.com/jfox85/devx/internal/directory"
+	"github.com/jfox85/devx/internal/reporter"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/web/imagepolicy"
 	"github.com/spf13/viper"
 )
 
 func registerAPIRoutes(mux *http.ServeMux) {
+	registerAPIRoutesWithHub(mux, nil)
+}
+
+func registerAPIRoutesWithHub(mux *http.ServeMux, hub *sseHub) {
 	registerPiChatRoutes(mux)
 	mux.HandleFunc("GET /api/agent-library/file", handleLibraryFile)
 	mux.HandleFunc("GET /api/health", handleHealth)
+	mux.HandleFunc("GET /api/dictation/live", handleDictation)
 	mux.HandleFunc("POST /api/login", handleLogin)
 	mux.HandleFunc("GET /api/sessions", handleListSessions)
 	mux.HandleFunc("GET /api/sessions/stale", handleStaleSessions)
@@ -54,9 +62,9 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/projects/tidy", handleTidyPlan)
 	mux.HandleFunc("POST /api/projects/tidy", handleTidy)
 	mux.HandleFunc("GET /api/asks/pending", handleAskPending)
-	mux.HandleFunc("POST /api/asks/approve", handleAskApprove)
-	mux.HandleFunc("POST /api/asks/deny", handleAskDeny)
-	mux.HandleFunc("POST /api/switch-window", handleSwitchWindow)
+	mux.HandleFunc("POST /api/switch-window", func(w http.ResponseWriter, r *http.Request) {
+		handleSwitchWindowWithHub(w, r, hub)
+	})
 	mux.HandleFunc("POST /api/send-keys", handleSendKeys)
 	mux.HandleFunc("POST /api/refresh", handleRefreshTerminal)
 	mux.HandleFunc("POST /api/upload-image", handleUploadImage)
@@ -76,6 +84,8 @@ func registerAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/repair", handleRepairSession)
 	mux.HandleFunc("POST /api/sessions/auto-done", handleAutoDone)
 	mux.HandleFunc("DELETE /api/sessions/auto-done", handleAutoDone)
+	mux.HandleFunc("POST /api/sessions/auto-resume", handleAutoResume)
+	mux.HandleFunc("DELETE /api/sessions/auto-resume", handleAutoResume)
 	mux.HandleFunc("POST /api/sessions/snooze", handleSnoozeSession)
 	mux.HandleFunc("DELETE /api/sessions/snooze", handleSnoozeSession)
 	mux.HandleFunc("POST /api/sessions/undo", handleUndoSession)
@@ -144,6 +154,8 @@ func invalidateSessionListCache() {
 	fullStaleScanCache.expires = time.Time{}
 	fullStaleScanCache.payload = nil
 	fullStaleScanCache.Unlock()
+
+	invalidatePiChatSessionsCache()
 }
 
 func getCachedFullStaleScan(key string) (map[string]any, bool) {
@@ -213,7 +225,7 @@ type loginRequest struct {
 // state (s.usageOpts, set by ConfigureUsage), not by independently re-reading
 // viper: the two could otherwise disagree, e.g. after ConfigureUsage rejected
 // a bad Redline URL and left usage disabled while viper still says enabled.
-func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+func (s *Server) settingsPayload() map[string]any {
 	defaultTarget := viper.GetString("target")
 	if defaultTarget == "" {
 		defaultTarget = "host"
@@ -226,23 +238,102 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if config.Agents()[defaultAgent].Command == "" {
 		defaultAgent = config.DefaultAgentName
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	settings := map[string]any{
 		"artifact_trigger_key":   viper.GetString("artifact_trigger_key"),
 		"default_session_target": defaultTarget,
 		"agents":                 agents,
 		"default_agent":          defaultAgent,
+		"dictation_enabled":      dictationKey() != "",
 		"usage_enabled":          s.usageEnabled(),
 		"usage_dashboard_url":    s.usageDashboardURL(),
-	})
+	}
+	if s.Worker != nil {
+		settings["worker_id"] = s.Worker.ID()
+		settings["directory_enabled"] = s.Worker.CanView()
+	}
+	return settings
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSONWithETag(w, r, http.StatusOK, s.settingsPayload())
+}
+
+// directoryPage reads one page of the directory without the offline sessions
+// the owner removed from this machine's list.
+func (s *Server) directoryPage(ctx context.Context, cursor string) (directory.Page, error) {
+	page, err := s.Worker.Page(ctx, cursor)
+	if err != nil {
+		return page, err
+	}
+	removed, err := config.LoadRemovedRemote()
+	if err != nil {
+		// Showing too much is better than losing the directory.
+		log.Printf("removed sessions: %v", err)
+	}
+	kept := page.Sessions[:0]
+	for _, row := range page.Sessions {
+		// A worker that reported again after the removal is back in use.
+		if seen, ok := removed[row.ID]; ok && !row.Online && !row.LastSeen.After(seen) {
+			continue
+		}
+		kept = append(kept, row)
+	}
+	page.Sessions = kept
+	return page, nil
+}
+
+func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	page, err := s.directoryPage(r.Context(), r.URL.Query().Get("cursor"))
+	if err != nil {
+		http.Error(w, "directory unavailable", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, 200, page)
+}
+
+// handleDirectoryRemove drops offline sessions of other workers from this
+// machine's list. The worker, its VM and any snapshot are left alone.
+func (s *Server) handleDirectoryRemove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Sessions map[string]time.Time `json:"sessions"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body) != nil || len(body.Sessions) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sessions"})
+		return
+	}
+	for id, seen := range body.Sessions {
+		worker, sid, ok := strings.Cut(id, "~")
+		if !ok || seen.IsZero() || !directory.ValidID.MatchString(worker) || !directory.ValidID.MatchString(sid) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sessions"})
+			return
+		}
+	}
+	if err := config.RemoveRemote(body.Sessions); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func pendingAsksPayload() ([]*ask.Request, error) {
+	reqs, err := ask.NewStore().Pending()
+	if err != nil {
+		return nil, err
+	}
+	if reqs == nil {
+		reqs = []*ask.Request{}
+	}
+	return reqs, nil
 }
 
 func handleAskPending(w http.ResponseWriter, r *http.Request) {
-	reqs, err := ask.NewStore().Pending()
+	reqs, err := pendingAsksPayload()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"requests": reqs})
+	writeJSONWithETag(w, r, http.StatusOK, map[string]any{"requests": reqs})
 }
 
 type askActionRequest struct {
@@ -250,7 +341,23 @@ type askActionRequest struct {
 	Always bool   `json:"always"`
 }
 
-func handleAskApprove(w http.ResponseWriter, r *http.Request) {
+func (s *Server) broadcastPendingAsks() {
+	s.askBroadcastMu.Lock()
+	defer s.askBroadcastMu.Unlock()
+	reqs, err := pendingAsksPayload()
+	if err != nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"requests": reqs})
+	s.hub.broadcastEvent("ask", string(payload))
+}
+
+func (s *Server) handleAskNotify(w http.ResponseWriter, r *http.Request) {
+	s.broadcastPendingAsks()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleAskApprove(w http.ResponseWriter, r *http.Request) {
 	var body askActionRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
@@ -264,6 +371,7 @@ func handleAskApprove(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req, err = store.ApproveAndExecute(context.Background(), body.ID, ask.Policy{})
 	}
+	s.broadcastPendingAsks()
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -271,7 +379,7 @@ func handleAskApprove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, req)
 }
 
-func handleAskDeny(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleAskDeny(w http.ResponseWriter, r *http.Request) {
 	var body askActionRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
@@ -279,6 +387,7 @@ func handleAskDeny(w http.ResponseWriter, r *http.Request) {
 	}
 	store := ask.NewStore()
 	req, err := store.Deny(body.ID)
+	s.broadcastPendingAsks()
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -359,6 +468,7 @@ type gatepostResponse struct {
 }
 
 type sessionResponse struct {
+	InstanceID          string                       `json:"instance_id,omitempty"`
 	Name                string                       `json:"name"`
 	DisplayName         string                       `json:"display_name,omitempty"`
 	Branch              string                       `json:"branch"`
@@ -378,6 +488,8 @@ type sessionResponse struct {
 	DoneReason          string                       `json:"done_reason,omitempty"`
 	AutoDone            bool                         `json:"auto_done"`
 	SnoozedUntil        *time.Time                   `json:"snoozed_until,omitempty"`
+	QuotaResumeAt       *time.Time                   `json:"quota_resume_at,omitempty"`
+	AutoResume          bool                         `json:"auto_resume"`
 	AgentCreated        bool                         `json:"agent_created,omitempty"`
 	HandoffFrom         string                       `json:"handoff_from,omitempty"`
 	Pinned              bool                         `json:"pinned"`
@@ -455,6 +567,8 @@ func buildSessionResponseWithArtifacts(sess *session.Session, artifactCount int,
 		DoneReason:          doneReason(sess),
 		AutoDone:            sess.AutoDone != session.AutoDoneNever,
 		SnoozedUntil:        snoozePtr(sess, time.Now()),
+		QuotaResumeAt:       quotaResumePtr(sess, time.Now()),
+		AutoResume:          sess.AutoResume != session.AutoResumeNever,
 		AgentCreated:        sess.IsLocalOnly(),
 		HandoffFrom:         sess.HandoffFrom,
 		Pinned:              sess.Pinned,
@@ -520,23 +634,29 @@ func handleGatepostLogsRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, gatepostLogsProxyURL(sess.Name), http.StatusFound)
 }
 
-func handleListSessions(w http.ResponseWriter, r *http.Request) {
+type staleSummaryCounts struct {
+	ThresholdDays int `json:"threshold_days"`
+	Total         int `json:"total"`
+	Active        int `json:"active"`
+	Clean         int `json:"clean"`
+	NeedsReview   int `json:"needs_review"`
+	Broken        int `json:"broken"`
+}
+
+func buildSessionListPayload() (map[string]any, int, error) {
 	cacheKey := os.Getenv("HOME") + "|" + session.SessionsMetadataFingerprint() + "|" + strconv.Itoa(defaultStaleDays())
 	if payload, ok := getCachedSessionList(cacheKey); ok {
-		writeJSON(w, http.StatusOK, payload)
-		return
+		return payload, http.StatusOK, nil
 	}
 
 	store, err := session.LoadSessions()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+		return nil, http.StatusInternalServerError, err
 	}
 
 	threshold, err := webStaleThreshold(defaultStaleDays())
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	summary := session.AnalyzeStaleSessionsWithOptions(store, session.FastStaleAnalysisOptions(threshold))
 	staleByName := make(map[string]session.StaleStatus, len(summary.Statuses))
@@ -552,14 +672,32 @@ func handleListSessions(w http.ResponseWriter, r *http.Request) {
 	for name, sess := range store.Sessions {
 		count, focused, unseen := artifactCountAndFocusFrom(sess, reads[name], deadline)
 		resp := buildSessionResponseWithArtifacts(sess, count, focused, unseen)
+		resp.InstanceID = reporter.SessionID(sess)
 		resp.Stale = staleByName[sess.Name]
 		resp.Status = session.DeriveSessionStatus(sess, resp.Stale, resp.ArtifactCount, resp.UnseenArtifactCount)
 		sessions = append(sessions, resp)
 	}
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].Name < sessions[j].Name })
-	payload := map[string]any{"sessions": sessions, "stale_summary": summary}
+	counts := staleSummaryCounts{
+		ThresholdDays: summary.ThresholdDays,
+		Total:         summary.Total,
+		Active:        summary.Active,
+		Clean:         summary.Clean,
+		NeedsReview:   summary.NeedsReview,
+		Broken:        summary.Broken,
+	}
+	payload := map[string]any{"sessions": sessions, "stale_summary": counts}
 	setCachedSessionList(cacheKey, payload)
-	writeJSON(w, http.StatusOK, payload)
+	return payload, http.StatusOK, nil
+}
+
+func handleListSessions(w http.ResponseWriter, r *http.Request) {
+	payload, status, err := buildSessionListPayload()
+	if err != nil {
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSONWithETag(w, r, status, payload)
 }
 
 func handleStaleSessions(w http.ResponseWriter, r *http.Request) {
@@ -609,6 +747,7 @@ type createSessionRequest struct {
 	Agent   string `json:"agent"`
 	Yolo    bool   `json:"yolo"`
 	Model   string `json:"model"`
+	Effort  string `json:"effort"`
 	// NewBranchOnly makes the create fail rather than reuse an existing
 	// branch or worktree. Set by the server for names it picked itself.
 	NewBranchOnly bool `json:"-"`
@@ -680,7 +819,7 @@ func handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) {
+	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) || !checkStartEffort(w, &req.Effort, req.Model, req.Agent) {
 		return
 	}
 	if !startSessionCreateJob(req, "", nil) {
@@ -727,6 +866,9 @@ func startSessionCreateJob(req createSessionRequest, displayName string, after f
 	}
 	if req.Model != "" {
 		args = append(args, "--model="+req.Model)
+	}
+	if req.Effort != "" {
+		args = append(args, "--effort="+req.Effort)
 	}
 	if req.NewBranchOnly {
 		args = append(args, "--new-branch-only")
@@ -1208,23 +1350,13 @@ func capturePaneContent(name, pane string) (paneContentResponse, error) {
 // We query the web-grouped session (<name>-web) so that #{window_active}
 // reflects the window currently visible in the browser, not the terminal
 // client's current window.
-func handleListWindows(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Query().Get("name")
-	if name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name query param required"})
-		return
-	}
-	if !requireValidSession(w, name) {
-		return
-	}
-
+func listSessionWindows(name string) []windowInfo {
 	// Use tab as delimiter so window names that contain spaces are preserved.
 	out, err := execTmuxOutput("list-windows", "-t", exactTmuxSessionTarget(name), "-F",
 		"#{window_index}\t#{window_name}\t#{window_active}")
 	if err != nil {
 		// tmux session not running — return empty list rather than an error.
-		writeJSON(w, http.StatusOK, map[string]any{"windows": []windowInfo{}})
-		return
+		return []windowInfo{}
 	}
 
 	var windows []windowInfo
@@ -1246,7 +1378,19 @@ func handleListWindows(w http.ResponseWriter, r *http.Request) {
 	if windows == nil {
 		windows = []windowInfo{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"windows": windows})
+	return windows
+}
+
+func handleListWindows(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name query param required"})
+		return
+	}
+	if !requireValidSession(w, name) {
+		return
+	}
+	writeJSONWithETag(w, r, http.StatusOK, map[string]any{"windows": listSessionWindows(name)})
 }
 
 func handleActivePane(w http.ResponseWriter, r *http.Request) {
@@ -1409,15 +1553,15 @@ func handleListProjects(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(aliases)
 	sort.Strings(noWorktree)
-	writeJSON(w, http.StatusOK, map[string]any{"projects": aliases, "targets": targets, "agents": agents, "no_worktree": noWorktree, "names": names})
+	writeJSONWithETag(w, r, http.StatusOK, map[string]any{"projects": aliases, "targets": targets, "agents": agents, "no_worktree": noWorktree, "names": names})
 }
 
-// handleSwitchWindow runs `tmux select-window -t session:index`, which switches
+// handleSwitchWindowWithHub runs `tmux select-window -t session:index`, which switches
 // the active window for ALL clients attached to the session (including the iframe).
 //
 // We target the web-grouped session (<name>-web) so the switch is visible in
 // the browser. Because it is a grouped session, the base session follows too.
-func handleSwitchWindow(w http.ResponseWriter, r *http.Request) {
+func handleSwitchWindowWithHub(w http.ResponseWriter, r *http.Request, hub *sseHub) {
 	name := r.URL.Query().Get("name")
 	window := r.URL.Query().Get("window")
 	if name == "" || window == "" {
@@ -1427,13 +1571,18 @@ func handleSwitchWindow(w http.ResponseWriter, r *http.Request) {
 	if !requireValidSession(w, name) {
 		return
 	}
-	if _, err := strconv.Atoi(window); err != nil {
+	windowIdx, err := strconv.Atoi(window)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "window must be a numeric index"})
 		return
 	}
 	if err := execTmuxRun("select-window", "-t", exactTmuxWindowTarget(name, window)); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	if hub != nil {
+		payload, _ := json.Marshal(map[string]any{"session": name, "window": windowIdx})
+		hub.broadcastEvent("windows", string(payload))
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1722,6 +1871,13 @@ func handleServeUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filePath := filepath.Join(home, ".devx", "uploads", subpath)
+
+	// Only images render. Anything else (text sent with a first prompt) is
+	// plain text, so an attached HTML file never runs as a DevX page.
+	if _, image := imagepolicy.ExtToMIME[strings.ToLower(filepath.Ext(filePath))]; !image {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	// Serve the file — http.ServeFile sets Content-Type, ETag, etc.
 	http.ServeFile(w, r, filePath)

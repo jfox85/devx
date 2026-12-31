@@ -13,6 +13,7 @@ import (
 	"github.com/jfox85/devx/agy"
 	artifactpkg "github.com/jfox85/devx/artifact"
 	"github.com/jfox85/devx/config"
+	"github.com/jfox85/devx/internal/managed"
 	"github.com/jfox85/devx/piagent"
 	"github.com/jfox85/devx/session"
 )
@@ -66,6 +67,9 @@ var (
 	resolvePiModel = func(m string) (string, error) { return piModels().ResolveModel(m) }
 	listPiModels   = func() ([]string, error) { return piModels().AvailableModels() }
 
+	resolvePiEffort = func(model, effort string) (string, error) { return piModels().ResolveEffort(model, effort) }
+	listPiEfforts   = func() (map[string][]string, error) { return piModels().ThinkingLevels() }
+
 	resolveAgyModel = agy.ResolveModel
 	listAgyModels   = agy.Models
 )
@@ -99,6 +103,26 @@ func checkStartModel(w http.ResponseWriter, model, agent *string, project string
 	return true
 }
 
+// checkStartEffort checks effort against the levels of model, which
+// checkStartModel has resolved, or answers the request and reports false.
+func checkStartEffort(w http.ResponseWriter, effort *string, model, agent string) bool {
+	if *effort = strings.TrimSpace(*effort); *effort == "" {
+		return true
+	}
+	// checkStartModel fills in the agent whenever there is a model.
+	if agent != config.DefaultAgentName && (agent != "" || model != "") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "an effort can be chosen for Pi only"})
+		return false
+	}
+	resolved, err := resolvePiEffort(model, *effort)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return false
+	}
+	*effort = resolved
+	return true
+}
+
 // projectAgent is the agent `devx session create` would pick for project.
 func projectAgent(project string) string {
 	path, noWorktree := startProjectPath(project)
@@ -119,7 +143,40 @@ func projectAgent(project string) string {
 // ?agent=agy (or agy-chat) it lists the agy account's models instead, with
 // agy's own names for them, and an error if agy could not list them.
 func handleListModels(w http.ResponseWriter, r *http.Request) {
-	if agy.IsAgent(r.URL.Query().Get("agent")) {
+	agent := r.URL.Query().Get("agent")
+	list := sessionModels(agent)
+	if !agy.IsAgent(agent) && len(list.Models) > 0 {
+		addEfforts(&list)
+	}
+	writeJSONWithETag(w, r, http.StatusOK, list)
+}
+
+// addEfforts adds the effort levels of the listed models. Without them the
+// start box still offers the models, on their default effort.
+func addEfforts(list *managed.Models) {
+	all, err := listPiEfforts()
+	if err != nil {
+		log.Printf("efforts: %v", err)
+		return
+	}
+	general, perModel := piEffortSettings()
+	list.Efforts, list.DefaultEfforts = map[string][]string{}, map[string]string{}
+	for _, model := range append([]string{list.Default}, list.Models...) {
+		levels := all[model]
+		if len(levels) == 0 {
+			continue
+		}
+		want := perModel[model]
+		if want == "" {
+			want = general
+		}
+		list.Efforts[model] = levels
+		list.DefaultEfforts[model] = piagent.ClampEffort(want, levels)
+	}
+}
+
+func sessionModels(agent string) managed.Models {
+	if agy.IsAgent(agent) {
 		refs, names := []string{}, map[string]string{}
 		models, err := listAgyModels()
 		failed := ""
@@ -131,20 +188,18 @@ func handleListModels(w http.ResponseWriter, r *http.Request) {
 			refs = append(refs, m.Ref())
 			names[m.Ref()] = m.Name
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"models": refs, "names": names, "default": "", "error": failed})
-		return
+		return managed.Models{Models: refs, Names: names, Error: failed}
 	}
 	models, err := listPiModels()
 	if err != nil {
 		log.Printf("models: %v", err)
-		writeJSON(w, http.StatusOK, map[string]any{"models": []string{}, "default": ""})
-		return
+		return managed.Models{Models: []string{}}
 	}
 	enabled, def := piModelSettings()
 	if picked := matchModels(models, enabled); len(picked) > 0 {
 		models = picked
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"models": models, "default": def})
+	return managed.Models{Models: models, Default: def}
 }
 
 // matchModels keeps the models that match any pattern. Like Pi, "*" stops at
@@ -166,25 +221,40 @@ func matchModels(models, patterns []string) []string {
 	return out
 }
 
-func piModelSettings() (enabled []string, def string) {
+// readPiSettings reads the owner's Pi settings into out, if there are any.
+func readPiSettings(out any) bool {
 	dir := os.Getenv("PI_CODING_AGENT_DIR")
 	if dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, ""
+			return false
 		}
 		dir = filepath.Join(home, ".pi", "agent")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		return nil, ""
+	return err == nil && json.Unmarshal(data, out) == nil
+}
+
+// piEffortSettings returns the effort Pi starts on: in general, and for the
+// models that have their own.
+func piEffortSettings() (general string, perModel map[string]string) {
+	var s struct {
+		General  string            `json:"defaultThinkingLevel"`
+		PerModel map[string]string `json:"modelThinkingLevels"`
 	}
+	if !readPiSettings(&s) || s.General == "" {
+		s.General = "medium" // Pi's own default
+	}
+	return s.General, s.PerModel
+}
+
+func piModelSettings() (enabled []string, def string) {
 	var s struct {
 		Provider string   `json:"defaultProvider"`
 		Model    string   `json:"defaultModel"`
 		Enabled  []string `json:"enabledModels"`
 	}
-	if json.Unmarshal(data, &s) != nil {
+	if !readPiSettings(&s) {
 		return nil, ""
 	}
 	if s.Provider != "" && s.Model != "" {

@@ -10,6 +10,8 @@ Built on battle-tested open tools (tmuxp, Caddy, direnv) with powerful configura
 
 ![devx TUI demo](screenshots/tui-final.gif)
 
+DevX works on a single host without a central service. With the optional [session directory](docs/session-directory.md), DevX Web can show sessions from several machines in the same list. Filter by location or open a session on its own worker.
+
 ## Features
 
 ### Terminal Interface
@@ -334,8 +336,12 @@ reopens the worktree's latest agy conversation, history included. Only one proce
 owns the conversation at a time: press `t` in the pane to switch to the agy
 terminal UI on the same conversation, and quit it to return to Chat. Press `q` to
 quit. Chat needs Node.js on PATH. It works for host sessions only; container
-sessions run the agy terminal UI instead. Pi-only features (follow-up queue,
-thinking-level picker, subagents panel) are hidden for agy. Choose the model's
+sessions run the agy terminal UI instead. While agy works, pick what a new message
+does: **Queue follow-up** holds it until the turn ends (you can edit or remove it
+under Queued messages), and **Redirect now** hands it to agy mid-turn. A tool
+call already under way still finishes, and agy may start one more before it reacts. Stop, a failed turn or a restart pauses the
+queue; press Resume queue to go on. Pi-only features (thinking-level picker,
+subagents panel) are hidden for agy. Choose the model's
 effort level by picking a High, Medium or Low model. To switch models, click the
 model name at the top of the chat; it lists everything `agy models` does, Claude
 models included. The chat keeps that model when it is reopened.
@@ -346,6 +352,19 @@ artifacts and Agent Library links. Only files inside the session worktree, or
 agy's folder for the current conversation (plans, walkthroughs, screenshots),
 can be previewed. Hidden paths such as `.git`, `.env` and `.devx` never are, except
 DevX artifacts (`.artifacts`) and agy's generated output (`.system_generated`).
+
+### Review artifacts in Chat
+
+In web or desktop Chat, open a DevX artifact or Agent Library preview. Choose
+**Mark up & reply** on an image to draw with the pen, ellipse or arrow. Use Move
+and zoom for details. Other previews support **Reply about this** for notes.
+Drawing requires a chat that accepts image attachments.
+
+**Add to draft** collects a note and, if you drew, a marked copy. The original
+stays unchanged. Browse more files to collect feedback, then close the viewer
+to edit or remove notes and write a general message. Only Send (or Queue)
+submits the turn. References identify the DevX file or Agent Library revision;
+marked copies count toward Chat’s four-image, 2 MiB combined limit.
 
 ## Gatepost target
 
@@ -361,6 +380,7 @@ Useful user-global config (`~/.config/devx/config.yaml`; executable Gatepost com
 
 ```yaml
 web_secret_token: "..."              # required for `devx web`
+dictation_api_key: "sk-..."          # optional OpenAI key: voice dictation in web Chat
 gatepost:
   agent_image: gatepost-pi-agent:latest
   # Prefer packaged commands when available:
@@ -581,6 +601,10 @@ devx session snooze my-feature --for 2h
 devx session snooze my-feature --until 2026-01-05T09:00:00-08:00
 devx session snooze my-feature --wake
 
+# Show, or turn off, continuing by itself when the agent's provider quota comes back
+devx session auto-resume my-feature
+devx session auto-resume my-feature off
+
 # Block until agents stop working; the exit code says how (0 finished, 2 blocked, 3 failed, 4 never started, 124 timed out)
 devx session wait worker-1 worker-2 --timeout 20m
 # Right after sending a prompt: wait for the new turn, ignoring what the last one left behind
@@ -618,6 +642,22 @@ paths don't count) and otherwise stays on the last one used. Session type, branc
 permission prompts are under **advanced**. The model applies to the first
 launch; after that the conversation keeps whatever model it is on.
 
+For Pi, the model picker also sets the **Effort**, offering only the levels the
+chosen model supports (`devx session create --model <provider/model> --effort
+high` does the same). The default comes from `modelThinkingLevels` or
+`defaultThinkingLevel` in Pi's `settings.json`. In an open chat, change it by
+clicking the model name. A model that Pi's `models.json` declares with
+`"reasoning": false` has no effort to change, and Pi sends none.
+
+Paste or drop images and text files in the start box, or add them with **+**,
+to send them with the first prompt. (In the desktop app only images can be
+dropped; add text files with **+**.) The limits are those of an open Pi chat: up to four images
+(PNG, JPEG, GIF, WebP; 1 MiB each, 2 MiB in total) and four text files (64 KiB
+each, 128 KiB in total). If DevX can't send the prompt itself (Claude or Codex,
+for example), the prompt waiting in the composer lists the paths of the saved
+files (except in Docker sessions, which can't read them; DevX asks you to add
+them again). They are kept in `~/.devx/uploads/<session>` until the session is removed.
+
 A session whose worktree folder was deleted (after a merge, say) can't open a
 terminal. `devx session prune --missing` removes those that have nothing left
 to lose: the branch is gone, or every commit on it is on the main branch (a
@@ -638,6 +678,29 @@ repository its sessions are left alone that run. The web sidebar shows why a ses
 button that reopens it and keeps it out of automatic filing. With `auto_done:
 on` in the config, `devx web` runs this every six hours (`dry-run` only logs
 what it would file).
+
+When a Pi or Antigravity chat stops because its provider's quota ran out,
+`devx web` reads the reset time from the error, waits until a minute after it
+and sends the agent "Please continue". The sidebar shows the time, with a
+button to leave that session stopped (`devx session auto-resume <name> off`
+does the same). `auto_resume: off` in your own config turns it off everywhere.
+DevX sends one message per error. If the error names no reset time it tries
+after 15 minutes and doubles the wait each time; after five tries in a row
+that hit the limit again it stops and flags the session. Messages you had
+queued wait too: DevX resumes the queue instead of sending its own message,
+unless you sent something else first; then the queue is yours to resume. It
+does not continue a session that is filed Done, has moved on since the error,
+has a queue you paused or a draft in Pi's terminal, or whose quota came back
+more than 12 hours ago. An agent started before this version needs its chat
+connection updated for the queue to wait, and Pi for its errors to be
+recognised at all: `devx web` updates an idle Pi by itself, except in
+containers; restart `devx agy chat`. An `agy` chat that restarts before DevX
+has seen its error (it looks every minute) stays stopped. A container's chat is
+looked at only while its session is flagged with an error, so a plain Docker
+session usually is not continued. Errors that ask for payment are left to
+you, and so are agents without a DevX chat to send to: the `agy` terminal UI
+and agents managed through `devx mcp pi`. `devx web` has to be running and the
+Mac awake; a resume that came due in the meantime is sent when they are back.
 
 `done_command` in your own config file (`~/.config/devx/config.yaml`, or
 `done_commands: {<project alias>: ...}` for one project) runs in the worktree
@@ -1160,6 +1223,8 @@ session_name_prefix: ""                 # e.g. "jf-": prefix for branch names ma
 auto_done: ""                           # "on": devx web files finished sessions as Done every
                                         # six hours; "dry-run" only logs what it would file
 auto_done_idle_days: 7                  # quiet days before a session is filed (0: PRs only)
+auto_resume: on                         # "off": do not continue agents when their provider
+                                        # quota comes back (owner config only)
 done_command: ""                        # e.g. "docker compose stop": runs in the worktree when
                                         # a session is filed Done (owner config only)
 done_commands: {}                       # per project alias, e.g. {web: "docker compose stop"}
@@ -1197,6 +1262,7 @@ available on the command line as `devx session create <name> --new-branch-only`.
 ```bash
 devx web                  # foreground (Ctrl-C to stop)
 devx web --daemon         # background daemon
+devx web --worker-config "$HOME/.config/devx-worker.json"  # optional session reporting
 devx web status           # check status
 devx web stop             # stop daemon
 ```

@@ -242,14 +242,14 @@ test('new session dialog keeps Tab focus inside the overlay', async ({ page }) =
     })
   })
   const forward = []
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 9; i++) {
     await page.keyboard.press('Tab')
     forward.push(await page.evaluate(() => {
       const a = document.activeElement
       return a.closest('[role="dialog"]') ? (a.id || a.value || a.textContent.trim()) : `OUTSIDE:${a.tagName}`
     }))
   }
-  expect(forward).toEqual(['session-project', 'session-model', 'session-advanced', 'cancel', 'start in background', 'start', '×', 'session-prompt'])
+  expect(forward).toEqual(['session-attach', 'session-project', 'session-model', 'session-advanced', 'cancel', 'start in background', 'start', '×', 'session-prompt'])
 
   await page.keyboard.press('Shift+Tab')
   await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
@@ -289,13 +289,13 @@ test('new session agent row: tab order, advanced settings and Alt+digit hotkeys'
   await dialog.locator('#session-prompt').focus()
   // Without a prompt, "start in background" is disabled and skipped.
   const order = []
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 11; i++) {
     await page.keyboard.press('Tab')
     // The project list opens on focus; Tab must still move on.
     order.push(await page.evaluate(() => { const a = document.activeElement; return a.id || a.value || a.textContent.trim() }))
   }
   // Pi has no prompt-free mode, so the toggle is disabled and skipped.
-  expect(order).toEqual(['session-project', 'session-agent', 'session-model', 'session-advanced', 'host', 'session-name', 'cancel', 'start', '×', 'session-prompt'])
+  expect(order).toEqual(['session-attach', 'session-project', 'session-agent', 'session-model', 'session-advanced', 'host', 'session-name', 'cancel', 'start', '×', 'session-prompt'])
 
   // Alt+2 picks the second agent from anywhere in the dialog (focus is on the prompt).
   await page.keyboard.press('Alt+2')
@@ -389,7 +389,7 @@ test('new session project picker filters as you type', async ({ page }) => {
 // firstPrompt may be a list: one state per start-status call, the last repeating.
 // create may be 'ok', 'fail', 'fail-once' (the first start fails, a retry works)
 // or 'refused' (the status call is refused although the session was created).
-async function mockStartAPI(page, { create = 'ok', firstPrompt = 'sent', message = '', createAfterPolls = 1, listedEarly = false, startingWhileCreating = false } = {}) {
+async function mockStartAPI(page, { create = 'ok', firstPrompt = 'sent', message = '', createAfterPolls = 1, listedEarly = false, startingWhileCreating = false, files } = {}) {
   const posted = []
   const started = { ...fixtures[0], name: 'fix-login-redirect', display_name: 'Fix the login redirect', activity_at: '2026-08-18T13:00:00Z' }
   let created = false
@@ -427,7 +427,7 @@ async function mockStartAPI(page, { create = 'ok', firstPrompt = 'sent', message
     const state = states[Math.min(startStatusCalls++, states.length - 1)]
     // 'gone': the server has no record of the start (it restarted).
     if (state === 'gone') return route.fulfill({ status: 404, json: { error: 'no start in progress' } })
-    return route.fulfill({ json: { name: 'fix-login-redirect', state, message: state === 'starting' ? '' : message } })
+    return route.fulfill({ json: { name: 'fix-login-redirect', state, message: state === 'starting' ? '' : message, files } })
   })
   // Enough of the terminal API to open a session in these tests.
   await page.route('**/api/windows*', route => route.fulfill({ json: { windows: [] } }))
@@ -460,6 +460,232 @@ test('a prompt starts a session: the dialog closes at once and the list shows it
   await expect(starting).toHaveCount(0)
   await expect(page.getByRole('list', { name: 'Recent' })).toContainText('Fix the login redirect')
   await expect(page.getByText('select a session')).toBeVisible()
+})
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+// Pastes or drops files on the prompt, as a browser would.
+const giveFiles = (prompt, kind, files) => prompt.evaluate((el, { kind, files }) => {
+  const data = new DataTransfer()
+  for (const f of files) data.items.add(new File([f.base64 ? Uint8Array.from(atob(f.base64), c => c.charCodeAt(0)) : f.text], f.name, { type: f.type }))
+  const event = kind === 'paste' ? new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }) : new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true })
+  el.dispatchEvent(event)
+}, { kind, files })
+const shot = { name: 'shot.png', type: 'image/png', base64: PNG }
+
+test('pasted, dropped and chosen files are sent with the first prompt', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const api = await mockStartAPI(page)
+  const prompt = dialog.locator('#session-prompt')
+  await prompt.fill('Fix this layout')
+  await giveFiles(prompt, 'paste', [shot])
+  await giveFiles(prompt, 'drop', [{ name: 'notes.md', type: 'text/markdown', text: 'see here' }])
+  await dialog.locator('#session-files').setInputFiles({ name: 'extra.txt', mimeType: 'text/plain', buffer: Buffer.from('unwanted') })
+  const files = dialog.getByRole('list', { name: 'Attached files' })
+  await expect(files.getByRole('listitem')).toHaveCount(3)
+  await expect(files.locator('img')).toHaveCount(1)
+  await files.getByRole('button', { name: 'Remove extra.txt' }).click()
+  await expect(prompt).toHaveValue('Fix this layout')
+  await dialog.getByRole('button', { name: 'start in background' }).click()
+  await expect(dialog).toBeHidden()
+  expect(api.posted[0]).toMatchObject({
+    prompt: 'Fix this layout',
+    images: [{ type: 'image', mimeType: 'image/png', data: PNG }],
+    attachments: [{ name: 'notes.md', mimeType: 'text/markdown', text: 'see here' }],
+  })
+})
+
+test('the plus button offers photos, the camera and files', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const plus = dialog.getByRole('button', { name: 'Add photos or files' })
+  const options = dialog.getByRole('group', { name: 'Add to prompt' })
+  await expect(options).toHaveCount(0)
+  await plus.click()
+  await expect(plus).toHaveAttribute('aria-expanded', 'true')
+  await expect(options.getByRole('button')).toHaveText(['Photo library', 'Take photo', 'Choose file'])
+  // Escape closes the options, not the box and the prompt in it.
+  await page.keyboard.press('Escape')
+  await expect(options).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await expect(plus).toBeFocused()
+  const items = dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem')
+  const png = { name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from(PNG, 'base64') }
+  const picks = [['Photo library', png], ['Take photo', png], ['Choose file', { name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('see here') }]]
+  for (const [i, [label, file]] of picks.entries()) {
+    await plus.click()
+    const chooser = page.waitForEvent('filechooser')
+    await options.getByRole('button', { name: label }).click()
+    await (await chooser).setFiles(file)
+    await expect(items).toHaveCount(i + 1)
+    await expect(options).toHaveCount(0)
+  }
+})
+
+test('files need a prompt, and a file that cannot be sent says so', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const api = await mockStartAPI(page)
+  const prompt = dialog.locator('#session-prompt')
+  await giveFiles(prompt, 'paste', [{ name: 'a.zip', type: 'application/zip', text: 'zip' }])
+  await expect(dialog.getByRole('alert')).toContainText('PNG, JPEG, GIF, WebP')
+  await giveFiles(prompt, 'paste', [shot])
+  await expect(dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem')).toHaveCount(1)
+  // A branch name alone makes an empty session, which would drop the file.
+  await openAdvanced(dialog)
+  await dialog.locator('#session-name').fill('jf/branch')
+  await dialog.locator('button[type=submit]').click()
+  await expect(dialog.getByRole('alert')).toContainText('prompt')
+  expect(api.posted).toEqual([])
+})
+
+test('a failed start keeps its files for the retry', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  const api = await mockStartAPI(page, { create: 'fail' })
+  const prompt = dialog.locator('#session-prompt')
+  await prompt.fill('Fix the login redirect')
+  await giveFiles(prompt, 'paste', [shot])
+  await expect(dialog.getByRole('list', { name: 'Attached files' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'start in background' }).click()
+  await page.getByRole('button', { name: 'edit and retry' }).click()
+  await expect(page.getByRole('dialog').getByRole('list', { name: 'Attached files' }).getByRole('listitem')).toHaveCount(1)
+  await page.getByRole('dialog').getByRole('button', { name: 'start in background' }).click()
+  await expect.poll(() => api.posted.length).toBe(2)
+  expect(api.posted[1].images).toHaveLength(1)
+  // After a reload the prompt is still there; the files are not, and it says so.
+  await expect(page.getByRole('button', { name: 'edit and retry' })).toBeVisible()
+  await page.reload()
+  await page.getByRole('button', { name: 'edit and retry' }).click()
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Add them again')
+})
+
+test('a prompt handed back names the files that came with it', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  await mockStartAPI(page, { firstPrompt: 'manual', message: 'Not this agent.', files: ['/up/1.png'] })
+  const prompt = dialog.locator('#session-prompt')
+  await prompt.fill('Fix the login redirect')
+  await giveFiles(prompt, 'paste', [shot])
+  await expect(dialog.getByRole('list', { name: 'Attached files' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'start', exact: true }).click()
+  const composer = page.getByLabel('terminal input composer').and(page.locator(':visible'))
+  await expect(composer).toHaveValue('Fix the login redirect\n\nAttached files:\n/up/1.png', { timeout: 15_000 })
+})
+
+test('files added at the same moment are all kept', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  // Both pastes start before either file has been read.
+  await dialog.locator('#session-prompt').evaluate((el, png) => {
+    for (const name of ['one.png', 'two.png']) {
+      const data = new DataTransfer()
+      data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], name, { type: 'image/png' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }
+  }, PNG)
+  await expect(dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem')).toHaveCount(2)
+})
+
+// The start box over an open session, in a stand-in for the desktop app.
+// uploads() counts images that reached the session behind the box.
+async function openDesktopStartBox(page) {
+  await openNewSession(page)
+  const api = await mockStartAPI(page)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: /^Newer beta/ }).click()
+  await expect(page.locator('iframe').first()).toBeAttached()
+  await page.evaluate(png => {
+    window.__uploads = 0
+    window.__clipboard = png
+    window.__DEVX_DESKTOP = {}
+    window.go = { main: { Host: {
+      ClipboardImage: () => new Promise(resolve => setTimeout(() => resolve(window.__clipboard), 300)),
+      UploadImage: async () => { window.__uploads++; return '{"path":"/up/x.png"}' },
+    } } }
+  }, PNG)
+  const drop = () => page.evaluate(data => window.dispatchEvent(new CustomEvent('devx:desktop:filedrop', { detail: [{ name: 'drop.png', type: 'image/png', data }] })), PNG)
+  const uploads = () => page.evaluate(() => window.__uploads)
+  // Proof that the count works: with no box open, a drop reaches the session.
+  await drop()
+  await expect.poll(uploads).toBe(1)
+  await page.getByRole('button', { name: 'New session', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  await expect(dialog.locator('#session-prompt')).toBeFocused()
+  return { dialog, drop, uploads, api, items: dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem') }
+}
+
+test('desktop drops and pastes go to the start box, never the session behind it', async ({ page }) => {
+  const { dialog, drop, uploads, items } = await openDesktopStartBox(page)
+  await drop()
+  await expect(items).toHaveCount(1)
+  await giveFiles(dialog.locator('#session-prompt'), 'paste', [])
+  await expect(items).toHaveCount(2)
+  // The Paste Image menu item (Cmd+Shift+V).
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('devx:pasteImage')))
+  await expect(items).toHaveCount(3)
+  expect(await uploads()).toBe(1)
+})
+
+test('a paste with no text field focused still goes to the start box', async ({ page }) => {
+  const { dialog, uploads, items } = await openDesktopStartBox(page)
+  await dialog.locator('#session-attach').focus()
+  // With no cursor anywhere, browsers fire paste at the body.
+  await giveFiles(page.locator('body'), 'paste', [shot])
+  await expect(items).toHaveCount(1)
+  expect(await uploads()).toBe(1)
+})
+
+test('an image pasted while the terminal still has focus goes to the open start box', async ({ page }) => {
+  const { uploads, items } = await openDesktopStartBox(page)
+  // What the terminal frame posts when it, not the box, gets the paste.
+  await page.locator('iframe').first().evaluate(frame => {
+    const send = frame.contentWindow.eval('(m) => parent.postMessage(m, "*")')
+    send({ type: 'devx:terminal-clipboard-image' })
+  })
+  await expect(items).toHaveCount(1)
+  expect(await uploads()).toBe(1)
+})
+
+test('a stray paste or drop cannot block a managed start that is ready to confirm', async ({ page }) => {
+  await openNewSession(page)
+  await page.keyboard.press('Escape')
+  await page.evaluate(async () => (await import('/tests/fixtures/managedStartBox.js')).openManagedStartBox())
+  const dialog = page.getByRole('dialog', { name: 'New session' })
+  const prompt = dialog.locator('#session-prompt')
+  await prompt.fill('Fix this layout')
+  // Files do not go to a managed worker, and the box says so.
+  await expect(dialog.locator('#session-attach')).toHaveCount(0)
+  await giveFiles(prompt, 'paste', [shot])
+  await expect(dialog.getByRole('alert')).toContainText('managed worker')
+  await dialog.locator('button[type=submit]').click()
+  const confirm = dialog.getByRole('button', { name: 'confirm start' })
+  await expect(confirm).toBeVisible()
+  await giveFiles(page.locator('body'), 'paste', [shot])
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('devx:desktop:filedrop-rejected', { detail: ['b.zip'] })))
+  await expect(confirm).toBeVisible()
+  await confirm.click()
+  await expect.poll(() => page.evaluate(() => window.__managedStarted)).toBe('Fix this layout')
+})
+
+test('a start waits for a desktop paste, and sends the image as what it is', async ({ page }) => {
+  const { dialog, items, api } = await openDesktopStartBox(page)
+  await page.evaluate(() => { window.__clipboard = btoa('GIF89a----') })
+  await dialog.locator('#session-prompt').fill('Fix this layout')
+  await giveFiles(dialog.locator('#session-prompt'), 'paste', [])
+  await expect(dialog.getByRole('button', { name: 'start', exact: true })).toBeDisabled()
+  await page.keyboard.press('Enter') // too early: must not start without the image
+  await expect(items).toHaveCount(1)
+  await expect(items.locator('img')).toHaveAttribute('src', /^data:image\/gif;/)
+  expect(api.posted).toEqual([])
+  await page.keyboard.press('Enter')
+  await expect.poll(() => api.posted.length).toBe(1)
+  expect(api.posted[0].images).toEqual([{ type: 'image', mimeType: 'image/gif', data: Buffer.from('GIF89a----').toString('base64') }])
+})
+
+test('a rejected drop still says so after the accepted files are read', async ({ page }) => {
+  const { dialog, items } = await openDesktopStartBox(page)
+  await page.evaluate(data => {
+    window.dispatchEvent(new CustomEvent('devx:desktop:filedrop', { detail: [{ name: 'a.png', type: 'image/png', data }, { name: 'c.bin', type: 'application/x-c', data }] }))
+    window.dispatchEvent(new CustomEvent('devx:desktop:filedrop-rejected', { detail: ['b.zip'] }))
+  }, PNG)
+  await expect(items).toHaveCount(1)
+  await expect(dialog.getByRole('alert')).toContainText("Couldn't add")
+  await expect(dialog.getByRole('alert')).toContainText('PNG, JPEG')
 })
 
 test('Enter in the prompt starts; Shift+Enter adds a line; an empty box explains itself', async ({ page }) => {
@@ -728,7 +954,8 @@ test('the new session dialog fits a phone: 44px controls, 16px fields, no sidewa
   await page.setViewportSize({ width: 390, height: 844 })
   const dialog = await openNewSession(page)
   await dialog.locator('#session-prompt').fill('Fix the login redirect')
-  const controls = dialog.locator('button, textarea, select, input:not([type=radio]):not([type=checkbox]), label:has(input[type=radio]), label:has(input[type=checkbox])')
+  await dialog.locator('#session-attach').click()
+  const controls = dialog.locator('button, textarea, select, input:not([type=radio]):not([type=checkbox]):not([type=file]), label:has(input[type=radio]), label:has(input[type=checkbox])')
   for (const control of await controls.all()) {
     const box = await control.boundingBox()
     expect(box.height, await control.evaluate(el => el.id || el.textContent.trim())).toBeGreaterThanOrEqual(44)
@@ -790,7 +1017,7 @@ async function mockInboxAPI(page, options = {}) {
   // Tests can make the next call to an action fail, or hold it until released.
   const failNext = new Set()
   const held = new Map()
-  await page.route(/\/api\/sessions\/(seen|done|flag|dismiss|undo|snooze|auto-done|keep)\?name=.+$/, async route => {
+  await page.route(/\/api\/sessions\/(seen|done|flag|dismiss|undo|snooze|auto-done|auto-resume|keep)\?name=.+$/, async route => {
     const url = new URL(route.request().url())
     const name = url.searchParams.get('name')
     const action = url.pathname.split('/').pop()
@@ -833,6 +1060,7 @@ async function mockInboxAPI(page, options = {}) {
       return route.fulfill({ json: { snoozed_until: until, ...offer } })
     }
     if (action === 'auto-done') patch(name, { auto_done: method === 'POST' })
+    if (action === 'auto-resume') patch(name, { auto_resume: method === 'POST' })
     if (action === 'keep') patch(name, { auto_done: false, done_at: null, done_reason: '' })
     if (action === 'snooze') patch(name, { snoozed_until: null })
     if (action === 'done') patch(name, { done_at: null })
@@ -1386,6 +1614,24 @@ test('a session filed automatically says why, and can be kept', async ({ page })
   await expect(page.locator('[aria-live="polite"]').filter({ hasText: 'Kept Usage widget. It will not be filed automatically.' })).toHaveCount(1)
 })
 
+test('a session out of quota says when it continues, and that can be turned off and on', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const api = await mockInboxAPI(page)
+  const quota_resume_at = new Date(Date.now() + 2 * 3600_000).toISOString()
+  api.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, quota_resume_at, auto_resume: true } : item))
+  await page.goto('/')
+  const row = page.getByRole('listitem').filter({ hasText: 'Agy chat previews' })
+  await expect(row).toContainText('Out of quota · continues')
+  const off = row.getByRole('button', { name: "Don't continue Agy chat previews when its quota is back" })
+  expect((await off.boundingBox()).height).toBeGreaterThanOrEqual(44)
+  await off.click()
+  await expect(row).toContainText('Out of quota until')
+  await row.getByRole('button', { name: 'Continue Agy chat previews when its quota is back', exact: true }).click()
+  await expect(row).toContainText('Out of quota · continues')
+  expect(api.calls.filter(call => call.includes('auto-resume'))).toEqual(['DELETE auto-resume jf-idle', 'POST auto-resume jf-idle'])
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+})
+
 test('delete is a trash icon that matches the other row actions and turns red when armed', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await mockSessionAPI(page)
@@ -1449,7 +1695,7 @@ test('clicking anywhere in a row opens it, but its own buttons still do their jo
 async function mockHandoff(page, { startedAs, project = 'scratch' } = {}) {
   await page.route('**/api/settings', route => route.fulfill({ json: agentSettings }))
   await page.route('**/api/projects', route => route.fulfill({ json: { projects: ['devx', 'scratch'], targets: { scratch: 'host' }, agents: { scratch: 'pi' }, no_worktree: ['scratch'] } }))
-  await page.route('**/api/models', route => route.fulfill({ json: { models: ['anthropic/claude-opus', 'openai/gpt', 'openai/gpt-5-5-mini'], default: 'anthropic/claude-opus' } }))
+  await page.route('**/api/models', route => route.fulfill({ json: { models: ['anthropic/claude-opus', 'openai/gpt', 'openai/gpt-5-5-mini'], default: 'anthropic/claude-opus', efforts: { 'anthropic/claude-opus': ['off'], 'openai/gpt-5-5-mini': ['low', 'medium', 'xhigh'] }, default_efforts: { 'anthropic/claude-opus': 'off', 'openai/gpt-5-5-mini': 'medium' } } }))
   const item = { id: 'h1', type: 'document', title: 'Put docs behind Access', file: 'handoffs/access.md', created: '2026-08-18T12:00:00Z', url: '/sessions/jf-idle/artifacts/handoffs/access.md', handoff: { project, model: 'openai/gpt', ...(startedAs ? { started_as: startedAs } : {}) } }
   await page.route('**/api/artifacts?*', route => route.fulfill({ json: { session: 'jf-idle', artifacts: [item] } }))
   await page.route('**/api/artifacts/seen*', route => route.fulfill({ status: 204 }))
@@ -1482,13 +1728,138 @@ test('a waiting handoff opens the start box filled in, and starts only when told
   await dialog.locator('#session-model').click()
   await picker.getByRole('searchbox', { name: 'Search models' }).fill('mini')
   await picker.getByRole('radio', { name: 'GPT 5.5 Mini · OpenAI' }).check()
+  // Only this model's effort levels are offered.
+  const effort = picker.getByRole('combobox', { name: 'Thinking level' })
+  await expect(effort.locator('option')).toHaveText(['Default (Medium)', 'Low', 'Medium', 'Extra high'])
+  await effort.selectOption('xhigh')
+  // A model without known levels does not inherit it unseen, and coming back
+  // finds the choice again.
+  await picker.getByRole('searchbox', { name: 'Search models' }).fill('gpt')
+  await picker.getByRole('radio', { name: 'GPT · OpenAI', exact: true }).check()
+  await expect(effort).toHaveCount(0)
+  await picker.getByRole('button', { name: 'Use model' }).click()
+  await expect(dialog.locator('#session-model')).not.toContainText('effort')
+  await dialog.locator('#session-model').click()
+  await picker.getByRole('searchbox', { name: 'Search models' }).fill('gpt')
+  await picker.getByRole('radio', { name: 'GPT 5.5 Mini · OpenAI' }).check()
+  await expect(effort).toHaveValue('')
+  await effort.selectOption('xhigh')
+  await picker.getByRole('radio', { name: 'GPT · OpenAI', exact: true }).check()
+  await picker.getByRole('radio', { name: 'GPT 5.5 Mini · OpenAI' }).check()
+  await expect(effort).toHaveValue('xhigh')
   await picker.getByRole('button', { name: 'Use model' }).click()
   await expect(dialog.locator('#session-model')).toContainText('GPT 5.5 Mini')
+  await expect(dialog.locator('#session-model')).toContainText('Extra high effort')
   await dialog.getByRole('button', { name: 'start in background' }).click()
   await expect(dialog).toBeHidden()
-  expect(api.posted).toEqual([{ prompt: 'You are setting up Access.', project: 'scratch', target: 'host', agent: 'pi', model: 'openai/gpt-5-5-mini', title: 'Put docs behind Access', handoff: { session: 'jf-idle', id: 'h1' } }])
+  expect(api.posted).toEqual([{ prompt: 'You are setting up Access.', project: 'scratch', target: 'host', agent: 'pi', model: 'openai/gpt-5-5-mini', effort: 'xhigh', title: 'Put docs behind Access', handoff: { session: 'jf-idle', id: 'h1' } }])
   // The handoff's project does not become the default for the next session.
   expect(await page.evaluate(() => localStorage.getItem('devx_last_project'))).toBeNull()
+})
+
+for (const [label, width, extra] of [
+  ['new', 390, {}],
+  ['seen', 390, { attention_seen: true }],
+  ['with services', 390, { attention_seen: true, routes: { ui: 'http://ui.localhost' } }],
+  ['with services and logs on a small phone', 320, { attention_seen: true, routes: { ui: 'http://ui.localhost' }, gatepost: { logs_url: 'http://logs.localhost' } }],
+]) {
+  test(`a waiting handoff can be dismissed on a phone (${label})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const inbox = await mockInboxAPI(page)
+    inbox.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, attention_flag: true, attention_kind: 'review', attention_reason: 'Handoff ready: Put docs behind Access', attention_at: '2026-08-18T12:40:00Z', ...extra } : item))
+    await page.goto('/')
+    const row = page.getByRole('list', { name: 'Needs you' }).getByRole('listitem').filter({ hasText: 'Agy chat previews' })
+    const dismiss = row.getByRole('button', { name: 'Dismiss Agy chat previews' })
+    await dismiss.scrollIntoViewIfNeeded()
+    if (process.env.DEVX_SHOTS) await page.screenshot({ path: `${process.env.DEVX_SHOTS}/handoff-dismiss-${label.replaceAll(' ', '-')}.png` })
+    // Nothing may cover any part of the button, such as the row's own icons.
+    for (const name of ['Snooze', 'Review handoff from', 'Dismiss']) {
+      const button = row.getByRole('button', { name: `${name} Agy chat previews` }).filter({ visible: true })
+      const reachable = await button.evaluate(el => {
+        const { left, right, top, bottom } = el.getBoundingClientRect()
+        return [left + 3, (left + right) / 2, right - 3].every(x => el.contains(document.elementFromPoint(x, (top + bottom) / 2)))
+      })
+      expect(reachable, `${name} is not covered`).toBe(true)
+    }
+    // The reason stays readable beside or above the buttons.
+    expect((await row.getByTitle('Handoff ready: Put docs behind Access').boundingBox()).width).toBeGreaterThanOrEqual(90)
+    await dismiss.click()
+    await expect(dismiss).toHaveCount(0)
+    expect(inbox.calls).toEqual(['POST dismiss jf-idle'])
+  })
+}
+
+const uncovered = button => button.evaluate(el => {
+  const { left, right, top, bottom } = el.getBoundingClientRect()
+  return [left + 3, (left + right) / 2, right - 3].every(x => el.contains(document.elementFromPoint(x, (top + bottom) / 2)))
+})
+const crowded = { routes: { ui: 'http://ui.localhost' }, gatepost: { logs_url: 'http://logs.localhost' } }
+
+test('the quota and keep buttons are not covered by the row icons on a small phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 })
+  const inbox = await mockInboxAPI(page)
+  const quota_resume_at = new Date(Date.now() + 2 * 3600_000).toISOString()
+  inbox.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, ...crowded, quota_resume_at, auto_resume: true }
+    : item.name === 'jf-shipped' ? { ...item, ...crowded, done_reason: 'PR merged', auto_done: true } : item))
+  await page.goto('/')
+  const off = page.getByRole('button', { name: "Don't continue Agy chat previews when its quota is back" })
+  await off.scrollIntoViewIfNeeded()
+  expect(await uncovered(off)).toBe(true)
+  await page.getByRole('button', { name: /^Done/ }).click()
+  const keep = page.getByRole('button', { name: 'Keep Usage widget' })
+  await keep.scrollIntoViewIfNeeded()
+  expect(await uncovered(keep)).toBe(true)
+  await keep.click()
+  await expect.poll(() => inbox.calls).toEqual(['POST keep jf-shipped'])
+})
+
+for (const view of ['Recent', 'Projects']) {
+  test(`a long handoff title stays in its row, and only its text opens the session (${view})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    const inbox = await mockInboxAPI(page)
+    const attention_reason = 'Handoff ready: ' + 'x'.repeat(120)
+    inbox.setSessions(list => list.map(item => item.name === 'jf-idle' ? { ...item, ...crowded, attention_flag: true, attention_seen: true, attention_kind: 'review', attention_reason, attention_at: '2026-08-18T12:40:00Z' } : item))
+    await page.goto('/')
+    await page.getByRole('button', { name: view, exact: true }).click()
+    const row = page.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'Dismiss Agy chat previews' }) })
+    await row.hover()
+    const review = row.getByRole('button', { name: 'Review handoff from Agy chat previews' })
+    const dismiss = row.getByRole('button', { name: 'Dismiss Agy chat previews' })
+    if (process.env.DEVX_SHOTS) await page.screenshot({ path: `${process.env.DEVX_SHOTS}/handoff-hover-${view}.png` })
+    expect(await uncovered(review)).toBe(true)
+    expect(await uncovered(dismiss)).toBe(true)
+    const [rowBox, reviewBox, dismissBox] = await Promise.all([row, review, dismiss].map(item => item.boundingBox()))
+    expect(dismissBox.x + dismissBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width)
+    // The gap between the buttons does nothing; the reason opens the session.
+    await page.mouse.click((reviewBox.x + reviewBox.width + dismissBox.x) / 2, dismissBox.y + dismissBox.height / 2)
+    await page.waitForTimeout(300) // time for a wrongly opened session to show
+    await expect(page.locator('[role=listitem][aria-current=true]')).toHaveCount(0)
+    expect(inbox.calls).toEqual([])
+    await row.getByTitle(attention_reason).click()
+    await expect(page.locator('[role=listitem][aria-current=true]')).toContainText('Agy chat previews')
+    await expect.poll(() => inbox.calls).toContain('POST seen jf-idle')
+  })
+}
+
+test('a model picker opened before the list arrives still selects the default model', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockInboxAPI(page)
+  await mockStartAPI(page)
+  await page.route('**/api/settings', route => route.fulfill({ json: agentSettings }))
+  let arrive
+  const held = new Promise(resolve => { arrive = resolve })
+  await page.route('**/api/models', async route => {
+    await held
+    await route.fulfill({ json: { models: ['anthropic/claude-opus', 'openai/gpt'], default: 'openai/gpt', efforts: { 'openai/gpt': ['low', 'high'] }, default_efforts: { 'openai/gpt': 'high' } } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'New session', exact: true }).click()
+  await page.locator('#session-model').click()
+  const picker = page.getByRole('dialog', { name: 'Choose a model' })
+  await expect(picker).toContainText('Loading models')
+  arrive()
+  await expect(picker.getByRole('radio', { name: 'GPT · OpenAI' })).toBeChecked()
+  await expect(picker.getByRole('combobox', { name: 'Thinking level' })).toBeVisible()
 })
 
 for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]]) {
@@ -1671,6 +2042,53 @@ test('Enter on a button in the start box presses that button, and confirming a p
   await page.getByRole('option', { name: 'nibit' }).click()
   await dialog.locator('#session-prompt').fill('Port the ToneClone fix')
   await expect(dialog.locator('#session-project')).toHaveValue('nibit')
+})
+
+const longError = `The agent could not be started: ${'/Users/someone/Library/Python/3.11/lib/python/site-packages/tmuxp/workspace/builder.py '.repeat(40)}`
+const expectToFitTheSidebar = async banner => {
+  const size = await banner.evaluate(el => ({ scroll: el.scrollWidth, client: el.clientWidth, height: el.offsetHeight }))
+  expect(size.scroll).toBeLessThanOrEqual(size.client)
+  expect(size.height).toBeLessThanOrEqual(160)
+}
+
+test('a long notice stays inside the sidebar and does not fill it', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  await mockStartAPI(page, { firstPrompt: 'failed', message: longError })
+  await dialog.locator('#session-prompt').fill('Fix the login redirect')
+  await dialog.getByRole('button', { name: 'start in background' }).click()
+  const notice = page.getByTestId('sidebar-notice')
+  await expect(notice).toContainText('The agent could not be started')
+  await expectToFitTheSidebar(notice)
+})
+
+test('a long error stays inside the sidebar and keeps its buttons in reach', async ({ page }) => {
+  await mockSessionAPI(page)
+  await page.route('**/api/sessions', route => route.fulfill({ status: 500, json: { error: longError } }))
+  await page.goto('/')
+  const banner = page.getByRole('alert').filter({ hasText: 'The agent could not be started' })
+  await expect(banner).toBeVisible()
+  await expectToFitTheSidebar(banner)
+  await expect(banner.getByRole('button', { name: 'Retry' })).toBeInViewport()
+})
+
+test('the keyboard scrolls a long error instead of moving through the sessions', async ({ page }) => {
+  await mockSessionAPI(page)
+  await page.route('**/api/sessions', route => route.fulfill({ status: 500, json: { error: longError } }))
+  await page.goto('/')
+  const text = page.getByRole('alert').locator('[data-banner-scroll]')
+  await expect(text).toHaveAttribute('tabindex', '0')
+  await text.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(() => text.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+})
+
+test('an error that fits is not a stop for the Tab key', async ({ page }) => {
+  await mockSessionAPI(page)
+  await page.route('**/api/sessions', route => route.fulfill({ status: 500, json: { error: 'could not read sessions' } }))
+  await page.goto('/')
+  const text = page.getByRole('alert').locator('[data-banner-scroll]')
+  await expect(text).toHaveText('could not read sessions')
+  await expect(text).not.toHaveAttribute('tabindex')
 })
 
 test('a prompt handed back and then confirmed late leaves the composer again', async ({ page }) => {

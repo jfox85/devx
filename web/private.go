@@ -86,7 +86,7 @@ func (p *PrivateServer) Serve() error {
 	// to authenticate with the terminal-scoped desktop_token. This avoids Wails'
 	// websocket-hostile asset-server proxy for ttyd while keeping the SPA itself
 	// on wails://.
-	handler := p.authenticateTerminalToken(authMiddleware(p.token, mux))
+	handler := GzipMiddleware(p.authenticateTerminalToken(authMiddleware(p.token, mux)))
 	p.server = &http.Server{Handler: handler}
 	p.startBackground()
 	return p.server.Serve(p.listener)

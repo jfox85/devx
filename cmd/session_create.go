@@ -31,6 +31,7 @@ var (
 	agentFlag             string
 	agentYoloFlag         bool
 	modelFlag             string
+	effortFlag            string
 )
 
 func expandUserPath(path string) string {
@@ -93,6 +94,7 @@ func init() {
 	sessionCreateCmd.Flags().StringVar(&imageFlag, "image", "", "Docker image for container sessions")
 	sessionCreateCmd.Flags().StringVar(&agentFlag, "agent", "", "Coding agent for the session's agent pane: "+strings.Join(config.AgentNames(), ", ")+" or a configured agent (default from config, else pi)")
 	sessionCreateCmd.Flags().StringVar(&modelFlag, "model", "", "Model to start with: provider/model for Pi, or a model from 'agy models' for agy and agy-chat (default: the agent's own default)")
+	sessionCreateCmd.Flags().StringVar(&effortFlag, "effort", "", "Effort to start with, for Pi with --model: off, minimal, low, medium, high, xhigh or max, as far as the model supports it (default: Pi's own default)")
 	sessionCreateCmd.Flags().BoolVar(&agentYoloFlag, "yolo", false, "Run the agent without permission prompts (agy, codex, claude)")
 }
 
@@ -201,9 +203,9 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 
 	// An existing session keeps its conversation's model. Say so now, before a
 	// reuse can replace the session's record.
-	if modelFlag != "" && reuseFlag && sessionExists {
-		fmt.Printf("Note: --model applies to new sessions only; ignored for '%s'\n", name)
-		modelFlag = ""
+	if (modelFlag != "" || effortFlag != "") && reuseFlag && sessionExists {
+		fmt.Printf("Note: --model and --effort apply to new sessions only; ignored for '%s'\n", name)
+		modelFlag, effortFlag = "", ""
 	}
 
 	if project != nil && project.NoWorktree {
@@ -305,6 +307,10 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
+	startEffort, err := resolveStartEffort(agentName, startModel, effortFlag)
+	if err != nil {
+		return err
+	}
 
 	// Unless the owner turned auto-pull off, a new branch starts from origin's default branch, so
 	// leftovers in the project folder can neither block nor affect it.
@@ -389,6 +395,7 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		s.Agent = agentName
 		s.AgentYolo = agentYoloFlag
 		s.StartModel = startModel
+		s.StartEffort = startEffort
 	}); err != nil {
 		fmt.Printf("Warning: failed to record session agent: %v\n", err)
 	}

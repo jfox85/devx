@@ -11,11 +11,23 @@ const KEY = 'devx_undelivered_prompts_v1'
 // How long a held prompt is kept for a start nobody is following any more.
 const HELD_FOR_MS = 30 * 60_000
 
-export function createUndeliveredPrompts(storage, announce = () => {}, now = () => Date.now()) {
+// The prompt as the composer shows it. The composer holds only text, so files
+// that came with the prompt are named by where the agent can read them.
+const withFiles = (prompt, files) => files?.length ? `${prompt}\n\nAttached files:\n${files.join('\n')}` : prompt
+
+// File contents stay in this page: they could fill the browser's storage.
+// again.fileCount still tells a reloaded page that there were some.
+function storable(entry) {
+  if (!entry.again?.files) return entry
+  const { files: _files, ...again } = entry.again
+  return { ...entry, again }
+}
+
+export function createUndeliveredPrompts(storage, announce = () => {}, now = () => Date.now(), key = KEY) {
   // name -> { prompt, held?, at?, unconfirmed? }. Older pages stored a bare string.
   let entries = {}
   try {
-    const parsed = JSON.parse(storage?.getItem(KEY) || '{}')
+    const parsed = JSON.parse(storage?.getItem(key) || '{}')
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       for (const [name, value] of Object.entries(parsed)) {
         if (typeof value === 'string') entries[name] = { prompt: value }
@@ -26,8 +38,8 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
 
   function save() {
     try {
-      if (Object.keys(entries).length) storage?.setItem(KEY, JSON.stringify(entries))
-      else storage?.removeItem(KEY)
+      if (Object.keys(entries).length) storage?.setItem(key, JSON.stringify(Object.fromEntries(Object.entries(entries).map(([name, entry]) => [name, storable(entry)]))))
+      else storage?.removeItem(key)
     } catch { /* still held in memory for this page */ }
   }
 
@@ -67,11 +79,12 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
     // pending lists the held prompts, for resuming their starts after a reload.
     pending: () => Object.entries(entries).filter(([, entry]) => entry.held && !entry.sentByOwner).map(([name, { prompt, title, again }]) => ({ name, prompt, ...(title && { title }), ...(again && { again }) })),
     // set offers a prompt to the session's composer.
-    set(name, prompt, { unconfirmed = false } = {}) {
+    set(name, prompt, { unconfirmed = false, files } = {}) {
       if (!name || !prompt) return
       // The owner already sent it while the start was still trying.
       if (entries[name]?.sentByOwner && entries[name].prompt === prompt) { drop(name); return }
-      entries = { ...entries, [name]: unconfirmed ? { prompt, unconfirmed: true } : { prompt } }
+      const text = withFiles(prompt, files)
+      entries = { ...entries, [name]: unconfirmed ? { prompt: text, unconfirmed: true } : { prompt: text } }
       save()
       announce(name)
     },
@@ -79,9 +92,10 @@ export function createUndeliveredPrompts(storage, announce = () => {}, now = () 
     // retract: the agent got this prompt after all. A composer may already
     // have copied it into its draft, so the text is remembered until that
     // composer has taken it back out (it may not be on screen now).
-    retract(name, prompt) {
+    // files must be those it was handed back with.
+    retract(name, prompt, { files } = {}) {
       if (!name || !prompt) return
-      entries = { ...entries, [name]: { prompt, retracted: true } }
+      entries = { ...entries, [name]: { prompt: withFiles(prompt, files), retracted: true } }
       save()
       announce(name)
     },
@@ -124,6 +138,10 @@ function browserStorage() {
   try { return globalThis.sessionStorage } catch { return null }
 }
 
-export const undeliveredPrompts = createUndeliveredPrompts(browserStorage(), name => {
+function announce(name) {
   globalThis.window?.dispatchEvent?.(new CustomEvent(UNDELIVERED_PROMPT_EVENT, { detail: { name } }))
-})
+}
+
+// Local list pruning and status requests must never see worker drafts.
+export const undeliveredPrompts = createUndeliveredPrompts(browserStorage(), announce)
+export const managedPrompts = createUndeliveredPrompts(browserStorage(), announce, Date.now, 'devx_managed_prompts_v1')

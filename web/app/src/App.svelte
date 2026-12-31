@@ -1,25 +1,42 @@
 <!-- web/app/src/App.svelte -->
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { isLoggedIn, subscribeToEvents, markSessionSeen, getUsage, getSettings, pinSession, unpinSession } from './api.js'
+  import { isLoggedIn, subscribeToEvents, markSessionSeen, getUsage, getSettings, getBootstrap, getServerProtocol, pinSession, unpinSession } from './api.js'
   import { requestNotificationPermission, notifyFlag } from './lib/notifications.js'
   import Login from './lib/Login.svelte'
+  import Workspace from './lib/Workspace.svelte'
   import SessionList from './lib/SessionList.svelte'
   import Terminal from './lib/Terminal.svelte'
-  import QuickSwitcher from './lib/QuickSwitcher.svelte'
   import { markSwitchStart } from './lib/stores/sessionUiState.js'
-  import { nextNeedingYou, topNeedingYou } from './lib/sessionOrdering.js'
+  import { nextWaiting, afterSend, afterClose } from './lib/sessionNavigation.js'
   import ImageToast from './lib/ImageToast.svelte'
   import FlagToast from './lib/FlagToast.svelte'
-  import ShareTarget from './lib/ShareTarget.svelte'
   import AskApprovalModal from './lib/AskApprovalModal.svelte'
-  import UsageDetailModal from './lib/usage/UsageDetailModal.svelte'
-  import { DESKTOP_EVENTS, isDesktop } from './lib/desktopBridge.js'
+  import QuickSwitcher from './lib/QuickSwitcher.svelte'
+  import { DESKTOP_EVENTS, isDesktop, filesClaimed } from './lib/desktopBridge.js'
+
+  let ShareTargetComp = null
+  let UsageDetailModalComp = null
+  let shareTargetLoad, usageModalLoad
+  function ensureShareTarget() {
+    if (!ShareTargetComp && !shareTargetLoad) {
+      shareTargetLoad = import('./lib/ShareTarget.svelte').then(m => { ShareTargetComp = m.default }).catch(() => { shareTargetLoad = null })
+    }
+  }
+  function ensureUsageDetailModal() {
+    if (!UsageDetailModalComp && !usageModalLoad) {
+      usageModalLoad = import('./lib/usage/UsageDetailModal.svelte').then(m => { UsageDetailModalComp = m.default }).catch(() => { usageModalLoad = null })
+    }
+  }
+  $: if (shareToken) ensureShareTarget()
+  $: if (usageEnabled && usageModalOpen) ensureUsageDetailModal()
 
   // view is only used on mobile to toggle between sessions and terminal.
   // On desktop, both panels are always visible.
   let view = 'sessions'  // 'sessions' | 'terminal'
   let activeSession = null
+  let workerID = null
+  let directoryEnabled = false
   let terminalComponent
   let interactionEpoch=0,focusRequest=0
   const claimKeyboardFocus=()=>{interactionEpoch++}
@@ -42,9 +59,17 @@
   // Set to the session name on flag events to trigger a flash animation.
   let flashSession = null
   let artifactEvent = null
+  let artifactEventNonce = 0
+  let windowEvent = null
+  let windowEventNonce = 0
+  let pushedPendingAsks = null
+  let askEventNonce = 0
   let shareToken = new URLSearchParams(window.location.search).get('share') || ''
 
   let unsubscribeSSE
+  let lastEventsEpoch = ''
+  let lastEventsSeq = null
+  let eventsConnected = false
   let switcherOpen = false
 
   // Provider usage widget: App owns the fetched state so the strip
@@ -57,6 +82,11 @@
   let usageEnabled = null
   let usageDashboardURL = ''
   let usageModalOpen = false
+  let artifactTriggerKey = ''
+  let dictationEnabled = false
+  let bootstrapPending = loggedIn
+  let bootstrapSessions = null
+  let bootstrapPendingAsks = null
 
   async function loadUsage() {
     if (!usageEnabled) return
@@ -77,7 +107,10 @@
   }
 
   function handleUsageVisibilityChange() {
-    if (!document.hidden) loadUsage()
+    if (!document.hidden) {
+      loadUsage()
+      openEventsSSE()
+    }
   }
 
   async function handleSwitcherSelect(session) {
@@ -109,18 +142,46 @@
   // Desktop "Paste Image" accelerator (Cmd/Ctrl+Shift+V): pull the clipboard
   // image from the native host even while the cross-origin terminal iframe has
   // focus, where a normal paste event never reaches the SPA.
-  const pasteImageHandler = () => terminalComponent?.handleDesktopClipboardPaste?.()
+  const pasteImageHandler = () => !filesClaimed() && terminalComponent?.handleDesktopClipboardPaste?.()
 
   onMount(() => {
     window.addEventListener('pointerdown',claimKeyboardFocus,true)
     window.addEventListener('keydown',claimKeyboardFocus,true)
     if (loggedIn) {
       requestNotificationPermission()
-      getSettings().then(settings => {
-        usageEnabled = !!settings.usage_enabled
-        usageDashboardURL = settings.usage_dashboard_url || ''
-        if (usageEnabled) loadUsage()
-      }).catch(() => { usageEnabled = false })
+      getBootstrap().then(boot => {
+        if (boot) {
+          const settings = boot.settings
+          workerID = settings.worker_id || ''
+          directoryEnabled = !!settings.directory_enabled
+          usageEnabled = !!settings.usage_enabled
+          usageDashboardURL = settings.usage_dashboard_url || ''
+          artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
+          dictationEnabled = !!settings.dictation_enabled
+          if (usageEnabled && boot.usage) usage = boot.usage
+          bootstrapSessions = {
+            sessions: boot.sessions,
+            stale_summary: boot.stale_summary || null,
+            directory: boot.directory || null,
+          }
+          bootstrapPendingAsks = Array.isArray(boot.pending_asks) ? boot.pending_asks : []
+          bootstrapPending = false
+          return
+        }
+        bootstrapPending = false
+        return getSettings().then(settings => {
+          workerID = settings.worker_id || ''
+          directoryEnabled = !!settings.directory_enabled
+          usageEnabled = !!settings.usage_enabled
+          usageDashboardURL = settings.usage_dashboard_url || ''
+          artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
+          dictationEnabled = !!settings.dictation_enabled
+          if (usageEnabled) loadUsage()
+        }).catch(() => { usageEnabled = false })
+      }).catch(() => {
+        bootstrapPending = false
+        usageEnabled = false
+      })
       document.addEventListener('visibilitychange', handleUsageVisibilityChange)
       window.addEventListener('devx:showUsage', openUsageModal)
       window.addEventListener('devx:quickSwitcher', toggleSwitcher)
@@ -134,41 +195,107 @@
       window.addEventListener('devx:pasteImage', pasteImageHandler)
       window.addEventListener(DESKTOP_EVENTS.fileDrop, handleDesktopFileDrop)
       window.addEventListener(DESKTOP_EVENTS.fileDropRejected, handleDesktopFileDropRejected)
-      unsubscribeSSE = subscribeToEvents({
-        show: (event) => {
-          remoteShow = event
-        },
-        flag: (event) => {
-          sessionRefreshTrigger++
-          if (event.flagged) {
-            flashSession = event.session
-            setTimeout(() => { flashSession = null }, 3000)
-            notifyFlag(event, {
-              onNavigate: (name) => openTerminalByName(name),
-              showFallback: (ev) => { flagToastEvent = ev },
-            })
-          }
-        },
-        artifact: (event) => {
-          sessionRefreshTrigger++
-          flashSession = event.session
-          setTimeout(() => { flashSession = null }, 3000)
-          if (activeSession?.name === event.session) {
-            artifactEvent = { ...event, nonce: Date.now() }
-          }
-        },
-        usage: (event) => {
-          usage = event
-        },
-      })
+      window.addEventListener('pagehide', handlePageHide)
+      window.addEventListener('beforeunload', handleBeforeUnload)
+      window.addEventListener('pageshow', handlePageShow)
+      openEventsSSE()
     }
   })
 
+  let unloadEventsTimer = null
+  function closeEventsSSE() {
+    unsubscribeSSE?.()
+    unsubscribeSSE = null
+    eventsConnected = false
+  }
+  function openEventsSSE() {
+    clearTimeout(unloadEventsTimer)
+    unloadEventsTimer = null
+    if (!loggedIn || unsubscribeSSE) return
+    unsubscribeSSE = subscribeToEvents({
+      show: (event) => {
+        remoteShow = event
+      },
+      flag: (event) => {
+        sessionRefreshTrigger++
+        if (event.flagged) {
+          flashSession = event.session
+          setTimeout(() => { flashSession = null }, 3000)
+          notifyFlag(event, {
+            onNavigate: (name) => openTerminalByName(name),
+            showFallback: (ev) => { flagToastEvent = ev },
+          })
+        }
+      },
+      artifact: (event) => {
+        sessionRefreshTrigger++
+        if (event.focus !== false) {
+          flashSession = event.session
+          setTimeout(() => { flashSession = null }, 3000)
+        }
+        if (activeSession?.name === event.session) {
+          artifactEvent = { ...event, nonce: ++artifactEventNonce }
+        }
+      },
+      usage: (event) => {
+        usage = event
+      },
+      ask: (event) => {
+        if (Array.isArray(event?.requests)) {
+          pushedPendingAsks = { requests: event.requests, nonce: ++askEventNonce }
+        }
+      },
+      windows: (event) => {
+        if (activeSession?.name === event?.session) {
+          windowEvent = { ...event, nonce: ++windowEventNonce }
+        }
+      },
+    }, {
+      sinceId: lastEventsSeq,
+      sinceEpoch: lastEventsEpoch,
+      onOpen: () => { eventsConnected = true },
+      onError: () => { eventsConnected = false },
+      onMeta: ({ epoch, seq }) => {
+        const prevEpoch = lastEventsEpoch
+        if (epoch) {
+          lastEventsEpoch = epoch
+          if (prevEpoch && prevEpoch !== epoch) {
+            lastEventsSeq = Number.isInteger(seq) && seq >= 0 ? seq : null
+            closeEventsSSE()
+            openEventsSSE()
+            return
+          }
+        }
+        if (Number.isInteger(seq) && seq >= 0) lastEventsSeq = seq
+      },
+    })
+  }
+  const handlePageHide = () => {
+    clearTimeout(unloadEventsTimer)
+    unloadEventsTimer = null
+    closeEventsSSE()
+  }
+  const handleBeforeUnload = () => {
+    closeEventsSSE()
+    clearTimeout(unloadEventsTimer)
+    unloadEventsTimer = setTimeout(() => {
+      unloadEventsTimer = null
+      if (loggedIn && !document.hidden) openEventsSSE()
+    }, 1500)
+  }
+  const handlePageShow = (event) => {
+    if (event.persisted && loggedIn) openEventsSSE()
+  }
+
   onDestroy(() => {
     clearTimeout(closedNoticeTimer)
+    clearTimeout(unloadEventsTimer)
     window.removeEventListener('pointerdown',claimKeyboardFocus,true)
     window.removeEventListener('keydown',claimKeyboardFocus,true)
-    unsubscribeSSE?.()
+    closeEventsSSE()
+    window.removeEventListener('pagehide', handlePageHide)
+    window.removeEventListener('beforeunload', handleBeforeUnload)
+    window.removeEventListener('pageshow', handlePageShow)
     document.removeEventListener('visibilitychange', handleUsageVisibilityChange)
     window.removeEventListener('devx:showUsage', openUsageModal)
     window.removeEventListener('devx:quickSwitcher', toggleSwitcher)
@@ -197,11 +324,7 @@
   // working, so without this "next" could lead straight back to them. A
   // newer flag on the same session brings it back.
   let answered = {}
-  // The session being left stays in the list: its row is where "next" starts.
-  const stillWaiting = (sessions, done, from) => sessions.filter(item => item.name === from || !(item.name in done) || (item.attention_at || '') !== done[item.name])
-  // The session to open after answering the one that is open: the next row of
-  // Needs you. null when nothing else is waiting.
-  $: nextSession = nextNeedingYou(stillWaiting(allSessions, answered, activeSession?.name), activeSession?.name || null)
+  $: nextSession = nextWaiting(allSessions, answered, activeSession?.name)
 
   // Opens the next session that needs you, after a composer in `from` had its
   // prompt accepted. Nothing happens if the owner has meanwhile gone to
@@ -213,17 +336,13 @@
     tick().then(() => { nextNotice = message })
   }
   function openNextSession(from) {
-    if (!from || activeSession?.name !== from) return false
-    const current = allSessions.find(item => item.name === from)
-    answered = { ...answered, [from]: current?.attention_at || '' }
-    const next = nextNeedingYou(stillWaiting(allSessions, answered, from), from)
-    if (!next) {
-      say('Sent. Nothing else needs you.')
-      return false
-    }
-    markSwitchStart(next.name)
-    openTerminal(next)
-    say(`Sent. Opened ${next.display_name || next.name}.`)
+    const result = afterSend(allSessions, answered, activeSession?.name, from)
+    if (!result) return false
+    answered = result.answered
+    say(result.message)
+    if (!result.next) return false
+    markSwitchStart(result.next.name)
+    openTerminal(result.next)
     return true
   }
 
@@ -233,7 +352,7 @@
   let closedNoticeTimer
   function handleActiveSessionGone() {
     const { name, display_name } = activeSession
-    const next = topNeedingYou(stillWaiting(allSessions, answered, null))
+    const next = afterClose(allSessions, answered)
     if (next) {
       markSwitchStart(next.name)
       openTerminal(next)
@@ -307,7 +426,7 @@
       setTimeout(focus,0)
       setTimeout(focus,250)
     })
-    if (session.attention_flag) acknowledgeSession(session.name)
+    if (session.attention_flag && !(getServerProtocol() >= 1 && !isDesktop())) acknowledgeSession(session.name)
   }
 
   // Opening a session marks its flag seen. The server clears a finished turn
@@ -352,7 +471,7 @@
     sessionRefreshTrigger++
     openTerminalByName(event.session)
     if (event.artifacts?.[0]) {
-      artifactEvent = { session: event.session, artifact_id: event.artifacts[0].id, nonce: Date.now() }
+      artifactEvent = { session: event.session, artifact_id: event.artifacts[0].id, open: true, nonce: ++artifactEventNonce }
     }
   }
 
@@ -361,7 +480,7 @@
   // iframe has focus is handled by the bridge script injected into the ttyd
   // page, which forwards to Terminal.svelte via postMessage.
   function handleGlobalPaste(e) {
-    if(e.defaultPrevented)return
+    if(e.defaultPrevented || filesClaimed())return
     if (!activeSession || !terminalComponent) return
     for (const item of (e.clipboardData?.items || [])) {
       if (item.kind === 'file' && item.type.startsWith('image/')) {
@@ -383,7 +502,7 @@
   // before the DOM drop event fires. Decoding lives in the terminal component
   // so there is a single base64→File path shared with clipboard paste.
   function handleDesktopFileDrop(e) {
-    if (!activeSession || !terminalComponent) return
+    if (filesClaimed() || !activeSession || !terminalComponent) return
     const payloads = Array.isArray(e.detail) ? e.detail : []
     // Decode per-payload so one malformed entry can't abort the whole drop.
     const files = []
@@ -399,7 +518,7 @@
   // or unsupported type) — including partial multi-drops where others uploaded.
   // Surface it through the terminal's upload error toast.
   function handleDesktopFileDropRejected(e) {
-    if (!activeSession || !terminalComponent) return
+    if (filesClaimed() || !activeSession || !terminalComponent) return
     const names = Array.isArray(e.detail) ? e.detail : []
     const detail = names.length === 1 ? names[0] : `${names.length} files`
     terminalComponent.showUploadError(`Couldn't add ${detail}: unsupported, too large, or unreadable`)
@@ -412,34 +531,9 @@
 {#if !loggedIn}
   <Login />
 {:else}
-  <!--
-    Two-column layout:
-    - Mobile: show sidebar OR terminal (toggled via `view`)
-    - Desktop (lg+): both panels always visible side by side
-  -->
-  <div class="relative flex h-dvh overflow-hidden bg-[#0a0e1a]">
-
-    <!-- Session list sidebar -->
-    <div class="
-      flex flex-col shrink-0
-      {view === 'terminal' ? 'hidden lg:flex lg:w-72 xl:w-80' : 'flex w-full lg:w-72 xl:w-80'}
-      border-r border-[#1e2d4a]
-    ">
-      <SessionList onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
-    </div>
-
-    <!-- Terminal / empty state -->
-    <div class="flex-1 flex flex-col min-w-0 {view === 'sessions' ? 'hidden lg:flex' : 'flex'}">
-      {#if activeSession}
-        <Terminal bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
-      {:else}
-        <!-- Desktop: no session selected yet -->
-        <div class="flex-1 flex flex-col items-center justify-center text-gray-700 select-none">
-          <div class="text-5xl mb-4 opacity-10">⌨</div>
-          <p class="text-xs font-mono tracking-widest uppercase opacity-50">select a session</p>
-        </div>
-      {/if}
-    </div>
+  <Workspace detailOpen={view === 'terminal' && !!activeSession}>
+    <SessionList slot="sidebar" {workerID} {directoryEnabled} {bootstrapPending} initialLoad={bootstrapSessions} initialDirectory={bootstrapSessions?.directory || null} onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
+    <Terminal slot="detail" {workerID} {artifactTriggerKey} {dictationEnabled} {eventsConnected} {windowEvent} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession?.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onAttentionAcknowledged={() => { sessionRefreshTrigger++ }} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
 
     <!-- Remote show toast: triggered by devx show <path> from the CLI -->
     {#if remoteShow}
@@ -462,14 +556,14 @@
       onNavigate={openTerminalByName}
     />
 
-    {#if shareToken}
-      <ShareTarget token={shareToken} onCancel={clearShareToken} onCreated={handleShareCreated} />
+    {#if shareToken && ShareTargetComp}
+      <svelte:component this={ShareTargetComp} token={shareToken} onCancel={clearShareToken} onCreated={handleShareCreated} />
     {/if}
 
-    <AskApprovalModal />
+    <AskApprovalModal {bootstrapPending} {eventsConnected} initialPending={bootstrapPendingAsks} pushedPending={pushedPendingAsks} />
 
-    {#if usageEnabled && usageModalOpen}
-      <UsageDetailModal {usage} {usageDashboardURL} onUsageUpdate={(fresh) => usage = fresh} onClose={() => usageModalOpen = false} />
+    {#if usageEnabled && usageModalOpen && UsageDetailModalComp}
+      <svelte:component this={UsageDetailModalComp} {usage} {usageDashboardURL} onUsageUpdate={(fresh) => usage = fresh} onClose={() => usageModalOpen = false} />
     {/if}
 
     <!-- Quick switcher: Cmd/Ctrl+P fuzzy session jump -->
@@ -477,5 +571,5 @@
       <QuickSwitcher onSelect={handleSwitcherSelect} onClose={() => switcherOpen = false} />
     {/if}
 
-  </div>
+  </Workspace>
 {/if}

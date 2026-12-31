@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AcpChat, AcpConnection, fileModelMemory } from './acp-bridge.mjs';
+import { AcpChat, AcpConnection, fileModelMemory, fileQueueMemory } from './acp-bridge.mjs';
 
 // Shapes below are trimmed from a real `agy acp` 1.6.0 transcript.
 const SESSION = {
@@ -51,7 +52,8 @@ test('new conversation exposes models, modes and an idle Pi-compatible snapshot'
   assert.equal(snap.state, 'idle');
   assert.equal(snap.session_id, SESSION.sessionId);
   assert.equal(snap.model, 'agy/gemini-4-neon-high');
-  assert.equal(snap.capabilities.queue, false);
+  assert.equal(snap.capabilities.queue, true);
+  assert.equal(snap.capabilities.queue_edit, true);
   assert.equal(snap.capabilities.thinking, false);
   assert.equal(snap.capabilities.images, true);
   const caps = chat.capabilities();
@@ -70,7 +72,7 @@ test('a turn streams text and tools, asks permission and settles', async () => {
   const prompt = acp.calls.find(([m]) => m === 'session/prompt')[1];
   assert.deepEqual(prompt.prompt, [{ type: 'text', text: 'run it' }]);
 
-  // The UI may not send while a turn runs.
+  // A plain send while a turn runs must say how to deliver it.
   assert.equal(cmd('send', { text: 'again' }).state, 'rejected');
 
   chat.update({ sessionUpdate: 'tool_call', toolCallId: 'call_1', name: 'run_command', status: 'in_progress', kind: 'execute', title: 'echo hi > out.txt', rawInput: { CommandLine: 'echo hi > out.txt' } });
@@ -168,7 +170,7 @@ test('commands: mode, new conversation, agy slash commands and rejections', asyn
   assert.equal(chat.snapshot().model, 'agy/gemini-4-neon-low');
   assert.equal(cmd('set_model', { provider: 'agy', model_id: 'nope' }).state, 'rejected');
   assert.equal(cmd('set_thinking', { level: 'high' }).state, 'rejected');
-  assert.equal(cmd('send', { text: 'x', delivery: 'followUp' }).state, 'rejected');
+  assert.equal(cmd('send', { text: 'x', delivery: 'sideways' }).state, 'rejected');
 
   const generation = chat.snapshot().history_generation;
   let n = 0;
@@ -367,6 +369,270 @@ test('permission prompts report Needs-you once per waiting change', async () => 
   assert.deepEqual(reports, [true, false, true, false], 'the end of the turn settles a pending request');
 });
 
+// An agy that answers each session/prompt only when told to, oldest first.
+function holdPrompts(acp) {
+  const open = [], request = acp.request;
+  acp.request = (method, params) => {
+    if (method !== 'session/prompt') return request(method, params);
+    acp.calls.push([method, params]);
+    return new Promise((resolve, reject) => open.push({ resolve, reject }));
+  };
+  return {
+    texts: () => acp.calls.filter(([m]) => m === 'session/prompt').map(([, p]) => p.prompt[0].text),
+    end: async (stopReason = 'end_turn') => { open.shift().resolve({ stopReason }); await tick(); await tick(); },
+    fail: async () => { open.shift().reject(new Error('quota')); await tick(); await tick(); },
+  };
+}
+
+test('queued messages wait for the turn, can be edited or removed, and go one per turn', async () => {
+  const { chat, acp, cmd } = await started();
+  const prompts = holdPrompts(acp);
+  cmd('send', { text: 'first' });
+  const a = cmd('send', { text: 'second', delivery: 'followUp', attachments: [{ name: 'a.md', mimeType: 'text/markdown', text: '# A' }] });
+  const b = cmd('send', { text: 'dropped', delivery: 'followUp' });
+  cmd('send', { text: 'third', delivery: 'followUp' });
+  assert.equal(a.state, 'accepted');
+  assert.deepEqual(prompts.texts(), ['first'], 'nothing reaches agy while it works');
+  let snap = chat.snapshot();
+  assert.deepEqual(snap.queued_followups.map(q => [q.text, q.status, q.text_attachment_count]), [['second', 'queued', 1], ['dropped', 'queued', 0], ['third', 'queued', 0]]);
+  assert.equal(snap.messages.filter(m => m.role === 'user').length, 1, 'queued messages are not in the conversation yet');
+
+  assert.equal(cmd('queue_update', { queue_id: a.request_id, expected_version: 1, text: '/compact' }).state, 'rejected');
+  assert.equal(cmd('queue_update', { queue_id: a.request_id, expected_version: 1, text: 'second, edited' }).state, 'accepted');
+  assert.equal(cmd('queue_update', { queue_id: a.request_id, expected_version: 1, text: 'stale' }).state, 'rejected');
+  assert.equal(cmd('queue_remove', { queue_id: b.request_id, expected_version: 1 }).state, 'accepted');
+
+  await prompts.end();
+  assert.equal(prompts.texts().length, 2, 'one message per turn');
+  assert.match(prompts.texts()[1], /^second, edited\n\n\[User-provided attached file: a\.md/);
+  assert.equal(chat.snapshot().state, 'running');
+  assert.equal(cmd('queue_remove', { queue_id: a.request_id, expected_version: 2 }).state, 'rejected', 'already sent');
+  await prompts.end();
+  assert.equal(prompts.texts()[2], 'third');
+  await prompts.end();
+  snap = chat.snapshot();
+  assert.equal(snap.state, 'idle');
+  assert.deepEqual(snap.queued_followups, []);
+});
+
+test('a redirect joins the running turn, which ends with its last prompt', async () => {
+  const { chat, acp, cmd } = await started();
+  const prompts = holdPrompts(acp);
+  cmd('send', { text: 'first' });
+  const runId = chat.snapshot().run_id;
+  cmd('send', { text: 'later', delivery: 'followUp' });
+  assert.equal(cmd('send', { text: 'change of plan', delivery: 'steer' }).state, 'accepted');
+  assert.deepEqual(prompts.texts(), ['first', 'change of plan']);
+  // agy ends the first request at once and keeps working on the second.
+  await prompts.end();
+  let snap = chat.snapshot();
+  assert.equal(snap.state, 'running');
+  assert.equal(snap.run_id, runId, 'Stop still targets this run');
+  assert.equal(prompts.texts().length, 2, 'the queue waits for the redirected turn');
+  chat.requestPermission({ sessionId: chat.sessionId, toolCall: {}, options: [{ optionId: 'allow', name: 'Allow' }] }, () => {});
+  assert.equal(chat.snapshot().state, 'waiting', 'permissions still work after a redirect');
+  assert.equal(cmd('send', { text: 'no', delivery: 'steer' }).state, 'rejected');
+  cmd('answer', { prompt_id: chat.waiting.id, value: 'Allow' });
+  await prompts.end();
+  assert.deepEqual(prompts.texts(), ['first', 'change of plan', 'later']);
+  await prompts.end();
+  snap = chat.snapshot();
+  assert.equal(snap.state, 'idle');
+  assert.deepEqual(snap.messages.filter(m => m.role === 'user').map(m => m.text), ['first', 'change of plan', 'later']);
+});
+
+test('stop and failed turns pause the queue until it is resumed', async () => {
+  const { chat, acp, cmd } = await started();
+  const prompts = holdPrompts(acp);
+  cmd('send', { text: 'first' });
+  cmd('send', { text: 'redirect', delivery: 'steer' });
+  cmd('send', { text: 'one', delivery: 'followUp' });
+  cmd('send', { text: 'two', delivery: 'followUp' });
+  assert.equal(cmd('queue_resume').state, 'rejected', 'not paused');
+  assert.equal(cmd('stop', { run_id: chat.snapshot().run_id }).state, 'accepted');
+  assert.equal(cmd('send', { text: 'too late', delivery: 'steer' }).state, 'rejected');
+  await prompts.end('cancelled'); await prompts.end('cancelled');
+  let snap = chat.snapshot();
+  assert.equal(snap.state, 'idle');
+  assert.equal(snap.queue_paused, true);
+  assert.equal(snap.messages.filter(m => m.text === '[Stopped]').length, 1);
+  assert.equal(prompts.texts().length, 2);
+  assert.match(cmd('command', { text: '/new' }).error, /queued messages/);
+
+  assert.equal(cmd('queue_resume').state, 'accepted');
+  assert.equal(prompts.texts()[2], 'one');
+  await prompts.fail();
+  snap = chat.snapshot();
+  assert.equal(snap.queue_paused, true, 'a failing agy does not use up the queue');
+  assert.deepEqual(snap.queued_followups.map(q => q.text), ['two']);
+});
+
+test('prompts answered together still settle once', async () => {
+  for (const stopReason of ['cancelled', 'end_turn']) {
+    const { chat, acp, cmd } = await started();
+    const prompts = holdPrompts(acp);
+    cmd('send', { text: 'first' });
+    cmd('send', { text: 'redirect', delivery: 'steer' });
+    cmd('send', { text: 'one', delivery: 'followUp' });
+    cmd('send', { text: 'two', delivery: 'followUp' });
+    if (stopReason === 'cancelled') cmd('stop', { run_id: chat.snapshot().run_id });
+    await Promise.all([prompts.end(stopReason), prompts.end(stopReason)]);
+    const snap = chat.snapshot();
+    const stopped = stopReason === 'cancelled';
+    assert.equal(snap.messages.filter(m => m.text === '[Stopped]').length, stopped ? 1 : 0);
+    assert.equal(snap.state, stopped ? 'idle' : 'running');
+    assert.deepEqual(prompts.texts().slice(2), stopped ? [] : ['one'], 'only one queued message is sent');
+  }
+});
+
+test('a message queued during a model switch is refused, and the queue continues after one', async () => {
+  const { chat, acp, cmd } = await started();
+  const prompts = holdPrompts(acp);
+  cmd('set_model', { provider: 'agy', model_id: 'gemini-4-neon-low' });
+  assert.equal(cmd('send', { text: 'x', delivery: 'followUp' }).state, 'rejected');
+  await tick(); await tick();
+  assert.equal(chat.snapshot().state, 'idle');
+  // Nothing to wait for by the time it arrives: it is simply sent.
+  assert.equal(cmd('send', { text: 'late', delivery: 'followUp' }).state, 'accepted');
+  assert.deepEqual(prompts.texts(), ['late']);
+});
+
+test('the queue survives a restart, paused, and is never sent twice', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-queue-'));
+  try {
+    const queues = join(dir, 'queues');
+    let runs = 0;
+    const open = async () => {
+      const chat = new AcpChat({ instance: 'inst-1', queueMemory: fileQueueMemory(queues, `run-${++runs}`) });
+      const acp = fakeAcp({ 'session/load': () => SESSION });
+      chat.attach(acp);
+      const prompts = holdPrompts(acp);
+      await chat.start({ cwd: '/w', conversation: SESSION.sessionId });
+      return { chat, prompts, cmd: (action, extra) => chat.command({ instance: 'inst-1', session_id: chat.sessionId, request_id: uuid(++started.n), action, ...extra }) };
+    };
+    const first = await open();
+    first.cmd('send', { text: 'go' });
+    first.cmd('send', { text: 'one', delivery: 'followUp' });
+    first.cmd('send', { text: 'two', delivery: 'followUp' });
+    const [file] = readdirSync(queues);
+    if (process.platform !== 'win32') assert.equal(statSync(join(queues, file)).mode & 0o777, 0o600);
+    await first.prompts.end();
+    assert.equal(first.prompts.texts()[1], 'one');
+    first.chat.close();
+    await first.prompts.end();
+    assert.equal(first.prompts.texts().length, 2, 'a closing chat sends nothing more');
+    assert.match(first.cmd('send', { text: 'too late' }).error, /closing/);
+
+    const second = await open();
+    const snap = second.chat.snapshot();
+    assert.deepEqual(snap.queued_followups.map(q => q.text), ['two']);
+    assert.equal(snap.queue_paused, true);
+    assert.deepEqual(second.prompts.texts(), []);
+    second.cmd('queue_resume');
+    assert.deepEqual(second.prompts.texts(), ['two']);
+    assert.deepEqual(readdirSync(queues), [], 'an empty queue leaves no file');
+
+    for (const content of ['{"items":[{}]}', '{"items":', 'null', '{}']) {
+      writeFileSync(join(queues, file), content);
+      const damaged = await open();
+      assert.match(damaged.chat.snapshot().queue_error, /could not be read/);
+      assert.equal(damaged.chat.snapshot().state, 'idle', 'the chat still opens');
+      damaged.cmd('send', { text: 'go' });
+      assert.equal(damaged.cmd('send', { text: 'new', delivery: 'followUp' }).state, 'rejected');
+      assert.equal(readFileSync(join(queues, file), 'utf8'), content, 'a damaged file is kept');
+    }
+    rmSync(join(queues, file), { force: true });
+
+    // A lock left by a killed chat is cleared; a fresh one is respected.
+    const lock = join(queues, file.replace('.json', '.lock')), memory = fileQueueMemory(queues, 'run-x');
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    mkdirSync(lock); writeFileSync(join(lock, `${dead}-x`), '');
+    assert.deepEqual(memory.read(SESSION.sessionId), []);
+    assert.deepEqual(readdirSync(queues), []);
+    mkdirSync(lock); writeFileSync(join(lock, `${process.pid}-x`), '');
+    assert.throws(() => memory.write(SESSION.sessionId, []), /busy/);
+    rmSync(lock, { recursive: true });
+
+    // Two chats on one conversation: the newer owns the queue.
+    const older = await open();
+    older.cmd('send', { text: 'go' });
+    older.cmd('send', { text: 'shared', delivery: 'followUp' });
+    const newer = await open();
+    await older.prompts.end();
+    assert.deepEqual(older.prompts.texts(), ['go'], 'the older chat no longer sends it');
+    assert.match(older.chat.snapshot().queue_error, /another chat/);
+    newer.cmd('queue_resume');
+    assert.deepEqual(newer.prompts.texts(), ['shared']);
+    assert.equal(older.cmd('queue_resume').state, 'accepted');
+    assert.deepEqual(older.prompts.texts(), ['go'], 'nor after the newer one sent it');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('chats in several processes never send the same saved message', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-race-'));
+  try {
+    const ids = Array.from({ length: 40 }, (_, i) => uuid(5000 + i));
+    fileQueueMemory(dir, 'seed').write('conv', ids.map(id => ({ id, version: 1, text: 'x', command: { images: [], attachments: [] } })));
+    // A lock left by a killed process, which all of them find at once.
+    mkdirSync(join(dir, 'conv.lock')); writeFileSync(join(dir, 'conv.lock', `${spawnSync(process.execPath, ['-e', '']).pid}-x`), '');
+    // Each repeatedly takes the queue over and sends until it is taken away.
+    const worker = `import { fileQueueMemory } from ${JSON.stringify(new URL('./acp-bridge.mjs', import.meta.url).href)};
+      for (let n = 0; n < 400; n++) {
+        const memory = fileQueueMemory(${JSON.stringify(dir)}, process.pid + '-' + n);
+        try { let items = memory.read('conv'); if (!items.length) break;
+          while (items.length) { const [item, ...rest] = items; memory.write('conv', rest); console.log(item.id); items = rest; if (Math.random() < 0.3) break; }
+        } catch (error) { if (!/busy|another chat/.test(error.message)) throw error; }
+      }`;
+    const runs = await Promise.all(Array.from({ length: 4 }, () => new Promise(resolve => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', worker]); let out = '', err = '';
+      child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { err += d; });
+      child.on('close', code => resolve({ code, out, err }));
+    })));
+    for (const run of runs) assert.equal(run.code, 0, run.err);
+    assert.deepEqual(runs.flatMap(run => run.out.split('\n').filter(Boolean)).sort(), ids, 'each message exactly once');
+    assert.deepEqual(readdirSync(dir), [], 'nothing is left behind');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a late follow-up waits behind a held queue, and resume waits for stop and switches', async () => {
+  const { chat, acp, cmd } = await started();
+  const prompts = holdPrompts(acp);
+  cmd('send', { text: 'first' });
+  cmd('send', { text: 'one', delivery: 'followUp' });
+  cmd('stop', { run_id: chat.snapshot().run_id });
+  assert.match(cmd('queue_resume').error, /still stopping/);
+  await prompts.end('cancelled');
+  assert.equal(cmd('send', { text: 'two', delivery: 'followUp' }).state, 'accepted');
+  assert.deepEqual(chat.snapshot().queued_followups.map(q => q.text), ['one', 'two']);
+  assert.deepEqual(prompts.texts(), ['first']);
+  cmd('command', { text: '/mode plan' });
+  assert.equal(cmd('queue_resume').state, 'rejected');
+  await tick(); await tick();
+  assert.deepEqual(prompts.texts(), ['first'], 'a finished switch does not start a paused queue');
+  cmd('queue_resume');
+  await prompts.end();
+  assert.deepEqual(prompts.texts(), ['first', 'one', 'two']);
+});
+
+test('a message queued after Stop stays paused even if the turn ends normally', async () => {
+  const { chat, acp, cmd } = await started();
+  const prompts = holdPrompts(acp);
+  cmd('send', { text: 'first' });
+  cmd('stop', { run_id: chat.snapshot().run_id });
+  assert.equal(cmd('send', { text: 'later', delivery: 'followUp' }).state, 'accepted');
+  await prompts.end('end_turn');
+  assert.deepEqual(prompts.texts(), ['first']);
+  assert.equal(chat.snapshot().queue_paused, true);
+});
+
+test('a queue that cannot be saved refuses the message', async () => {
+  const { chat, cmd } = await started();
+  chat.queueMemory = { read: () => [], write: () => { throw new Error('disk full'); } };
+  cmd('send', { text: 'go' });
+  assert.match(cmd('send', { text: 'later', delivery: 'followUp' }).error, /disk full/);
+  assert.deepEqual(chat.snapshot().queued_followups, []);
+});
+
 test('sent images get previews until the conversation changes', async () => {
   const { chat, cmd, acp } = await started();
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -382,4 +648,128 @@ test('sent images get previews until the conversation changes', async () => {
   acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
   assert.equal(cmd('command', { text: '/new' }).state, 'unknown'); await tick(); await tick();
   assert.throws(() => chat.image({ ...query, session_id: chat.sessionId, history_generation: chat.historyGeneration }), e => e.status === 404);
+});
+
+test('a used-up quota holds the queue for DevX to resume; other failures hold it for the owner', async () => {
+  const quota = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
+  for (const [text, stopReason, by] of [[quota, 'end_turn', 'quota'], ['Half done', 'max_tokens', undefined]]) {
+    const { chat, acp, cmd } = await started();
+    cmd('send', { text: 'go' });
+    cmd('send', { text: 'next', delivery: 'followUp' });
+    chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text } });
+    acp.finishPrompt({ stopReason }); await tick();
+    const snap = chat.snapshot();
+    assert.equal(snap.queue_paused, true); assert.equal(snap.queue_paused_by, by); assert.equal(snap.queued_followups.length, 1);
+    if (!by) continue;
+    assert.equal(cmd('queue_resume', { after_message: 'a:other' }).state, 'rejected');
+    assert.equal(cmd('queue_resume', { after_message: snap.messages.at(-1).id }).state, 'accepted');
+    assert.equal(chat.snapshot().queue_paused_by, undefined);
+    assert.equal(chat.snapshot().queued_followups.length, 0);
+  }
+});
+
+test('an automatic message is refused once the conversation has moved on', async () => {
+  const { chat, acp, cmd } = await started();
+  cmd('send', { text: 'go' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'one' } });
+  acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
+  assert.equal(cmd('send', { text: 'Please continue', after_message: 'a:old' }).state, 'rejected');
+  assert.equal(acp.calls.filter(c => c[0] === 'session/prompt').length, 1);
+  assert.equal(cmd('send', { text: 'Please continue', after_message: 'a:m1' }).state, 'accepted');
+});
+
+test('a queue the owner paused is never handed to the quota resume', async () => {
+  const { chat, acp, cmd } = await started();
+  cmd('send', { text: 'go' });
+  cmd('send', { text: 'held', delivery: 'followUp' });
+  cmd('stop', { run_id: chat.runId });
+  acp.finishPrompt({ stopReason: 'cancelled' }); await tick();
+  cmd('send', { text: 'something else' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.' } });
+  acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
+  const snap = chat.snapshot();
+  assert.equal(snap.queue_paused, true); assert.equal(snap.queue_paused_by, undefined);
+  assert.equal(cmd('queue_resume', { after_message: snap.messages.at(-1).id }).state, 'rejected');
+  assert.equal(chat.snapshot().queued_followups.length, 1);
+});
+
+test('two overlapping prompts that both hit the quota leave the queue to the quota resume', async () => {
+  const { chat, cmd } = await started();
+  const fails = [];
+  chat.acp.request = () => new Promise((_, reject) => fails.push(reject));
+  cmd('send', { text: 'go' });
+  cmd('send', { text: 'held', delivery: 'followUp' });
+  cmd('send', { text: 'redirect', delivery: 'steer' });
+  for (const fail of fails) fail(new Error('RESOURCE_EXHAUSTED: quota reached'));
+  await tick();
+  assert.equal(fails.length, 2);
+  assert.equal(chat.snapshot().state, 'idle');
+  assert.equal(chat.snapshot().queue_paused_by, 'quota');
+});
+
+test('a quota line survives a reply too long for the snapshot', async () => {
+  const { chat, acp, cmd } = await started();
+  const line = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
+  cmd('send', { text: 'go' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: `${'x'.repeat(65536)}\n\n${line}\n` } });
+  acp.finishPrompt({ stopReason: 'end_turn' }); await tick();
+  const last = chat.snapshot().messages.at(-1);
+  assert.equal(last.truncated, true); assert.equal(last.error_message, line);
+});
+
+test('a held queue the owner worked past is not resumed for them', async () => {
+  const { chat, acp, cmd } = await started();
+  let n = 0;
+  const turn = async text => { chat.update({ sessionUpdate: 'agent_message_chunk', messageId: `m${++n}`, content: { type: 'text', text } }); acp.finishPrompt({ stopReason: 'end_turn' }); await tick(); };
+  const line = '⚠ Individual quota reached. Please upgrade. Resets in 2h7m45s.';
+  cmd('send', { text: 'go' }); cmd('send', { text: 'merge it', delivery: 'followUp' });
+  await turn(line);
+  assert.equal(chat.snapshot().queue_paused_by, 'quota');
+  cmd('send', { text: 'wait, look at this first' });
+  await turn(line);
+  assert.equal(chat.snapshot().queue_paused, true);
+  assert.equal(chat.snapshot().queue_paused_by, undefined);
+});
+
+test('waitForChange returns immediately when stale, wakes on changed(), times out, and closes cleanly', async () => {
+  const { chat } = await started();
+  const rev = chat.revision;
+  await chat.waitForChange(rev - 1, 500);
+  // Keep Node's event loop alive during assertions (waitForChange unrefs its timer).
+  const keepAlive = setTimeout(() => {}, 2000);
+  try {
+    const start = Date.now();
+    const w = chat.waitForChange(rev, 2000);
+    setTimeout(() => chat.changed(), 20);
+    await w;
+    assert.ok(Date.now() - start < 500, 'expected immediate wake on changed()');
+    assert.equal(chat._waiters.size, 0);
+    const tStart = Date.now();
+    await chat.waitForChange(chat.revision, 100);
+    assert.ok(Date.now() - tStart >= 80);
+    assert.equal(chat._waiters.size, 0);
+    const cw = chat.waitForChange(chat.revision, 5000);
+    const cStart = Date.now();
+    chat.close();
+    await cw;
+    assert.ok(Date.now() - cStart < 500, 'expected immediate wake on close()');
+    assert.equal(chat._waiters.size, 0);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
+test('toolOutputs returns matching bounded tool entries with generation metadata', async () => {
+  const { chat } = await started();
+  chat.update({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'bash', title: 'run', status: 'completed', rawOutput: 'a'.repeat(9000) });
+  chat.update({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'read', title: 'read file', status: 'in_progress' });
+  chat.update({ sessionUpdate: 'agent_message_chunk', messageId: 'm1', content: { type: 'text', text: 'hello' } });
+  const res = chat.toolOutputs(['tool:c1', 'tool:c2', 'a:m1', 'tool:missing']);
+  assert.equal(res.instance, chat.instance);
+  assert.equal(res.session_id, chat.sessionId);
+  assert.equal(res.history_generation, chat.historyGeneration);
+  assert.equal(res.outputs['tool:c1'].truncated, true);
+  assert.equal(res.outputs['tool:c2'].streaming, true);
+  assert.equal(res.outputs['a:m1'], undefined);
+  assert.equal(res.outputs['tool:missing'], undefined);
 });

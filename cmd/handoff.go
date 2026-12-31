@@ -262,6 +262,23 @@ func resolveAgentModel(agent, requested string) (string, error) {
 	return resolveStartModel(requested)
 }
 
+// resolveStartEffort checks an effort level against what the start model
+// supports. Empty means the agent's own default.
+func resolveStartEffort(agent, model, requested string) (string, error) {
+	switch {
+	case strings.TrimSpace(requested) == "":
+		return "", nil
+	case agy.IsAgent(agent):
+		return "", errors.New("--effort works with Pi only; Antigravity's effort is part of the model, so pick its High, Medium or Low --model")
+	case agent != config.DefaultAgentName:
+		return "", fmt.Errorf("--effort works with Pi only, not %q", agent)
+	case model == "":
+		return "", errors.New("--effort needs --model: the levels depend on the model")
+	}
+	owner := config.OwnerConfig()
+	return piagent.NewModelCatalog(owner.GetString("pi_mcp.pi_command"), owner.GetStringSlice("pi_mcp.pi_args")).ResolveEffort(model, requested)
+}
+
 // resolveStartModel checks a model against what Pi offers and returns its
 // provider/model form. Empty means Pi's default. A test seam.
 var resolveStartModel = func(requested string) (string, error) {

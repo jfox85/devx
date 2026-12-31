@@ -6,6 +6,30 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Offline Boat sessions
+- Remove offline sessions of other workers from the local web list, one at a
+  time or all Boat sessions together. VMs and snapshots are not touched, and
+  a session returns if its worker reports again.
+
+### Effort levels
+- Choose Pi's effort when starting a session, in the start box's model picker
+  or with `devx session create --model ... --effort ...`.
+- The Chat model picker offers the levels of the model you pick, not those of
+  the current one, and unsupported levels are refused instead of replaced.
+- Opening the Chat model picker makes Pi read its model settings again, so an
+  open chat offers levels added to `models.json` after it started.
+
+### Managed agents over MCP
+- `pi_start_task` can start Antigravity as well as Pi. The harness follows
+  from the model: Gemini models run in Antigravity, others in Pi.
+- **Changed:** a Gemini model from a Pi provider now starts Antigravity
+  instead of Pi, and `pi_send` refuses to switch a Pi agent to Gemini.
+- New `pi_list_models` tool lists each harness and its models.
+- `host: "boat"` starts Pi on a boat.dev VM when `pi_mcp.boat` names a DevX
+  manager with agent access. `pi_finish_host` stops the VM.
+- Agents stopped at an Antigravity permission prompt report `needs_human`.
+  `pi_mcp.agy_args` sets extra `agy acp` arguments.
+
 ### Go package cleanup
 
 - **Breaking for Go importers.** Removed unused helpers from the CLI's
@@ -37,11 +61,53 @@ breaking changes, which are always called out).
   where they are, with suggested `.gitignore` lines.
 - DevX's own files in a project folder are hidden from git through
   `.git/info/exclude`.
+- **New default:** Pi and Antigravity chats that stop on a provider quota
+  continue by themselves once it resets. Turn it off for one session with
+  `devx session auto-resume <name> off` or, while it waits, in the sidebar; or everywhere with
+  `auto_resume: off`.
 - `devx session close` lets an agent remove its own session when you ask it
   to. It refuses if work would be lost and waits for the agent's turn to end.
 - When the session open in the web UI is removed elsewhere, the UI moves on to
   the top of Needs you, or to the session list. It used to reconnect to a new,
   empty shell.
+- The web start box takes pasted, dropped or chosen images and text files and
+  sends them with the first prompt.
+- Pi and Antigravity chats show a "Last response ↑" button that jumps to the
+  top of the agent's newest response when it is scrolled out of view.
+- When the computer has no free terminals (ptys) left for tmux, DevX says so and
+  how to fix it, instead of showing a Python traceback or raw JSON. A session
+  that got only some of its windows is stopped, so the next open starts it whole.
+- When a session's tmux layout cannot be loaded, the error gives the whole
+  reason, such as where the YAML is wrong, not only its last line. Long messages
+  no longer push the session list out of the web sidebar.
+
+### Chat
+- Voice dictation in web Chat for Pi and Antigravity, and in the new session
+  box: a microphone, a live waveform and transcript, then send (or start)
+  directly or review the text first. Set `dictation_api_key` (an OpenAI key) to turn it on; see
+  [docs/pi-chat.md](docs/pi-chat.md#voice-dictation).
+- Dictation shortcut: tap ⌥D (Alt+D) to start and finish, or hold it to talk.
+  Choose other keys in the **+** menu.
+- Dictation keeps the text already in the box in view and only adds to it. It can
+  run for ten minutes, counts down the last 30 seconds and sounds when it stops by
+  itself. A broken connection no longer loses the words heard so far.
+- Optional clean up while dictating: "Fix names" corrects misheard names from the
+  recent conversation, and "Tidy" also takes out fillers and fixes punctuation, in
+  your own words, to fit the text at the cursor, and with a way back to the exact
+  ones. Choose in the recording bar
+  or the **+** menu. Off by default because both send names from recent messages to
+  OpenAI.
+
+### Web
+- The phone header of an open session is two rows instead of four. Chat and
+  Terminal are an icon switch beside the name; the second row is the model and
+  chat tools in Chat, or the tmux tabs in Terminal. Pin moved into the ⋮ menu,
+  which replaces `[☰]`. A button beside it opens and closes the artifacts panel
+  in one tap, with a dot when there are new ones.
+- On phones the artifacts panel fills the space under the title row instead of
+  half the width, so "Change split" is gone from the phone menu. A new artifact
+  no longer opens the panel by itself there; it would cover what you are doing.
+  Back closes the panel.
 
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated

@@ -128,14 +128,18 @@ pi_mcp.pi_command and pi_mcp.pi_args from your own config are honored.`,
 	},
 }
 
-// withStartModel puts the model chosen for the session's first launch before
+// withStartModel puts the model and effort chosen for the session's first launch before
 // the caller's own arguments, so an explicit --model there still wins.
 func withStartModel(sess *session.Session, args []string) []string {
 	model := piStartModel(sess)
 	if model == "" {
 		return args
 	}
-	return append([]string{"--model", model}, args...)
+	chosen := []string{"--model", model}
+	if sess.StartEffort != "" {
+		chosen = append(chosen, "--thinking", sess.StartEffort)
+	}
+	return append(chosen, args...)
 }
 
 // piStartModel is the session's start model if it is one of Pi's; an agy

@@ -7,21 +7,42 @@
   import { onMount, onDestroy, tick } from 'svelte'
   import { listArtifacts, markArtifactsSeen } from '../../api.js'
   import ArtifactThumbnail from '../artifacts/ArtifactThumbnail.svelte'
-  import ArtifactViewer from '../artifacts/ArtifactViewer.svelte'
   import LibraryGallery from '../artifacts/LibraryGallery.svelte'
+  let ArtifactViewerComp = null
+  let artifactViewerPromise
+  function ensureArtifactViewer() {
+    if (!ArtifactViewerComp && !artifactViewerPromise) {
+      artifactViewerPromise = import('../artifacts/ArtifactViewer.svelte').then(m => { ArtifactViewerComp = m.default }).catch(() => {
+        artifactViewerPromise = null
+        if (artifactViewerID || localViewer) {
+          artifactViewerID = null
+          localViewer = null
+          onViewerClosed()
+        }
+      })
+    }
+  }
+  $: if (artifactViewerID || localViewer) ensureArtifactViewer()
   import TableScroll from './TableScroll.svelte'
-  import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
+  import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
-  import { createPiChatController } from './chatController.js'
+  import { browserStorage, createPiChatController } from './chatController.js'
+  import { createDraftStore } from './chatStorage.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
-  import { prepareAttachment } from './chatAttachments.js'
+  import { ATTACHMENT_LIMITS, prepareAttachment, validateAttachments } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
   import { isDesktop } from '../desktopBridge.js'
   import { createInlineComposer } from './inlineComposer.js'
+  import DictationBar from './DictationBar.svelte'
+  import DictationSettings from './DictationSettings.svelte'
+  import { cleanupContext, dictatedElsewhere, dictationNotice, dictationSupported, placeDictation, restoreSpoken, startDictation } from './dictation.js'
+  import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './dictationHotkey.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
   import ModelPicker from './ModelPicker.svelte'
+  import EffortSelect from './EffortSelect.svelte'
+  import { fitEffort } from './effort.js'
   import { modelDisplayName } from './modelDisplayName.js'
   import { imageKey } from './chatImages.js'
   import { localFileLinks, localFileItem, localFilePath, isPreviewableFile } from './localFileLinks.js'
@@ -31,6 +52,9 @@
   export let windowIndex
   /** Discovery result from GET /api/pi-chat ({available, binding?, snapshot?}) or null. */
   export let initial = null
+  export let initialArtifacts = null
+  export let artifactEvent = null
+  export let eventsConnected = false
   export let onTerminal = () => {}
   export let showTerminal = true
   export let onBindingChange = null
@@ -42,15 +66,47 @@
   // (null when none), and the callback that opens it.
   export let nextSession = null
   export let onSendNext = () => {}
+  /** The server has a key for voice dictation. */
+  export let dictationEnabled = false
   $: nextVerb = !queueInsteadOfStop ? 'Send' : s.delivery === 'steer' ? 'Redirect' : 'Queue'
   $: nextLabel = nextSession ? `${nextVerb}, then open ${nextSession.display_name || nextSession.name}` : ''
-  let artifacts = [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
+  let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false
+  let lastChatArtifactNonce = null
+  let lastSnapState = null
+  let pendingArtifactRefresh = false
+  let artifactsMounted = false
+  let wasEventsConnected = false
+  $: if (artifactsMounted) {
+    if (!deps.managed && eventsConnected && !wasEventsConnected && document.visibilityState !== 'hidden') {
+      pendingArtifactRefresh = true
+      refreshArtifacts()
+    }
+    wasEventsConnected = eventsConnected
+  }
+  $: if (artifactEvent?.nonce && artifactEvent.nonce !== lastChatArtifactNonce && artifactEvent.session === sessionName) {
+    lastChatArtifactNonce = artifactEvent.nonce
+    refreshArtifacts()
+  }
+  $: if (deps.managed && snap?.state) {
+    if ((lastSnapState === 'running' || lastSnapState === 'waiting') && snap.state === 'idle') {
+      pendingArtifactRefresh = true
+      refreshArtifacts()
+    }
+    lastSnapState = snap.state
+  }
   // Local files linked from a reply (file:///…), previewed through the chat
-  // file endpoint. localViewer = {items, id} while that viewer is open.
+  // file endpoint. Library viewers subscribe to their own gallery instead.
   let localViewer = null
-  $: localFileQuery = s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
+  $: libraryGallery = localViewer?.gallery
+  $: localFileQuery = !deps.managed && s.binding ? { name: sessionName, window: String(windowIndex), instance: s.binding.instance } : null
   function replyFiles(text){return localFileQuery?localFileLinks(parseMarkdown(text)).map(link=>localFileItem(link.path,link.title,localFileQuery)):[]}
-  function openLocalFile(items,id){if(!items.length)return;localViewer={items,id};onViewerOpened()}
+  function openFileViewer(viewer) {
+    const wasOpen = !!(artifactViewerID || localViewer)
+    localViewer = viewer
+    if (!wasOpen) onViewerOpened()
+  }
+  function openLocalFile(items,id){if(items.length)openFileViewer({items,id})}
+  function openLibraryFile(gallery,id){openFileViewer({gallery,id})}
   // An inline chip opens the reply's whole file set, so prev/next work as in
   // the card strip. The reply is found from the clicked chip's message.
   function openLinkedFile(node,path,label){
@@ -59,16 +115,32 @@
     const files=message?replyFiles(message.text):[]
     openLocalFile(files.some(f=>f.localFile===path)?files:[localFileItem(path,label,localFileQuery)],'local:'+path)
   }
-  function closeLocalFile(){if(!localViewer)return;localViewer=null;onViewerClosed()}
-  let artifactOrigin = '', artifactTimer
+  function closeLocalFile(){if(!localViewer)return;localViewer=null;if(!artifactViewerID)onViewerClosed()}
+  const artifactOrigin = typeof window !== 'undefined' ? window.location.origin : ''
+  function artifactHref(raw) {
+    try { return new URL(raw, artifactOrigin).href } catch { return raw || '' }
+  }
   async function refreshArtifacts() {
-    if (artifactsLoading || disposed || document.visibilityState === 'hidden') return
+    if ((deps.managed && (!deps.listArtifacts || artifactViewerID)) || artifactsLoading || disposed || document.visibilityState === 'hidden') return
     artifactsLoading = true
+    const wasPending = pendingArtifactRefresh
+    pendingArtifactRefresh = false
     try {
-      const listed = await listArtifacts(sessionName)
-      if (!disposed) artifacts = listed
+      const listed = await (deps.listArtifacts || listArtifacts)(sessionName)
+      if (!disposed) {
+        if (deps.managed && artifactViewerID) {
+          if (wasPending) pendingArtifactRefresh = true
+        } else {
+          artifacts = listed
+        }
+      }
     } catch { /* Keep the last gallery available during reconnect. */ }
-    finally { artifactsLoading = false }
+    finally {
+      artifactsLoading = false
+      if (pendingArtifactRefresh && !disposed && !(deps.managed && artifactViewerID) && document.visibilityState !== 'hidden') {
+        refreshArtifacts()
+      }
+    }
   }
   function messageArtifacts(text, user, registered, origin) {
     const found = new Map()
@@ -91,15 +163,21 @@
   function wideUserMessage(blocks) { return blocks.some(block => ['table','preformatted','code'].includes(block.type)) }
   function wakeArtifacts() { refreshArtifacts() }
   function openChatArtifact(artifact) {
+    const wasOpen = !!(artifactViewerID || localViewer)
     artifactViewerID = artifact.id
-    onViewerOpened()
-    markArtifactsSeen(sessionName).catch(() => {})
+    if (!wasOpen) onViewerOpened()
+    if (!deps.managed) markArtifactsSeen(sessionName).catch(() => {})
   }
-  export function closeViewer() { artifactViewerID = null; localViewer = null; libraryCloseNonce++ }
+  export function closeViewer() {
+    artifactViewerID = null
+    localViewer = null
+    if (pendingArtifactRefresh && !disposed && document.visibilityState !== 'hidden') refreshArtifacts()
+  }
   function closeChatArtifact() {
     if (!artifactViewerID) return
     artifactViewerID = null
-    onViewerClosed()
+    if (!localViewer) onViewerClosed()
+    if (pendingArtifactRefresh && !disposed && document.visibilityState !== 'hidden') refreshArtifacts()
   }
 
 
@@ -107,14 +185,17 @@
     sessionName,
     windowIndex,
     initial,
+    initialCatalog: initial?.capabilities || null,
     onBindingChange: binding => onBindingChange?.(binding),
     deps,
   })
-  chat.start()
 
   let listEl
   let inputEl
   let stickToBottom = true
+  let lastResponseAbove = false
+  let lastResponseEl = null
+  let lastResponseButton
   let copiedKey = ''
   let copyErrorKey = ''
   let copyNotice = ''
@@ -122,12 +203,45 @@
   let copyAttempt = 0
   let disposed = false
   let preparing = 0, attachmentInput, photoInput, cameraInput
+
+  // Capture the Pi destination before drawing, not after asynchronous encoding.
+  export function beginReview() {
+    const id = $chat.binding?.session_id
+    if (!id || !$chat.snapshot || $chat.snapshot.read_only || disposed) return null
+    const images = $chat.attachments.filter(f => f.kind === 'image')
+    const remaining = ATTACHMENT_LIMITS.imageTotal - images.reduce((sum, f) => sum + f.size, 0)
+    const reason = !$chat.snapshot.capabilities?.images ? 'This chat supports notes only.'
+      : images.length >= ATTACHMENT_LIMITS.count || remaining < 32768 ? 'Image limit reached. Remove a draft image to draw, or add a note only.' : ''
+    return {
+      images: !reason,
+      reason,
+      imageBudget: Math.min(remaining, ATTACHMENT_LIMITS.image),
+      async save(item, note, file) {
+        const attachment = file ? await prepareAttachment(file) : {id: crypto.randomUUID(), kind: 'note'}
+        if (disposed || $chat.binding?.session_id !== id || !$chat.snapshot || $chat.snapshot.read_only)
+          throw new Error('Chat changed. Reopen the artifact in the intended chat.')
+        if ($chat.pending) throw new Error('Wait for the previous send to finish.')
+        if (file && !$chat.snapshot.capabilities?.images) throw new Error('This chat no longer accepts images.')
+        const source = item.externalLibrary
+          ? `${item.id} (revision ${item.revision})`
+          : `.artifacts/${item.file} (ID ${item.id})`
+        attachment.name = item.title || item.file
+        attachment.review = { source, note }
+        const error = validateAttachments([...$chat.attachments, attachment])
+        if (error) throw new Error(error)
+        return chat.addAttachment(attachment)
+      },
+    }
+  }
+  $: reviewAction = !deps.managed && s.binding && snap && !snap.read_only ? beginReview : null
+  $: ordinaryFiles = s.attachments.filter(file => !file.review)
+  $: reviews = s.attachments.filter(file => file.review)
   let composerComposing=false
   function startComposerComposition(){composerComposing=true;tick().then(autoGrow)}
   function endComposerComposition(){composerComposing=false;tick().then(autoGrow)}
   let composerHistoryRevision=0
   let composerApi,composerBox,composerLink=null,composerLinkElement,loadedLinkIcons=new Set(),failedLinkIcons=new Set()
-  $: composerOptions={value:s.draft,historyRevision:composerHistoryRevision,historyKey:JSON.stringify([sessionName,windowIndex,s.binding?.session_id]),readOnly:!!snap?.read_only,placeholder:snap?.read_only?'Read-only agent conversation':s.connected?'Message '+agentLabel+'…':agentLabel+' chat is not connected',attributes:{'aria-label':'Message '+agentLabel,'aria-autocomplete':'list','aria-expanded':String(paletteVisible),'aria-controls':paletteVisible?commandListId:undefined,'aria-activedescendant':activeCommandId,'aria-describedby':selectedHelp&&!paletteVisible?commandListId+'-docs pichat-hint':'pichat-hint',enterkeyhint:'enter',class:'inline-composer'},onChange:handleEditorInput,onKeydown:handleKeydown,onPaste:handlePaste,onSelectLink:selectComposerLink}
+  $: composerOptions={value:s.draft,historyRevision:composerHistoryRevision,historyKey:JSON.stringify([sessionName,windowIndex,s.binding?.session_id]),readOnly:!!snap?.read_only||dictating,placeholder:snap?.read_only?'Read-only agent conversation':s.connected?'Message '+agentLabel+'…':agentLabel+' chat is not connected',attributes:{'aria-label':'Message '+agentLabel,'aria-autocomplete':'list','aria-expanded':String(paletteVisible),'aria-controls':paletteVisible?commandListId:undefined,'aria-activedescendant':activeCommandId,'aria-describedby':selectedHelp&&!paletteVisible?commandListId+'-docs pichat-hint':'pichat-hint',enterkeyhint:'enter',class:'inline-composer'},onChange:handleEditorInput,onKeydown:handleKeydown,onPaste:handlePaste,onSelectLink:selectComposerLink}
   function inlineEditor(node,options){
     const api=createInlineComposer(node,options);composerApi=api
     return {update:next=>api.update(next),destroy(){if(composerApi===api)composerApi=null;api.destroy()}}
@@ -137,21 +251,43 @@
   function editComposerLink(){composerApi?.editSelectedLink();composerApi?.focus();composerLink=null}
   function removeComposerLink(){composerApi?.removeSelectedLink();composerApi?.focus();composerLink=null}
   function composerLinkKeydown(event){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeComposerLink();return}trapTab(event,composerLinkElement)}
-  function handleEditorInput(value){chat.setDraft(value);paletteHidden=false;selectedCommand=0;autoGrow()}
+  function handleEditorInput(value){chat.setDraft(value);if(cleaned&&restoreSpoken(value,cleaned)===null)cleaned=null;discarded=null;paletteHidden=false;selectedCommand=0;autoGrow()}
   function markLinkIcon(url,failed=false){
     if(!url)return
     const next=new Set(failed ? failedLinkIcons : loadedLinkIcons);next.add(url)
     if(next.size>256)next.delete(next.values().next().value)
     if(failed)failedLinkIcons=next;else loadedLinkIcons=next
   }
-  function presentedLink(token){return linkPresentation(token)||{href:safeHref(token.href),label:token.text}}
+  function presentedLink(token) {
+    const link = linkPresentation(token) || {href:safeHref(token.href),label:token.text}
+    if (!deps.managed) return link
+    // Keep the pilot on its own asset prefix and avoid third-party icon requests.
+    return {...link, iconURL:link.iconURL?.startsWith('/service-icons/') ? '/pilot'+link.iconURL : null}
+  }
   let historyNotice=''
   let promptHistoryOpen=false, promptHistoryElement, promptHistoryFilter='', promptHistoryClearArmed=false, historyCaret=null
   $: promptHistoryEntries=(s.promptHistory || []).map((entry,index)=>({...entry,index,time:promptTime(entry.at)})).filter(entry=>entry.text.toLowerCase().includes(promptHistoryFilter.toLowerCase()))
   let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsGeneration = 0
-  let settingsOpen = false, chosenModel = '', chosenThinking = '', settingsTrigger
+  // pickedThinking is null until the owner picks an effort.
+  let settingsOpen = false, chosenModel = '', pickedThinking = null, settingsTrigger
+  // An older bridge reports levels for the current model only. If that one has
+  // none to choose from, nothing is known about the others.
+  function levelsOf(ref, catalog, current) {
+    const own=catalog?.models?.find(model=>model.provider+'/'+model.id===ref)?.thinking_levels
+    const general=catalog?.thinking_levels || []
+    return own || (ref===current || general.length>1 ? general : [])
+  }
+  $: effortLevels = levelsOf(chosenModel, s.catalog, snap?.model)
+  // A model without levels reports "off", which nobody chose: moving on from
+  // it leaves the effort to Pi's default for the new model.
+  $: currentLevels = levelsOf(snap?.model, s.catalog, snap?.model)
+  // The model gained levels since this Pi loaded it: choosing it again applies them.
+  $: effortStale = currentLevels.length>1 && !!snap?.thinking_level && !currentLevels.includes(snap.thinking_level)
+  $: effortUnset = currentLevels.length===1 || effortStale
+  $: wantedThinking = pickedThinking ?? (effortUnset ? '' : snap?.thinking_level || '')
+  $: chosenThinking = wantedThinking && fitEffort(wantedThinking, effortLevels)
   let imageViewer=null, imageViewerElement
   $: imageOwnerStamp=JSON.stringify([s.binding?.instance,s.binding?.session_id,snap?.history_generation])
   $: if(imageViewer && imageViewer.owner!==imageOwnerStamp)closeImageViewer(false)
@@ -184,7 +320,16 @@
   $: selectedHelp = paletteVisible ? suggestions[selectedCommand] : commandDocumentation(s.draft, s.catalog?.commands || [])
   $: activeCommandId = paletteVisible && suggestions[selectedCommand] ? commandListId+'-'+selectedCommand : undefined
   $: queueInsteadOfStop = running && flags.queue && (!!s.draft.trim() || s.attachments.length > 0)
-  $: searchResults = searchQuery.trim() ? s.messages.filter(message => message.text.toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
+  function resolvedMessageText(message) {
+    if (!message) return ''
+    if (message.role === 'tool' && message.text_omitted) {
+      const loaded = s.toolOutputs?.[message.id]
+      if (loaded?.status === 'ready') return loaded.text
+    }
+    return message.text || ''
+  }
+  $: hasUnloadedToolOutput = s.messages.some(m => m?.role === 'tool' && m.text_omitted && s.toolOutputs?.[m.id]?.status !== 'ready')
+  $: searchResults = searchQuery.trim() ? s.messages.filter(message => resolvedMessageText(message).toLowerCase().includes(searchQuery.toLowerCase())).slice(0,100) : []
 
   $: currentModel = s.catalog?.models?.find(model=>model.provider+'/'+model.id===snap?.model)
   $: headerModel = currentModel ? modelDisplayName(currentModel) : snap?.model?.split('/').slice(1).join('/') || snap?.model
@@ -225,9 +370,14 @@
     ? 'Waiting for a live connection'
     : waiting ? (inlineQuestion ? 'Answer the question above to continue' : 'Answer '+agentLabel+' in the terminal first')
     : preparing ? 'Preparing attachments…'
+    : s.pending?.status==='unknown' ? 'Resolve the previous message first'
+    : s.tooLong ? 'Message is over 64 KiB'
+    : s.busyReason==='command' ? 'Commands are available when '+agentLabel+' is idle'
+    : s.busyReason==='stopping' ? agentLabel+' is stopping. Queue the message, or wait a moment.'
+    : s.busyReason==='switching' ? agentLabel+' is applying a change…'
+    : running && !isPi && queueInsteadOfStop && s.delivery==='steer' ? agentLabel+' sees this after its current tool call'
     : running ? (flags.queue ? 'Queue a follow-up or redirect '+agentLabel+' now.' : agentLabel+' is working')
     : s.pending ? 'Resolve the previous message first'
-    : s.tooLong ? 'Message is over 64 KiB'
     : s.promptHistoryIndex>=0 ? 'History '+(s.promptHistoryIndex+1)+' of '+(s.promptHistory?.length || 0)+' · Esc restores your draft' : ''
 
   // Keep the view pinned to the newest message unless the reader scrolled up.
@@ -245,11 +395,50 @@
   function handleScroll() {
     if (!listEl) return
     stickToBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 48
+    updateLastResponse()
+  }
+
+  // Offer a way back to the start of the newest response once it scrolls off
+  // the top. Content changes can move it without a scroll event.
+  $: if (listEl && items) tick().then(trackLastResponse)
+
+  function trackLastResponse() {
+    lastResponseEl = Array.from(listEl?.querySelectorAll('[data-agent-response]') || []).at(-1) || null
+    updateLastResponse()
+  }
+
+  function updateLastResponse() {
+    const list = listEl, element = lastResponseEl
+    // With the 16px jump margin, 40px hidden means every jump clears the 48px
+    // zone in handleScroll that would pin a streaming chat to the bottom again,
+    // with room for zoom rounding.
+    const above = !!list && !!element && element.getBoundingClientRect().top <= list.getBoundingClientRect().top - 40
+    if (!above && lastResponseButton && document.activeElement === lastResponseButton) list?.focus({ preventScroll: true })
+    lastResponseAbove = above
+  }
+
+  // Resizes, expanded details and late images move messages without scrolling.
+  function watchLayout(node) {
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => updateLastResponse())
+    observer.observe(node)
+    return { destroy() { observer.disconnect() } }
+  }
+
+  function jumpToLastResponse() {
+    const list = listEl, element = lastResponseEl
+    if (!list || !element) return
+    stickToBottom = false
+    list.scrollTop += element.getBoundingClientRect().top - list.getBoundingClientRect().top - 16
+    element.focus({ preventScroll: true })
   }
 
   function jumpToLatest() {
+    const list = listEl
     stickToBottom = true
     scrollIfPinned()
+    // The button hides itself, so keep keyboard focus in the conversation.
+    list?.focus({ preventScroll: true })
   }
 
   // The connecting placeholder can wrap before the first live snapshot.
@@ -274,7 +463,7 @@
   }
   function promptHistoryKeydown(event){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closePromptHistory();return}trapTab(event,promptHistoryElement)}
   async function recallPrompt(direction,index){
-    if(snap?.read_only)return false
+    if(snap?.read_only||dictating)return false
     const element=inputEl
     if(s.promptHistoryIndex<0)historyCaret={start:element?.selectionStart||0,end:element?.selectionEnd||0}
     let changed
@@ -282,6 +471,7 @@
     else if(direction==='restore')changed=chat.restorePromptDraft()
     else changed=chat.recallPrompt(direction)
     if(!changed)return false
+    cleaned=null
     composerHistoryRevision++
     paletteHidden=true;commandsOpen=false
     if(index!==undefined)promptHistoryOpen=false
@@ -293,12 +483,16 @@
   }
 
   async function submit(next = false) {
-    if (!$chat.canSend || preparing) return
+    if (!$chat.canSend || preparing || dictating) return
+    cleaned = discarded = null
+    voiceNotice = null
     stickToBottom = true
     const sending = $chat.draft
     const from = sessionName
-    const accepted = await chat.send()
-    if (accepted) undeliveredPrompts.sent(from, sending)
+    const key = promptKey()
+    const store = promptStore()
+    const accepted = next === true ? await chat.send({waitForAcceptance:true}) : await chat.send()
+    if (accepted && key) store.sent(key, sending)
     // Move on only once Pi has taken the message; if it did not, stay here so
     // the owner sees why.
     // With nowhere to go, onSendNext says so and this chat stays open.
@@ -307,9 +501,138 @@
     autoGrow()
   }
 
+  // ---- voice dictation ----
+  const canDictate = !!deps.startDictation || dictationSupported()
+  let dictating = false, dictationSession = '', composerVisited = false
+  let dictationBar, dictationHeld = false
+  // What the owner should know about the last dictation. Not the chat's error,
+  // which a reconnect clears.
+  let voiceNotice = null
+  function note(text) { voiceNotice = text ? { text, sessionId: $chat.binding?.session_id } : null }
+  $: shownNotice = voiceNotice && (!voiceNotice.sessionId || !s.binding || voiceNotice.sessionId === s.binding.session_id) ? voiceNotice.text : ''
+  // The last cleaned up words, for going back to those spoken.
+  let cleaned = null
+  $: spokenDraft = cleaned && !dictating && s.binding?.session_id === cleaned.sessionId ? restoreSpoken(s.draft, cleaned) : null
+  function useSpoken() {
+    if (spokenDraft === null) return
+    chat.setDraft(spokenDraft)
+    cleaned = null
+    voiceNotice = null
+    tick().then(() => { autoGrow(); focusReview() })
+  }
+  // On a phone, focusing would raise the keyboard over the text to review.
+  function focusReview() {
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    if (!coarse && !isCovered(composerBox)) inputEl?.focus()
+  }
+  // What a discarded recording had heard, until the draft changes.
+  let discarded = null
+  $: if (discarded && (s.binding?.session_id !== discarded.sessionId || s.draft !== discarded.draft)) discarded = null
+  $: canRestore = !!discarded && !dictating
+  async function restoreDiscarded() {
+    if (!canRestore) return
+    const result = { text: discarded.text }, next = place($chat.draft, result)
+    discarded = null
+    addDictation(result, next)
+    await tick()
+    autoGrow()
+    inputEl?.setSelectionRange(next.caret, next.caret)
+    focusReview()
+  }
+  $: showMic = dictationEnabled && canDictate && !!snap && !snap.read_only && !!s.binding?.session_id
+  // What the controller's canSend asks, except for a draft: that is coming.
+  $: dictationCanSend = s.connected && !waiting && !!snap && !snap.read_only && (snap.state === 'idle' || !!flags.queue) && !s.busyReason && !s.tooLong && !s.pending && !s.controlPending && !preparing
+  function dictate() {
+    actionsOpen = false; commandsOpen = false; paletteHidden = true
+    if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null; composerVisited = true }
+    if (s.error) chat.dismissError()
+    voiceNotice = null
+    cleaned = discarded = null
+    dictationSession = s.binding.session_id
+    dictationPlace = { messages: s.messages, draft: s.draft, at: composerVisited && inputEl ? inputEl.selectionEnd : s.draft.length }
+    dictating = true
+    // The draft stays in view; show the end of it, where the words will go.
+    tick().then(() => { const element = inputEl; if (element && (!composerVisited || element.selectionEnd === s.draft.length)) element.scrollTop = element.scrollHeight })
+  }
+  const dictationHotkey = createDictationHotkey({
+    available: event => {
+      if (disposed || !(dictating || showMic) || isCovered(composerBox)) return false
+      // Another text field, such as the search, is not this draft.
+      const field = event.target?.closest?.('input, textarea, [contenteditable="true"]')
+      return dictating || !field || composerBox.contains(field)
+    },
+    recording: () => dictating,
+    start: dictate,
+    end: held => { if (dictationBar) dictationBar.end(held); else dictating = false },
+    onHold: held => { dictationHeld = held },
+  })
+  // The owner opened another session before the transcript came. Never send it
+  // unseen: put it in its own conversation's draft, through the chat that has
+  // that conversation open by now, if any.
+  // Where the words go, which clean up also fits them to: after a selection,
+  // never over it, since dictating only ever adds. An editor nobody has opened
+  // has its caret at the start: append. So too when the draft has changed.
+  let dictationPlace = { messages: [], draft: '', at: 0 }
+  const place = (draft, result, from = dictationPlace) => placeDictation(draft, result, draft === from.draft ? from.at : draft.length)
+  const DICTATED_EVENT = 'devx:dictated'
+  function keepDictation(result) {
+    const detail = { sessionId: dictationSession, result, place: dictationPlace }
+    if (!window.dispatchEvent(new CustomEvent(DICTATED_EVENT, { detail, cancelable: true }))) return
+    const drafts = createDraftStore({ storage: deps.localStorage ?? browserStorage('localStorage') })
+    const next = place(drafts.get(dictationSession), result)
+    drafts.set(dictationSession, next.value)
+    drafts.flush()
+    dictatedElsewhere.set(dictationSession, { result, next })
+  }
+  // Back in a conversation that got words while it was not open.
+  $: if (s.connected && dictatedElsewhere.has(s.binding?.session_id)) takeDictatedElsewhere(s.binding.session_id)
+  function takeDictatedElsewhere(id) {
+    const { result, next } = dictatedElsewhere.get(id)
+    dictatedElsewhere.delete(id)
+    tick().then(() => { if (!disposed && $chat.draft === next.value) noteDictation(result, next) })
+  }
+  function handleDictated(event) {
+    if (disposed || event.defaultPrevented || $chat.binding?.session_id !== event.detail?.sessionId) return
+    event.preventDefault()
+    addDictation(event.detail.result, place($chat.draft, event.detail.result, event.detail.place))
+    tick().then(autoGrow)
+  }
+  function addDictation(result, next) {
+    chat.setDraft(next.value)
+    noteDictation(result, next)
+  }
+  function noteDictation(result, next) {
+    cleaned = next.cleaned && { ...next.cleaned, original: result.original, sessionId: $chat.binding?.session_id }
+    note(dictationNotice(result))
+  }
+  async function finishDictation(result, send) {
+    dictationHotkey.reset()
+    if (disposed) { if (result?.text) keepDictation(result); return }
+    dictating = false
+    if (result?.error && !result.text) note(result.error)
+    if (result?.discarded && $chat.binding?.session_id === dictationSession) discarded = { text: result.discarded, draft: $chat.draft, sessionId: dictationSession }
+    if (result?.text && $chat.binding?.session_id !== dictationSession) {
+      // Never put it in, or send it to, another conversation; never lose it.
+      // Its draft has it when it comes back, also after a lost connection.
+      keepDictation(result)
+      note('This conversation went away while you were dictating. Your words are in its draft: ' + result.text)
+    } else if (result?.text) {
+      const next = place($chat.draft, result)
+      addDictation(result, next)
+      await tick()
+      autoGrow()
+      inputEl?.setSelectionRange(next.caret, next.caret)
+      // Anything that blocks sending leaves the text in the box.
+      if (send && $chat.canSend && !preparing) submit()
+    }
+    await tick()
+    focusReview()
+  }
+
   function atPromptHistoryEdge(element,older){return !!element.isAtVisualEdge?.(older?'older':'newer')}
 
   function handleKeydown(e) {
+    if(dictating)return // the draft is only shown
     if(e.isComposing || e.keyCode===229)return
     if(e.key==='Escape'){if(paletteVisible){e.preventDefault();e.stopPropagation()}else if(s.promptHistoryIndex>=0){e.preventDefault();recallPrompt('restore')}commandsOpen=false;paletteHidden=true;return}
     if(paletteVisible && suggestions.length && !e.metaKey && !e.ctrlKey && !e.altKey){
@@ -392,25 +715,35 @@
   // A handed-back prompt DevX could not confirm may already be in Pi's queue
   // or conversation: say so before the owner sends it again.
   let undeliveredWarning = false
+  const promptKey = () => deps.managed ? deps.promptKey : sessionName
+  const promptStore = () => deps.managed ? managedPrompts : undeliveredPrompts
   function takeUndelivered() {
-    if ($chat.binding && undeliveredPrompts.takeBack(sessionName, $chat.draft)) {
+    const key = promptKey()
+    const store = promptStore()
+    if (!key) return
+    if ($chat.binding && store.takeBack(key, $chat.draft)) {
       chat.setDraft('')
       undeliveredWarning = false
       tick().then(autoGrow)
       return
     }
-    const waiting = undeliveredPrompts.get(sessionName)
-    if (!waiting || !$chat.binding || $chat.draft) return
-    undeliveredWarning = undeliveredPrompts.unconfirmed(sessionName)
-    chat.setDraft(waiting)
-    undeliveredPrompts.clear(sessionName)
+    const waiting = store.get(key)
+    if (!waiting || !$chat.binding || $chat.pending) return
+    if ($chat.draft && $chat.draft !== waiting) return
+    undeliveredWarning = store.unconfirmed(key)
+    if (!$chat.draft) chat.setDraft(waiting)
+    store.clear(key)
     tick().then(autoGrow)
   }
-  const handleUndelivered = event => { if (event.detail?.name === sessionName) takeUndelivered() }
+  const handleUndelivered = event => { if (event.detail?.name === promptKey()) takeUndelivered() }
   // Once when the chat is first ready, then only on the event: re-running on
   // every change would refill the box the moment the owner sends or clears it.
   let tookOnBinding = false
-  $: if ($chat.binding && !tookOnBinding) { tookOnBinding = true; takeUndelivered() }
+  $: if ($chat.binding && !tookOnBinding) {
+    tookOnBinding = true
+    // Wait for the editor to mount before writing to its controller.
+    tick().then(() => { if (!disposed) takeUndelivered() })
+  }
   function chooseFiles(event){const files=Array.from(event.currentTarget.files || []);event.currentTarget.value='';actionsOpen=false;addFiles(files)}
   function handlePaste(event){
     const files=Array.from(event.clipboardData?.files || [])
@@ -484,16 +817,18 @@
     if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}
     else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}
   }
-  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';chosenThinking=snap?.thinking_level || 'off';settingsOpen=true;chat.loadCatalog()}
+  function openSettings(event){settingsGeneration++;settingsTrigger=event?.currentTarget || document.activeElement;chosenModel=snap?.model || '';pickedThinking=null;settingsOpen=true;chat.loadCatalog()}
   function closeSettings(){settingsGeneration++;settingsOpen=false;tick().then(()=>settingsTrigger?.focus())}
   async function applySettings(){
     const binding={...$chat.binding}, generation=settingsGeneration
-    const requested={model:chosenModel,thinking:chosenThinking}
+    const requested={model:chosenModel,thinking:chosenThinking,adjustable:effortLevels.length>1}
     const model=s.catalog?.models?.find(model=>`${model.provider}/${model.id}`===requested.model)
     let accepted=true
-    if(model&&requested.model!==snap.model)accepted=await chat.setModel(model.provider,model.id)
+    // Pi may move to another effort along with the model, so set it again then.
+    const switching=!!model&&(requested.model!==snap.model||effortStale)
+    if(switching)accepted=await chat.setModel(model.provider,model.id)
     if(binding.instance!==$chat.binding?.instance||binding.session_id!==$chat.binding?.session_id)return
-    if(accepted&&requested.thinking!==snap.thinking_level&&flags.thinking)accepted=await chat.setThinking(requested.thinking)
+    if(accepted&&requested.adjustable&&requested.thinking&&(switching||requested.thinking!==snap.thinking_level)&&flags.thinking)accepted=await chat.setThinking(requested.thinking)
     if(accepted&&generation===settingsGeneration)closeSettings()
   }
   async function loadEarlier(){
@@ -502,10 +837,50 @@
     await chat.loadOlder();await tick()
     if(element)element.scrollTop=oldTop+element.scrollHeight-oldHeight
   }
+  let openToolGroupIds = new Set()
+  function syncOpenToolOutputs() {
+    if (!openToolGroupIds.size) return
+    const ids = []
+    for (const item of items) {
+      if (item.kind === 'tools' && openToolGroupIds.has(item.id)) {
+        for (const t of item.tools) {
+          if (t.text_omitted && !s.toolOutputs?.[t.id]) ids.push(t.id)
+        }
+      }
+    }
+    if (ids.length) chat.loadToolOutputs(ids)
+  }
+  $: if (openToolGroupIds.size && items) syncOpenToolOutputs()
+
   function findMessage(id){
     const element=Array.from(listEl?.querySelectorAll('[data-message-id]')||[]).find(element=>element.dataset.messageId===id)
-    const details=element?.closest('details');if(details)details.open=true
+    const details=element?.closest('details')
+    if(details)details.open=true
+    const group = items.find(item => item.kind === 'tools' && item.tools.some(t => t.id === id))
+    if (group) {
+      openToolGroupIds.add(group.id)
+      openToolGroupIds = openToolGroupIds
+    }
+    const msg = s.messages.find(m => m && m.id === id)
+    if (msg?.role === 'tool' && msg.text_omitted) chat.loadToolOutputs([id])
     stickToBottom=false;searchOpen=false;element?.scrollIntoView({block:'center',behavior:'auto'});element?.focus()
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return ''
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(bytes >= 10240 ? 0 : 1)} KB`
+    return `${bytes} B`
+  }
+
+  function handleToolGroupToggle(group, event) {
+    if (event?.currentTarget?.open) {
+      openToolGroupIds.add(group.id)
+      const ids = group.tools.filter(t => t.text_omitted).map(t => t.id)
+      if (ids.length) chat.loadToolOutputs(ids)
+    } else {
+      openToolGroupIds.delete(group.id)
+    }
+    openToolGroupIds = openToolGroupIds
   }
 
   function toolSummary(group) {
@@ -514,36 +889,76 @@
     return `${group.tools.length} ${group.tools.length === 1 ? 'tool' : 'tools'} · ${shown}`
   }
 
+  let hiddenSuspendTimer = null
+  let unloadResumeTimer = null
   const handleHistoryStorage = event => { if(!event.key || event.key==='devx_composer_prefs_v1' || event.key==='devx_pi_prompt_history_v1')chat.refreshPromptHistory?.() }
   function handleVisibility() {
-    if(!document.hidden)chat.refreshPromptHistory?.()
-    if (document.hidden) chat.flushDrafts()
-    else if (navigator.onLine === false) chat.offline()
+    clearTimeout(hiddenSuspendTimer)
+    hiddenSuspendTimer = null
+    if (document.hidden) {
+      chat.flushDrafts()
+      hiddenSuspendTimer = setTimeout(() => {
+        hiddenSuspendTimer = null
+        if (document.hidden && !disposed) chat.suspend()
+      }, 10000)
+      return
+    }
+    chat.refreshPromptHistory?.()
+    if (navigator.onLine === false) chat.offline()
     else chat.wake()
   }
-  const handlePageHide = () => chat.flushDrafts()
-  const handleOnline = () => chat.wake()
+  const handlePageHide = () => {
+    clearTimeout(hiddenSuspendTimer); hiddenSuspendTimer = null
+    clearTimeout(unloadResumeTimer); unloadResumeTimer = null
+    chat.flushDrafts()
+    chat.suspend()
+  }
+  const handleBeforeUnload = () => {
+    clearTimeout(hiddenSuspendTimer); hiddenSuspendTimer = null
+    chat.flushDrafts()
+    chat.suspend()
+    clearTimeout(unloadResumeTimer)
+    unloadResumeTimer = setTimeout(() => {
+      unloadResumeTimer = null
+      if (!disposed && !document.hidden) chat.wake()
+    }, 1500)
+  }
+  const handlePageShow = event => {
+    if (event.persisted && !disposed && !document.hidden) chat.wake()
+  }
+  const handleOnline = () => { if (!document.hidden) chat.wake() }
   const handleOffline = () => chat.offline()
 
   onMount(() => {
-    artifactOrigin = window.location.origin
-    refreshArtifacts()
-    artifactTimer = window.setInterval(refreshArtifacts, 5000)
+    chat.start()
+    if (!Array.isArray(initialArtifacts)) refreshArtifacts()
+    wasEventsConnected = eventsConnected
+    artifactsMounted = true
     window.addEventListener('focus', wakeArtifacts)
     document.addEventListener('visibilitychange', wakeArtifacts)
     document.addEventListener('visibilitychange', handleVisibility)
     window.addEventListener('storage', handleHistoryStorage)
     window.addEventListener('pagehide', handlePageHide)
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    window.addEventListener('pageshow', handlePageShow)
     window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
     if (navigator.onLine === false) chat.offline()
+    if (document.hidden) {
+      hiddenSuspendTimer = setTimeout(() => {
+        hiddenSuspendTimer = null
+        if (document.hidden && !disposed) chat.suspend()
+      }, 10000)
+    }
     tick().then(() => { autoGrow(); scrollIfPinned() })
   })
 
   onDestroy(() => {
     disposed = true
-    clearInterval(artifactTimer)
+    dictationHotkey.reset()
+    clearTimeout(hiddenSuspendTimer)
+    clearTimeout(unloadResumeTimer)
     if (artifactViewerID || localViewer) onViewerClosed()
     if (typeof window !== 'undefined') window.removeEventListener('focus', wakeArtifacts)
     if (typeof window !== 'undefined') window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndelivered)
@@ -554,23 +969,25 @@
     if (typeof window !== 'undefined') {
       window.removeEventListener('storage', handleHistoryStorage)
       window.removeEventListener('pagehide', handlePageHide)
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+      window.removeEventListener('pageshow', handlePageShow)
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
     }
   })
 </script>
 
-<svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
+<svelte:window on:devx:dictated={handleDictated} on:keydown|capture={dictationHotkey.keydown} on:keyup|capture={dictationHotkey.keyup} on:blur={dictationHotkey.blur} on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
 {#snippet artifactCard(artifact)}
-  <button type="button" class="chat-artifact-card" title={new URL(artifact.url,artifactOrigin).href} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
+  <button type="button" class="chat-artifact-card" title={artifactHref(artifact.linkURL || artifact.url)} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
     <ArtifactThumbnail {artifact} compact />
     <span class="chat-artifact-caption"><span class="truncate font-medium">{artifact.title}</span><span class="text-[11px] text-gray-400 truncate">{artifact.file?.split('/').pop() || artifact.type}</span></span>
   </button>
 {/snippet}
 
 {#snippet messageArtifactCards(text,user=false,streaming=false)}
-  {#if !user && !streaming}<LibraryGallery {text} closeNonce={libraryCloseNonce} {onViewerOpened} {onViewerClosed}/>{/if}
+  {#if !deps.managed && !user && !streaming}<LibraryGallery {text} onOpen={openLibraryFile}/>{/if}
   {@const linked=messageArtifacts(text,user,artifacts,artifactOrigin)}
   {#if linked.length}<div class="flex gap-3 overflow-x-auto max-w-full mt-3 pb-1" aria-label="Message artifacts">{#each linked as artifact (artifact.id)}{@render artifactCard(artifact)}{/each}</div>{/if}
   {@const files=!user && !streaming ? replyFiles(text) : []}
@@ -593,7 +1010,9 @@
   {@const link=presentedLink(token)}
   {@const artifact=artifactForHref(token.href,artifacts,artifactOrigin)}
   {#if artifact}
-    <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title={new URL(token.href,artifactOrigin).href} on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
+    <button type="button" class="chat-link" aria-label={'Open artifact link: '+artifact.title} title={artifactHref(token.href)} on:click={()=>openChatArtifact(artifact)}><svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H5v18h14V8ZM14 3v5h5M8 13h8M8 17h5"/></svg><span class="chat-link-label">{artifact.title}</span></button>
+  {:else if deps.managed && link.href?.startsWith('/sessions/')}
+    <button type="button" class="chat-link" on:click={deps.openFiles}>{link.label} · Files</button>
   {:else if link.href}
     <a href={link.href} title={link.href} target="_blank" rel="noopener noreferrer nofollow" class="chat-link">
       <span class="chat-link-icon" aria-hidden="true">
@@ -719,7 +1138,7 @@
         </button>
       {/if}
       {#if artifacts.length}
-        <button type="button" class="toolbar-icon" aria-label={'Browse '+artifacts.length+' artifacts'} title="Browse session artifacts" on:click={()=>openChatArtifact(artifacts[0])}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+        <button type="button" class="toolbar-icon toolbar-artifacts" aria-label={'Browse '+artifacts.length+' artifacts'} title="Browse session artifacts" on:click={()=>openChatArtifact(artifacts[0])}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
       {/if}
       <button bind:this={searchButton} type="button" aria-label="Search messages" aria-expanded={searchOpen} class="toolbar-icon" title="Search messages" on:click={openSearch}>
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
@@ -728,8 +1147,8 @@
     {/if}
     {#if searchOpen}
       <section class="toolbar-search-results" aria-label="Search loaded history">
-        <p class="text-[12px] text-gray-500 p-2">Searches loaded messages, showing up to 100 matches. Load earlier messages to search more.</p>
-        {#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 px-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':agentLabel} · {message.text.slice(0,160)}</button>{/each}
+        <p class="text-[12px] text-gray-500 p-2">Searches loaded messages, showing up to 100 matches. Load earlier messages to search more.{#if hasUnloadedToolOutput} Expand summarized tool outputs to search their full text.{/if}</p>
+        {#each searchResults as message (message.id)}<button type="button" class="block w-full min-h-[44px] py-2 px-2 text-left text-[14px] border-t border-white/5 break-words" on:click={()=>findMessage(message.id)}>{message.role==='user'?'You':message.role==='tool'?'Tool':agentLabel} · {resolvedMessageText(message).slice(0,160)}</button>{/each}
         {#if searchQuery.trim() && !searchResults.length}<p class="text-[14px] text-gray-400 p-2">No matches in loaded messages.</p>{/if}
       </section>
     {/if}
@@ -762,17 +1181,26 @@
     </div>
   {/if}
 
+  {#if shownNotice}
+    <div class="flex items-start gap-2 px-4 py-2.5 text-[14px] leading-[1.45] border-b shrink-0 bg-amber-950/20 border-amber-900/40 text-amber-200" role="alert">
+      <span class="flex-1 min-w-0 break-words max-h-40 overflow-y-auto">{shownNotice}</span>
+      <button type="button" class="shrink-0 min-w-[36px] min-h-[36px] text-current opacity-70 hover:opacity-100" aria-label="Dismiss dictation notice" on:click={() => { voiceNotice = null }}>×</button>
+    </div>
+  {/if}
+
   <!-- Transcript -->
   <div class="relative flex-1 min-h-0">
     <div
       bind:this={listEl}
+      use:watchLayout
       on:scroll={handleScroll}
-      class="h-full overflow-y-auto overscroll-contain px-4 py-6 text-[16px] leading-[1.6]"
+      tabindex="-1"
+      class="h-full overflow-y-auto overscroll-contain px-4 pt-6 pb-14 text-[16px] leading-[1.6]"
       role="log"
       aria-label="{agentLabel} conversation"
       aria-live="off"
     >
-      <div class="max-w-[44rem] mx-auto space-y-6 {items.length === 0 && !s.echo ? 'h-full' : ''}">
+      <div use:watchLayout class="max-w-[44rem] mx-auto space-y-6 {items.length === 0 && !s.echo ? 'h-full' : ''}">
         {#if artifacts.length}
           <details class="chat-artifact-shelf" aria-label="Session artifacts">
             <summary class="min-h-[44px] flex items-center gap-2 cursor-pointer text-[13px] text-gray-400">Artifacts · {artifacts.length}<span aria-hidden="true">▾</span></summary>
@@ -804,7 +1232,7 @@
 
         {#each items as item (item.id)}
           {#if item.kind === 'tools'}
-            <details class="group rounded-xl border border-white/[0.05] bg-white/[0.02] text-[13px]">
+            <details class="group rounded-xl border border-white/[0.05] bg-white/[0.02] text-[13px]" on:toggle={(e) => handleToolGroupToggle(item, e)}>
               <summary class="flex items-center gap-2 px-3 py-2 min-h-[40px] cursor-pointer select-none text-gray-500 list-none [&::-webkit-details-marker]:hidden">
                 <span class="text-gray-600 transition-transform group-open:rotate-90" aria-hidden="true">▸</span>
                 <span class="truncate flex-1 min-w-0">{toolSummary(item)}</span>
@@ -813,14 +1241,25 @@
               </summary>
               <div class="border-t border-white/[0.05] divide-y divide-white/[0.05]">
                 {#each item.tools as tool, ti (ti)}
+                  {@const loadedTool = tool.text_omitted ? s.toolOutputs?.[tool.id] : null}
+                  {@const toolBody = loadedTool?.status === 'ready' ? loadedTool.text : tool.text}
                   <div class="px-3 py-2.5" data-message-id={tool.id} tabindex="-1">
                     <div class="flex items-center gap-2 text-[12px] mb-1.5">
                       <span class="{tool.error ? 'text-red-400' : 'text-gray-400'}">{tool.name || 'tool'}</span>
                       {#if tool.error}<span class="text-red-400/80">error</span>{/if}
                       {#if tool.streaming}<span class="text-cyan-300/80 animate-pulse">running</span>{/if}
+                      {#if tool.text_omitted && tool.text_bytes}<span class="text-gray-500">{formatBytes(tool.text_bytes)}</span>{/if}
                     </div>
-                    {#if tool.text}
-                      <pre style="tab-size:8" class="font-mono max-h-48 overflow-auto whitespace-pre text-[12px] leading-[1.55] {tool.error ? 'text-red-300/90' : 'text-gray-400'}">{tool.text}</pre>
+                    {#if toolBody}
+                      <pre style="tab-size:8" class="font-mono max-h-48 overflow-auto whitespace-pre text-[12px] leading-[1.55] {tool.error ? 'text-red-300/90' : 'text-gray-400'}">{toolBody}</pre>
+                    {/if}
+                    {#if tool.text_omitted && loadedTool?.status === 'loading'}
+                      <p class="mt-1 text-[12px] text-gray-500" role="status">Loading full output…</p>
+                    {:else if tool.text_omitted && loadedTool?.status === 'error'}
+                      <p class="mt-1 flex items-center gap-2 text-[12px] text-amber-300">
+                        <span>{loadedTool.error || 'Could not load full output.'}</span>
+                        <button type="button" class="underline text-cyan-300" on:click={() => chat.loadToolOutputs([tool.id], { force: true })}>Retry</button>
+                      </p>
                     {/if}
                   </div>
                 {/each}
@@ -890,7 +1329,7 @@
               {@render messageFooter(item.message,item.id,false)}
             </article>
           {:else if item.message.text}
-            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="{agentLabel} response" data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
+            <article class="max-w-full min-w-0 break-words {item.message.error ? 'text-red-300' : 'text-gray-200'}" aria-label="{agentLabel} response" data-agent-response data-message-id={item.message.id} tabindex="-1" aria-busy={!!item.message.streaming && s.connected}>
               <div data-message-text>{@render markdown(item.message.text, item.id)}</div>{@render messageArtifactCards(item.message.text,false,item.message.streaming)}
               {@render messageFooter(item.message, item.id, false)}
             </article>
@@ -933,13 +1372,24 @@
       </div>
     </div>
 
-    {#if !stickToBottom}
-      <button
-        type="button"
-        on:click={jumpToLatest}
-        class="absolute bottom-3 right-4 px-3 py-1.5 rounded-full text-[13px] font-medium bg-[#1c2638]/90 backdrop-blur text-gray-100 border border-white/10 shadow"
-      >Jump to latest ↓</button>
-    {/if}
+    <div class="absolute bottom-3 right-4 flex gap-2 pointer-events-none">
+      {#if lastResponseAbove}
+        <button
+          bind:this={lastResponseButton}
+          type="button"
+          on:click={jumpToLastResponse}
+          class="relative before:absolute before:inset-x-0 before:-inset-y-1.5 before:content-[''] pointer-events-auto px-3 py-1.5 rounded-full text-[13px] font-medium bg-[#1c2638]/90 backdrop-blur text-gray-100 border border-white/10 shadow"
+        >Last response <span aria-hidden="true">↑</span></button>
+      {/if}
+      <!-- Keep this slot while the other button shows, so they never trade places under a finger. -->
+      {#if !stickToBottom || lastResponseAbove}
+        <button
+          type="button"
+          on:click={jumpToLatest}
+          class="{stickToBottom ? 'invisible' : ''} relative before:absolute before:inset-x-0 before:-inset-y-1.5 before:content-[''] pointer-events-auto px-3 py-1.5 rounded-full text-[13px] font-medium bg-[#1c2638]/90 backdrop-blur text-gray-100 border border-white/10 shadow"
+        >Jump to latest <span aria-hidden="true">↓</span></button>
+      {/if}
+    </div>
   </div>
 
   {#if activity}
@@ -982,10 +1432,10 @@
   {#if s.controlPending?.status==='unknown'}<div class="shrink-0 px-4 py-3 text-[14px] bg-amber-950/20" role="alert"><p>Not sure {agentLabel} finished that request. Check its status or use Terminal before trying again.</p><button type="button" disabled={!s.connected} class="min-h-[44px] px-2 underline" on:click={()=>chat.checkPending()}>Check status</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>chat.dismissControlPending()}>Checked Terminal — dismiss</button></div>{/if}
   {#if flags.queue_edit && (followups.length || queueEdit)}
     <section aria-label="Queued messages" class="shrink-0 px-4 py-2 border-t border-white/10 text-[13px] max-h-[45vh] overflow-auto">
+      {#if snap.queue_paused}<div class="flex items-center gap-3"><span role="status" class="text-amber-200">Queue paused</span><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/15 disabled:opacity-40" disabled={!s.connected || !!s.controlPending || (!isPi && running)} on:click={()=>chat.resumeQueue()}>Resume queue</button></div>{/if}
       <details bind:open={queueOpen}>
-        <summary class="min-h-[44px] flex items-center justify-between cursor-pointer"><span>Queued messages ({followups.length})</span><span class="text-gray-400">{snap.queue_paused?'Paused':'After this turn'} ▾</span></summary>
-        <p class="text-gray-400 pb-2">Follow-ups wait here until Pi is ready. You can edit them before they start. Stopping Pi also pauses this queue.</p>
-        {#if snap.queue_paused}<div class="flex items-center gap-3 mb-2"><span role="status">Queue paused</span><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/15" disabled={!s.connected || !!s.controlPending} on:click={()=>chat.resumeQueue()}>Resume queue</button></div>{/if}
+        <summary class="min-h-[44px] flex items-center justify-between cursor-pointer"><span>Queued messages ({followups.length})</span><span class={snap.queue_paused?'text-amber-200':'text-gray-400'}>{snap.queue_paused?'Paused':'After this turn'} ▾</span></summary>
+        <p class="text-gray-400 pb-2">Follow-ups wait here until {agentLabel} is ready. You can edit them before they start. Stopping {agentLabel} also pauses this queue.</p>
         {#each followups as queued,index (queued.id)}
           <article aria-label={'Queued message '+(index+1)} class="py-3 border-t border-white/10">
             <p class="text-gray-400">{index+1} · {queued.status==='queued'?'Queued':queued.status==='dispatching'?'Starting · cannot edit':'Delivery uncertain · check Terminal'}</p>
@@ -1012,10 +1462,24 @@
       {/if}
     </section>
   {/if}
-  {#if snap?.queue_error}<p role="alert" class="shrink-0 px-4 py-2 text-[13px] text-amber-200">{snap.queue_error} Check Terminal before repeating an uncertain message.</p>{/if}
+  {#if snap?.queue_error}<p role="alert" class="shrink-0 px-4 py-2 text-[13px] text-amber-200">{snap.queue_error}{isPi ? ' Check Terminal before repeating an uncertain message.' : ''}</p>{/if}
   {#if snap?.native_pending}<p class="shrink-0 px-4 py-2 text-[13px] text-gray-400">Pi also has pending input. Manage messages queued in Terminal there.</p>{/if}
   {#if flags.queue && snap?.queue?.length}<details class="shrink-0 px-4 py-2 text-[13px] border-t border-white/10 max-h-36 overflow-auto"><summary class="min-h-[44px] flex items-center cursor-pointer">Redirect delivery ({snap.queue.length})</summary>{#each snap.queue as queued (queued.request_id)}<p class="py-2 break-words"><span class="text-gray-400">{queued.status==='queued'?'Queued':queued.status==='accepted'?'Accepted by Pi':'Delivery uncertain'}</span><br />{queued.text}</p>{/each}</details>{/if}
-  {#if s.attachments.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each s.attachments as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
+  {#if reviews.length}
+    <div aria-label="Artifact notes" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">
+      {#each reviews as file (file.id)}
+        <div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] w-72 max-w-full">
+          {#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="Marked copy" class="w-14 h-16 object-contain" />{/if}
+          <label class="flex-1 min-w-0 py-1">
+            <span class="block truncate text-cyan-200" title={file.review.source}>{file.name}</span>
+            <textarea rows="2" class="block w-full bg-transparent" aria-label={'Note for '+file.name} placeholder="Add a note…" disabled={!!s.pending || !s.binding} value={file.review.note} on:input={e=>chat.editReview(file.id,e.currentTarget.value)} on:blur={()=>chat.flushDrafts()}></textarea>
+          </label>
+          <button type="button" aria-label={'Remove note for '+file.name} disabled={!!s.pending || !s.binding} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+  {#if ordinaryFiles.length || preparing}<div aria-label="Attachments" class="shrink-0 flex gap-2 px-3 py-2 overflow-x-auto border-t border-white/5">{#each ordinaryFiles as file (file.id)}<div class="flex items-center gap-2 shrink-0 rounded-xl bg-[#141b2b] pl-2 text-[13px] max-w-[250px]">{#if file.kind==='image'}<img src={'data:'+file.mimeType+';base64,'+file.data} alt="" class="w-10 h-10 rounded-lg object-cover" />{/if}<span class="truncate">{file.name}<span class="block text-[11px] text-gray-500">{Math.max(1,Math.ceil(file.size/1024))} KiB · {s.pending?'Sent request pending':s.connected?'Ready':'Waiting for connection'}</span></span><button type="button" aria-label={'Remove '+file.name} disabled={!!s.pending} class="min-w-[44px] min-h-[44px]" on:click={()=>chat.removeAttachment(file.id)}>×</button></div>{/each}{#if preparing}<span role="status" class="text-[13px] min-h-[44px] flex items-center">Preparing attachments…</span>{/if}</div>{/if}
   {#if paletteVisible}
     <div aria-label="{agentLabel} commands" class="shrink-0 px-3 py-2 border-t border-white/10 max-h-64 overflow-auto">
       <div class="flex items-center justify-between"><span class="text-[13px] text-gray-400">Commands · ↑↓ to browse · Tab to complete</span><button type="button" class="min-w-[44px] min-h-[44px]" aria-label="Close commands" on:click={()=>{commandsOpen=false;paletteHidden=true}}>×</button></div>
@@ -1043,25 +1507,29 @@
       {#if !selectedHelp.native}<p class="text-amber-200 mt-1">This command opens in Terminal.</p>{/if}
     </div>
   {/if}
-  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={openPromptHistory}>Prompt history</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
+  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={openPromptHistory}>Prompt history</button>{#if showMic}<DictationSettings />{/if}<button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
-  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400">While Pi works</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300" disabled={!s.canStop} on:click={()=>chat.stop()}>Stop</button></div>{/if}
+  {#if queueInsteadOfStop || (dictating && running && flags.queue)}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400 shrink-0">While working</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300 disabled:opacity-40" disabled={!s.canStop} on:click={()=>chat.stop()}>{s.stopping?'Stopping…':'Stop'}</button></div>{/if}
 
   <!-- Composer -->
   <form
     class="shrink-0 bg-[#0a0e1a] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     on:submit|preventDefault={() => submit()}
   >
-    <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing}>
+    <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing} class:composer-voice={showMic} class:composer-dictating={dictating}>
+      {#if dictating}<DictationBar bind:this={dictationBar} keepOnClose held={dictationHeld} addingTo={s.draft.trim() ? 'your draft' : ''} context={() => cleanupContext(dictationPlace.messages, dictationPlace.draft, dictationPlace.at)} start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
       <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
-      <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
+      <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} on:focusin={()=>composerVisited=true} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}
         <section bind:this={composerLinkElement} role="dialog" aria-modal="false" aria-label="Link options" tabindex="-1" on:keydown={composerLinkKeydown} class="absolute left-0 right-0 bottom-full z-40 mb-2 p-2 rounded-xl border border-white/10 bg-[#1c2638] shadow-xl">
           <p class="px-2 py-1 text-[12px] text-gray-400 break-all max-h-20 overflow-auto">{composerLink.raw}</p>
           <div class="grid grid-cols-2 gap-1"><a href={composerLink.href} target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center rounded-lg text-[13px] hover:bg-white/5">Open link</a><button type="button" class="min-h-[44px] rounded-lg text-[13px] hover:bg-white/5" disabled={!!snap?.read_only} on:click={editComposerLink}>Edit URL</button><button type="button" class="min-h-[44px] rounded-lg text-[13px] hover:bg-white/5" on:click={()=>copyCode('composer-link',composerLink.raw)}>{copiedKey==='composer-link'?'Copied':'Copy URL'}</button><button type="button" class="min-h-[44px] rounded-lg text-[13px] text-red-300 hover:bg-white/5" disabled={!!snap?.read_only} on:click={removeComposerLink}>Remove link</button></div>
         </section>
+      {/if}
+      {#if showMic}
+        <button type="button" aria-label="Dictate message" aria-keyshortcuts={shortcutAria($dictationShortcut)} title={'Dictate message' + ($dictationShortcut ? ': tap ' + shortcutText($dictationShortcut) + ', or hold it to talk' : '') + ' (audio is sent to OpenAI)'} class="composer-mic composer-control" on:click={dictate}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg></span></button>
       {/if}
       {#if showStop && !queueInsteadOfStop}
         <button type="button" on:click={() => chat.stop()} disabled={!s.canStop} aria-label={s.stopping?'Stopping…':'Stop'} title={s.stopping?'Stopping…':'Stop'} class="composer-action composer-control composer-stop">
@@ -1073,13 +1541,21 @@
         </button>
       {/if}
     </div>
+    <!-- Always there, so that screen readers read out what appears in it. -->
+    <div role="status" aria-label="Last dictation" class="max-w-[44rem] mx-auto flex items-center gap-1 px-1 text-[12px] text-gray-400">
+      {#if canRestore}
+        <span class="mt-1.5">Recording discarded.</span><button type="button" on:click={restoreDiscarded} title={discarded.text} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Restore text</button>
+      {:else if spokenDraft !== null}
+        <span class="mt-1.5">Your dictation was cleaned up.</span><button type="button" on:click={useSpoken} title={cleaned.original} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button>
+      {/if}
+    </div>
     {#if undeliveredWarning && s.draft}
       <div class="max-w-[44rem] mx-auto flex items-center justify-between gap-2 pt-1.5 text-[12px] text-amber-300/90">
         <span>This may already have been sent. Check the conversation before sending it again.</span>
         <button type="button" on:click={() => undeliveredWarning = false} aria-label="dismiss may-already-have-been-sent warning" class="shrink-0 min-h-[44px] sm:min-h-0 px-2 text-amber-500 hover:text-amber-200">×</button>
       </div>
     {/if}
-    {#if nextSession && s.canSend && !preparing}
+    {#if nextSession && s.canSend && !preparing && !dictating}
       <div class="max-w-[44rem] mx-auto flex justify-end pt-1.5">
         <button type="button" on:click={() => submit(true)} aria-label={nextLabel} title={`${nextLabel} (Alt+Enter)`}
           class="min-h-[44px] sm:min-h-0 max-w-full truncate px-3 sm:py-1 rounded-full border border-amber-500/30 text-[12px] text-amber-200 hover:text-amber-50 hover:border-amber-400/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{nextVerb} + next: {nextSession.display_name || nextSession.name}</button>
@@ -1088,7 +1564,7 @@
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
   </form>
   {#if promptHistoryOpen}
-    <div class="absolute inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-2 sm:p-4">
+    <div data-overlay class="absolute inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-2 sm:p-4">
       <button type="button" tabindex="-1" class="absolute inset-0" aria-label="Dismiss prompt history" on:click={closePromptHistory}></button>
       <section bind:this={promptHistoryElement} role="dialog" aria-modal="true" aria-label="Prompt history" tabindex="-1" on:keydown={promptHistoryKeydown} class="relative w-full max-w-[480px] max-h-[85%] min-h-0 flex flex-col rounded-2xl border border-white/10 bg-[#141b2b] shadow-2xl overflow-hidden">
         <header class="flex items-center gap-2 pl-4 pr-2 py-2 border-b border-white/10 shrink-0"><div class="flex-1 min-w-0"><h2 class="text-[16px] font-medium">Prompt history</h2><p class="text-[12px] text-gray-400">This conversation · Text only</p></div><button type="button" aria-label="Close prompt history" class="w-11 h-11 shrink-0 rounded-lg hover:bg-white/5" on:click={closePromptHistory}>×</button></header>
@@ -1153,7 +1629,7 @@
     </div>
   {/if}
   {#if settingsOpen}
-    <div class="absolute inset-0 z-50 flex items-start justify-start p-3 pt-16 sm:p-4 sm:pt-16 bg-black/30">
+    <div data-overlay class="absolute inset-0 z-50 flex items-start justify-start p-3 pt-16 sm:p-4 sm:pt-16 bg-black/30">
       <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeSettings}></button>
       <ModelPicker
         bind:chosen={chosenModel}
@@ -1173,12 +1649,7 @@
         <svelte:fragment slot="footer">
             <div aria-label="Model controls" class="flex items-center justify-between gap-2">
               {#if flags.thinking && s.catalog?.thinking_levels?.length}
-                <label class="flex items-center flex-1 min-w-0 gap-2 text-[12px] text-gray-400">Effort
-                  <span class="relative flex-1 min-w-0 max-w-[112px]">
-                    <select aria-label="Thinking level" bind:value={chosenThinking} class="appearance-none w-full min-w-0 min-h-[44px] rounded-lg pl-3 pr-7 border border-white/[0.06] bg-white/[0.05] text-[13px] text-gray-200 capitalize outline-none focus:ring-1 focus:ring-white/30">{#each s.catalog.thinking_levels as level}<option value={level}>{level.charAt(0).toUpperCase()+level.slice(1)}</option>{/each}</select>
-                    <svg aria-hidden="true" class="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none w-3 h-3 text-gray-500" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4" /></svg>
-                  </span>
-                </label>
+                <EffortSelect levels={effortLevels} value={chosenThinking} defaultLabel={effortUnset || !chosenThinking ? 'Default' : ''} onChange={level=>pickedThinking=level||null} />
               {:else}<span class="text-[12px] text-gray-500">Model</span>{/if}
               <button type="button" aria-label="Apply settings" class="shrink-0 min-h-[44px] px-3 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!s.connected || snap?.state!=='idle' || !!s.controlPending || !s.catalog || (flags.models && !s.catalog.models?.some(model=>model.provider+'/'+model.id===chosenModel))} on:click={applySettings}>Apply</button>
             </div>
@@ -1191,11 +1662,11 @@
   {/if}
 </section>
 
-{#if artifactViewerID}
-  <ArtifactViewer {sessionName} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
+{#if artifactViewerID && ArtifactViewerComp}
+  <svelte:component this={ArtifactViewerComp} {sessionName} beginReview={reviewAction} items={artifacts} startID={artifactViewerID} onClose={closeChatArtifact} />
 {/if}
-{#if localViewer}
-  <ArtifactViewer {sessionName} items={localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
+{#if localViewer && ArtifactViewerComp}
+  <svelte:component this={ArtifactViewerComp} {sessionName} beginReview={libraryGallery ? reviewAction : null} items={$libraryGallery ?? localViewer.items} startID={localViewer.id} onClose={closeLocalFile} />
 {/if}
 
 <style>
@@ -1215,6 +1686,15 @@
   .composer-shell { display:grid; grid-template-columns:44px minmax(0,1fr) 44px; grid-template-areas:"add editor action"; align-items:end; column-gap:4px; padding:4px 6px; }
   .composer-shell :global(.inline-composer) { grid-area:editor; width:100%; }
   .composer-shell.composer-filled { grid-template-areas:"editor editor editor" "add . action"; }
+  .composer-shell.composer-voice { grid-template-columns:44px minmax(0,1fr) 44px 44px; grid-template-areas:"add editor mic action"; }
+  .composer-shell.composer-voice.composer-filled { grid-template-areas:"editor editor editor editor" "add . mic action"; }
+  .composer-shell.composer-dictating { display:flex; flex-direction:column; align-items:stretch; }
+  /* The editor stays mounted, so its caret survives, and in view when it
+     holds a draft: dictating adds to that. */
+  .composer-dictating > .composer-control, .composer-dictating:not(.composer-filled) > :global(.inline-composer) { display:none; }
+  .composer-dictating > :global(.dictation) { order:1; flex:none; }
+  .composer-mic { grid-area:mic; color:#d1d5db; }
+  .composer-mic:hover .composer-control-face { background:rgb(255 255 255 / .06); }
   .composer-filled :global(.inline-composer) { min-height:32px; padding:6px 8px 2px; max-height:min(200px,32dvh); }
   .composer-filled :global(.inline-composer:has(> p:only-child > br:only-child)::before) { inset-inline:8px; top:6px; }
   .composer-control { width:44px; height:44px; display:flex; align-items:center; justify-content:center; border-radius:50%; }
@@ -1269,13 +1749,19 @@
     .model-effort, .agents-wide { display:inline; }
     .agents-narrow { display:none; }
   }
+  /* Phones have an artifacts button above the chat: in the title row
+     (MobileSessionHeader), or Files in a managed session. */
+  @media not all and (min-width:1024px) { .toolbar-artifacts { display:none; } }
+  /* Narrow panes: one 44px row, and a healthy connection is just its dot. */
+  @container pi-chat (max-width:639px) {
+    .chat-toolbar { padding-top:0; padding-bottom:0; }
+    .chat-toolbar:not([data-attention]) .chat-connection { width:16px; max-width:16px; padding:0; justify-content:center; }
+    .chat-toolbar:not([data-attention]) .connection-label { position:absolute; width:1px; height:1px; clip-path:inset(50%); }
+  }
   @container pi-chat (max-width:359px) {
     .chat-toolbar { padding-left:8px; gap:0 2px; }
-    .chat-connection { width:16px; max-width:16px; padding:0; justify-content:center; }
-    .connection-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-    .chat-toolbar[data-attention] { padding-bottom:39px; }
+    .chat-toolbar[data-attention] { padding-bottom:36px; }
     .chat-toolbar[data-attention] .chat-connection { position:absolute; bottom:0; left:0; right:0; width:auto; max-width:none; height:36px; padding:0 14px; justify-content:flex-start; border-top:1px solid rgb(255 255 255 / .06); border-radius:0; }
-    .chat-toolbar[data-attention] .connection-label { position:static; width:auto; height:auto; clip-path:none; }
     .toolbar-model { padding:0 4px; }
     .toolbar-agents { gap:5px; padding:0 6px; }
   }

@@ -36,6 +36,7 @@ const (
 // its provider has no auth configured). Nothing was started or queued.
 type ModelError struct {
 	Requested   string
+	Agent       string   // harness the model was checked for; "" = Pi
 	Reason      string   // "unknown_or_unavailable" or "ambiguous"
 	Candidates  []string // ambiguous: the matching provider/model refs
 	Suggestions []string // close matches
@@ -48,8 +49,14 @@ func (e *ModelError) Error() string {
 			e.Requested, strings.Join(e.Candidates, ", "))
 	}
 	msg := fmt.Sprintf("model %q is unknown or unavailable (not listed by `pi --list-models`; its provider may have no auth configured). Nothing was started or queued. Pass one of valid_models as provider/model", e.Requested)
+	if e.Agent == HarnessAgy {
+		msg = fmt.Sprintf("model %q is not one Antigravity offers. Nothing was started or queued. Pass one of valid_models", e.Requested)
+	}
 	if len(e.Suggestions) > 0 {
 		msg += "; closest: " + strings.Join(e.Suggestions, ", ")
+	}
+	if e.Agent == HostBoat {
+		msg = fmt.Sprintf("model %q is not available on Boat VMs. Nothing was started. Pass one of valid_models, or use host \"local\"", e.Requested)
 	}
 	return msg
 }
@@ -68,6 +75,12 @@ type modelCatalog struct {
 	mu     sync.Mutex
 	at     time.Time
 	models []string
+}
+
+type thinkingCatalog struct {
+	mu     sync.Mutex
+	at     time.Time
+	levels map[string][]string
 }
 
 // AvailableModels returns the provider/model refs the owner's Pi can use,
@@ -98,6 +111,16 @@ func (m *Manager) AvailableModels() ([]string, error) {
 // piListModels runs the owner's Pi command (same executable, wrapper args
 // and pi_args a launch uses) with --list-models and parses its table.
 func (m *Manager) piListModels() ([]string, error) {
+	out, err := m.runPi("", "--list-models")
+	if err != nil {
+		return nil, err
+	}
+	return parseListModels(string(out)), nil
+}
+
+// runPi runs the owner's Pi command with extra arguments, outside any
+// project, and returns what it prints.
+func (m *Manager) runPi(stdin string, extra ...string) ([]byte, error) {
 	if err := m.launchPolicyUsable(); err != nil {
 		return nil, err
 	}
@@ -108,14 +131,17 @@ func (m *Manager) piListModels() ([]string, error) {
 	if isRelativeCommandPath(m.Config.PiCommand) {
 		return nil, fmt.Errorf("pi_mcp.pi_command %q is a relative path; use an absolute path or a command name on PATH to request a model", m.Config.PiCommand)
 	}
-	args := append(append(append([]string{}, m.Config.PiCommandArgs...), m.Config.PiArgs...), "--list-models")
+	args := append(append(append([]string{}, m.Config.PiCommandArgs...), m.Config.PiArgs...), extra...)
 	ctx, cancel := context.WithTimeout(context.Background(), modelCatalogTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, m.Config.PiCommand, args...)
 	cmd.Dir = os.TempDir()
+	cmd.Stdin = strings.NewReader(stdin)
+	// A child Pi leaves behind can hold its output open; do not wait for it.
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		detail := strings.TrimSpace(stderr.String())
 		if len(detail) > 200 {
 			detail = detail[:200]
@@ -125,7 +151,7 @@ func (m *Manager) piListModels() ([]string, error) {
 		}
 		return nil, err
 	}
-	return parseListModels(stdout.String()), nil
+	return stdout.Bytes(), nil
 }
 
 var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
@@ -308,8 +334,8 @@ func reportedModel(a *Agent, b *Bridge) string {
 }
 
 // NewModelCatalog lists and resolves the models a Pi command offers, without
-// a managed-agent store. It can only be used for AvailableModels and
-// ResolveModel.
+// a managed-agent store. It can only be used for AvailableModels,
+// ResolveModel, ThinkingLevels and ResolveEffort.
 func NewModelCatalog(piCommand string, piArgs []string) *Manager {
 	return NewManager(nil, Tmux{}, nil, Config{PiCommand: piCommand, PiArgs: piArgs})
 }

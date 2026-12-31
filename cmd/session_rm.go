@@ -35,12 +35,14 @@ var sessionRmCmd = &cobra.Command{
 
 func init() {
 	sessionCmd.AddCommand(sessionRmCmd)
+	sessionRmCmd.Flags().String("expected-instance", "", "Refuse to remove a replacement session")
 	sessionRmCmd.Flags().BoolVarP(&forceFlag, "force", "f", false, "Force removal without confirmation")
 	sessionRmCmd.Flags().BoolVar(&rmIfMissingFlag, "if-missing", false, "Remove only if the session's worktree folder is gone and its tmux is not running")
 }
 
 func runSessionRm(cmd *cobra.Command, args []string) error {
-	return removeSessionByName(args[0], removeSessionOptions{
+	instance, _ := cmd.Flags().GetString("expected-instance")
+	return removeSessionByName(args[0], removeSessionOptions{ExpectedInstance: instance,
 		SkipConfirm:      forceFlag,
 		DiscardArtifacts: forceFlag,
 		SyncRoutes:       true,
@@ -49,6 +51,7 @@ func runSessionRm(cmd *cobra.Command, args []string) error {
 }
 
 type removeSessionOptions struct {
+	ExpectedInstance string
 	SkipConfirm      bool
 	DiscardArtifacts bool
 	SyncRoutes       bool
@@ -87,6 +90,9 @@ func removeSessionByName(name string, opts removeSessionOptions) error {
 
 	if sess == nil || sess.Name != name || !filepath.IsAbs(sess.Path) {
 		return fmt.Errorf("invalid session record for %q", name)
+	}
+	if opts.ExpectedInstance != "" && (sess.InstanceID != opts.ExpectedInstance || sess.IsLocalOnly() || sess.IsNoWorktree()) {
+		return fmt.Errorf("session changed before removal")
 	}
 	if opts.Expected != nil && !sameRemovalTarget(sess, opts.Expected) {
 		return fmt.Errorf("session %q changed after selection, refusing removal", name)

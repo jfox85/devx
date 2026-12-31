@@ -25,6 +25,8 @@
   let query = ''
   let provider = (chosen || current).split('/')[0]
 
+  // The list, and with it the choice, can arrive after the picker opened.
+  $: if (!provider) provider = (chosen || current).split('/')[0]
   $: providers = [...new Set(models.map(model => model.provider))]
   $: active = providers.includes(provider) ? provider : providers[0] || ''
   $: visible = models.filter(model => `${modelDisplayName(model)} ${model.provider} ${model.id}`.toLowerCase().includes(query.trim().toLowerCase()) && (query.trim() || model.provider === active))

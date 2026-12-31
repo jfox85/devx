@@ -13,7 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const appRoot = resolve(here, '../../..')
 const svelteClient = join(appRoot, 'node_modules/svelte/src/index-client.js')
 
-let ChatView, mount, unmount, flushSync
+let ChatView, ChatViewHost, mount, unmount, flushSync
 
 beforeAll(async () => {
   const outDir = join(appRoot, 'node_modules/.vitest-svelte')
@@ -30,12 +30,29 @@ beforeAll(async () => {
         const dependency = resolve(dirname(filename), rel)
         return `from ${JSON.stringify(dependency.endsWith('.svelte') ? compileComponent(dependency) : dependency)}`
       })
+      .replace(/import\(['"](\.\.?\/[^'"]+)['"]\)/g, (_, rel) => {
+        const dependency = resolve(dirname(filename), rel)
+        return `import(/* @vite-ignore */ ${JSON.stringify(dependency.endsWith('.svelte') ? compileComponent(dependency) : dependency)})`
+      })
     const output = join(outDir, filename.split('/').pop().replace('.svelte', '.compiled.js'))
     writeFileSync(output, code)
     return output
   }
   const outFile = compileComponent(join(here, 'ChatView.svelte'))
   ChatView = (await import(/* @vite-ignore */ outFile)).default
+  const hostSrc = compile(
+    `<script>
+      export let Comp
+      export let props = {}
+      export let eventsConnected = false
+      export function setConnected(v) { eventsConnected = v }
+    </script>
+    <svelte:component this={Comp} {...props} {eventsConnected} />`,
+    { generate: 'client', filename: 'ChatViewHost.svelte', dev: false },
+  ).js.code.replace(/from ['"]svelte['"]/g, `from ${JSON.stringify(svelteClient)}`)
+  const hostFile = join(outDir, 'ChatViewHost.compiled.js')
+  writeFileSync(hostFile, hostSrc)
+  ChatViewHost = (await import(/* @vite-ignore */ hostFile)).default
   ;({ mount, unmount, flushSync } = await import(/* @vite-ignore */ svelteClient))
 })
 
@@ -63,7 +80,7 @@ function render(props = {}, handler = () => json({ request_id: 'req-1', state: '
       initial: { available: true, binding: BINDING, snapshot: snapshot() },
       onTerminal,
       ...props,
-      deps: {fetch:fetchFn,EventSource:ES,localStorage:fakeStorage(),sessionStorage:fakeStorage(),uuid:()=> 'req-1',logger:{warn(){}},...props.deps},
+      deps: {listArtifacts:async()=>[],fetch:fetchFn,EventSource:ES,localStorage:fakeStorage(),sessionStorage:fakeStorage(),uuid:()=> 'req-1',logger:{warn(){}},...props.deps},
     },
   })
   flushSync()
@@ -83,8 +100,87 @@ function type(el, value) {
 }
 
 describe('expanded ChatView', () => {
+  it('renders the artifact shelf and inline artifact links from initialArtifacts on first render', () => {
+    const artifact = { id: 'report', title: 'Report', file: 'report.md', url: '/sessions/alpha/artifacts/report.md', type: 'document' }
+    const { target } = render({
+      initial: { available: true, binding: BINDING, snapshot: snapshot({ messages: [{ id: 'm1', role: 'assistant', text: 'See [Report](/sessions/alpha/artifacts/report.md)' }] }) },
+      initialArtifacts: [artifact],
+    })
+    const wantHref = new URL(artifact.url, window.location.origin).href
+    expect(byLabel(target, 'View artifact: Report').title).toBe(wantHref)
+    expect(byLabel(target, 'Open artifact link: Report').title).toBe(wantHref)
+  })
+
+  it('closes EventSource on beforeunload/pagehide and suspends after staying hidden for 10s', async () => {
+    vi.useFakeTimers()
+    try {
+      const { ES } = render({}, () => json({ available: true, binding: BINDING, snapshot: snapshot() }))
+      expect(ES.open()).toHaveLength(1)
+
+      window.dispatchEvent(new Event('beforeunload'))
+      expect(ES.open()).toHaveLength(0)
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await flush()
+      expect(ES.open()).toHaveLength(1)
+
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(ES.open()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(ES.open()).toHaveLength(0)
+
+      // Connectivity returning while still hidden must not reopen a background stream.
+      window.dispatchEvent(new Event('offline'))
+      window.dispatchEvent(new Event('online'))
+      await flush()
+      expect(ES.open()).toHaveLength(0)
+
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await flush()
+      expect(ES.open()).toHaveLength(1)
+
+      window.dispatchEvent(new Event('pagehide'))
+      expect(ES.open()).toHaveLength(0)
+    } finally {
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+      vi.useRealTimers()
+    }
+  })
+
+  it('suspends after 10s when mounted in a hidden tab', async () => {
+    vi.useFakeTimers()
+    try {
+      Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+      const { ES } = render({}, () => json({ available: true, binding: BINDING, snapshot: snapshot() }))
+      expect(ES.open()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(ES.open()).toHaveLength(0)
+    } finally {
+      Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+      vi.useRealTimers()
+    }
+  })
+
   const capabilities={commands:true,questions:true,queue:true,models:true,thinking:true,history:true,images:true,text_attachments:true}
   const catalog={...BINDING,commands:[{name:'help',description:'Help',native:true},{name:'editor',description:'Terminal editor',native:false}],models:[{provider:'faux',id:'one',name:'One'}],thinking_levels:['off','high']}
+  it('advances from the managed composer only after acceptance',async()=>{
+    const onSendNext = vi.fn()
+    const {target,ES,fetchFn}=render({
+      nextSession:{display_name:'Next · Boat'}, onSendNext,
+      deps:{managed:true,promptKey:'~Boat~session'}
+    },req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities}))
+    await flush()
+    type(byLabel(target,'Message Pi'),'continue')
+    byLabel(target,'Send, then open Next · Boat').click()
+    expect(onSendNext).not.toHaveBeenCalled()
+    await flush()
+    expect(onSendNext).toHaveBeenCalledWith('alpha')
+    expect(fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(1)
+  })
   it('offers slash commands and queues a busy message through an explicit delivery choice',async()=>{
     const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
     ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities,state:'running',run_id:'run'}));await flush()
@@ -108,8 +204,371 @@ describe('expanded ChatView', () => {
   })
 })
 
+describe('voice dictation', () => {
+  function voice(props = {}, first = {}) {
+    let session
+    const startDictation = vi.fn(callbacks => (session = { ...callbacks, stop: vi.fn(), cancel: vi.fn(() => callbacks.onDone(null)) }))
+    const m = render({ dictationEnabled: true, deps: { startDictation }, ...props })
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 2, ...first })); flushSync()
+    return { ...m, startDictation, session: () => session, posts: () => m.fetchFn.calls.filter(call => call.method === 'POST') }
+  }
+  const agents = [['Pi', {}], ['Antigravity', { agent: 'agy', capabilities: { queue: false } }]]
+  it.each(agents)('finishes and sends directly to %s', async (label, first) => {
+    const m = voice({}, first)
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); m.session().onLevel(0.5); m.session().onPartial('Run the'); await flush()
+    expect(byLabel(m.target, 'Microphone level')).toBeTruthy()
+    expect(byLabel(m.target, 'Live transcript').textContent).toBe('Run the')
+    byLabel(m.target, 'Finish and send').click()
+    expect(m.session().stop).toHaveBeenCalled()
+    m.session().onDone({ text: 'Run the tests' }); await flush()
+    expect(m.posts()).toHaveLength(1)
+    expect(m.posts()[0].body).toMatchObject({ action: 'send', text: 'Run the tests' })
+    expect(byLabel(m.target, 'Voice dictation')).toBeNull()
+    expect(document.activeElement).toBe(byLabel(m.target, 'Message ' + label))
+  })
+  it('keeps words still being transcribed when another session is opened', async () => {
+    const localStorage = fakeStorage()
+    const leave = async text => {
+      const m = voice()
+      unmount(m.component); mounted = mounted.filter(item => item.component !== m.component)
+      const old = render({ dictationEnabled: true, deps: { localStorage, startDictation: callbacks => (old.session = { ...callbacks, stop: vi.fn(), cancel: vi.fn() }) } })
+      byLabel(old.target, 'Dictate message').click(); await flush()
+      old.session.onPhase('recording'); await flush()
+      byLabel(old.target, 'Finish and send').click()
+      unmount(old.component); mounted = mounted.filter(item => item.component !== old.component)
+      expect(old.session.cancel).not.toHaveBeenCalled()
+      return () => { old.session.onDone({ text }); return old.fetchFn.calls.filter(call => call.method === 'POST') }
+    }
+    // Nothing has the conversation open: the words wait in its draft.
+    const first = await leave('first words')
+    expect(first()).toHaveLength(0)
+    // It is open again by the time they come: they join its draft.
+    const second = await leave('second words')
+    const back = render({ deps: { localStorage } })
+    expect(byLabel(back.target, 'Message Pi').value).toBe('first words')
+    expect(second()).toHaveLength(0); await flush()
+    expect(byLabel(back.target, 'Message Pi').value).toBe('first words second words')
+  })
+  it('leaves Escape to a dialog opened over the recording', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    const dialog = document.createElement('div')
+    dialog.setAttribute('aria-modal', 'true'); document.body.append(dialog)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    expect(m.session().cancel).not.toHaveBeenCalled()
+  })
+  it('puts finished text in the draft without sending it', async () => {
+    const m = voice()
+    type(byLabel(m.target, 'Message Pi'), 'Please')
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    byLabel(m.target, 'Finish dictation').click()
+    m.session().onDone({ text: 'run the tests' }); await flush()
+    expect(byLabel(m.target, 'Message Pi').value).toBe('Please run the tests')
+    expect(m.posts()).toHaveLength(0)
+  })
+  it('keeps the draft in view and only ever adds to it', async () => {
+    const m = voice()
+    const editor = byLabel(m.target, 'Message Pi')
+    type(editor, 'Keep all of this')
+    editor.dispatchEvent(new Event('focusin', { bubbles: true }))
+    editor.setSelectionRange(0, 4) // selected text is not replaced
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    expect(byLabel(m.target, 'Voice dictation').textContent).toContain('Adding to your draft')
+    expect(editor.value).toBe('Keep all of this')
+    expect(editor.getAttribute('contenteditable')).toBe('false')
+    byLabel(m.target, 'Finish dictation').click()
+    m.session().onDone({ text: 'and' }); await flush()
+    expect(editor.value).toBe('Keep and all of this')
+    expect(editor.getAttribute('contenteditable')).toBe('true')
+  })
+  it('keeps, but does not send, the words heard before a recording broke', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    byLabel(m.target, 'Finish and send').click()
+    m.session().onDone({ text: 'half of', error: 'Dictation was cut off.' }); await flush()
+    expect(byLabel(m.target, 'Message Pi').value).toBe('half of')
+    expect(m.target.querySelector('[role=alert]').textContent).toContain('cut off')
+    expect(m.posts()).toHaveLength(0)
+  })
+  it('taps the shortcut to start and to finish, and holds it to talk', async () => {
+    const m = voice()
+    const key = type => { window.dispatchEvent(Object.assign(new KeyboardEvent(type, { code: 'KeyD', key: '∂', altKey: true, cancelable: true }), { getModifierState: () => false })) }
+    key('keydown'); key('keyup'); await flush()
+    m.session().onPhase('recording'); await flush()
+    expect(m.session().stop).not.toHaveBeenCalled()
+    key('keydown'); key('keyup')
+    expect(m.session().stop).toHaveBeenCalledTimes(1)
+    m.session().onDone({ text: 'one' }); await flush()
+    key('keydown'); await flush()
+    m.session().onPhase('recording')
+    await new Promise(resolve => setTimeout(resolve, 450)); await flush()
+    expect(byLabel(m.target, 'Voice dictation').textContent).toContain('Let go to finish')
+    key('keyup')
+    expect(m.session().stop).toHaveBeenCalledTimes(1)
+    m.session().onDone({ text: 'two' }); await flush()
+    expect(byLabel(m.target, 'Message Pi').value).toBe('one two')
+    expect(m.posts()).toHaveLength(0)
+  })
+  it('counts down to the limit', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    try {
+      const m = voice()
+      byLabel(m.target, 'Dictate message').click(); await flush()
+      m.session().onPhase('recording'); await flush()
+      vi.advanceTimersByTime(569_000); await flush()
+      expect(m.target.querySelector('.dictation-time').textContent).toBe('9:29')
+      vi.advanceTimersByTime(11_000); await flush()
+      expect(m.target.querySelector('.dictation-time').textContent).toBe('20s left')
+    } finally { vi.useRealTimers() }
+  })
+  it('never sends the shown draft, or replaces it, while recording', async () => {
+    const m = voice()
+    const editor = byLabel(m.target, 'Message Pi')
+    type(editor, 'Do not delete')
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    for (const init of [{ key: 'Enter' }, { key: 'Enter', metaKey: true }, { key: 'Enter', altKey: true }, { key: 'ArrowUp' }]) editor.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }))
+    m.target.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await flush()
+    expect(m.posts()).toHaveLength(0)
+    expect(editor.value).toBe('Do not delete')
+  })
+  it.each([['unchanged', 'as spoken'], ['check', 'Check the text']])('says what a result marked %s means', async (mark, notice) => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onDone({ text: 'merge it', original: 'do not merge it', [mark]: true }); await flush()
+    expect(byLabel(m.target, 'Message Pi').value).toBe('merge it')
+    expect(m.target.querySelector('[role=alert]').textContent).toContain(notice)
+  })
+  it('keeps a dictation notice through a reconnect, until it is dismissed', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.ES.instances[0].fail(); await flush() // reconnecting
+    m.session().onDone({ text: 'merge it', original: 'do not merge it', check: true }); await flush()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 3 })); await flush()
+    expect(m.target.textContent).toContain('Check the text before you send it')
+    byLabel(m.target, 'Dismiss dictation notice').click(); await flush()
+    expect(m.target.textContent).not.toContain('Check the text before you send it')
+  })
+  it('keeps plain keys from the page while the words are on their way', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    m.session().onPhase('transcribing'); await flush()
+    const seen = []
+    const listen = event => seen.push(event.key)
+    window.addEventListener('keydown', listen)
+    for (const key of ['Enter', 'ArrowDown', 'u', '/', 'Escape', 'Tab']) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    for (const modifier of ['metaKey', 'ctrlKey', 'altKey']) for (const key of ['Enter', 'ArrowUp', '/', 'k']) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, [modifier]: true, bubbles: true, cancelable: true }))
+    window.removeEventListener('keydown', listen)
+    expect(seen).toEqual(['Escape', 'Tab', 'k', 'k', 'k'])
+  })
+  it('offers to send at once only for words as spoken', async () => {
+    globalThis.localStorage?.removeItem('devx_dictation_cleanup')
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    expect(byLabel(m.target, 'Finish and send')).toBeTruthy()
+    m.target.querySelector('[aria-label="Clean up"] input[value="names"]').click(); await flush()
+    expect(byLabel(m.target, 'Finish and send')).toBeNull()
+    globalThis.localStorage?.removeItem('devx_dictation_cleanup')
+  })
+  it('finishes when something covers the recording', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    const overlay = document.createElement('div'); overlay.dataset.overlay = ''; document.body.append(overlay)
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(m.session().stop).toHaveBeenCalledWith(true)
+  })
+  it('does not leave the focus on Cancel once the recording has ended', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    m.session().onPhase('transcribing'); await flush()
+    expect(document.activeElement.textContent).toContain('Transcribing')
+  })
+  it('puts words in the draft of a conversation that is briefly gone', async () => {
+    const localStorage = fakeStorage()
+    let session
+    const m = render({ dictationEnabled: true, deps: { localStorage, startDictation: callbacks => (session = { ...callbacks, stop: vi.fn(), cancel: vi.fn() }) } })
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 3, session_id: 'pi-s2' })); await flush()
+    session.onDone({ text: 'long thought', original: 'um long thought' }); await flush()
+    const back = render({ deps: { localStorage } })
+    expect(byLabel(back.target, 'Message Pi').value).toBe('long thought')
+    // With the way back, once it is connected.
+    back.ES.instances[0].emit('snapshot', snapshot({ revision: 2 })); await flush()
+    buttonByText(back.target, 'Use my exact words').click(); await flush()
+    expect(byLabel(back.target, 'Message Pi').value).toBe('um long thought')
+  })
+  it('sends the conversation only when a clean up is chosen, and remembers that', async () => {
+    globalThis.localStorage?.removeItem('devx_dictation_cleanup')
+    const m = voice({}, { messages: [{ id: 'a1', role: 'assistant', text: 'Gatepost is running' }, { id: 't1', role: 'tool', text: 'raw output' }] })
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    const choice = mode => m.target.querySelector(`[aria-label="Clean up"] input[value="${mode}"]`)
+    expect(m.session().cleanup).toBe('')
+    expect(choice('').checked).toBe(true)
+    m.session().setCleanup = vi.fn()
+    choice('rewrite').click(); await flush()
+    expect(m.session().setCleanup).toHaveBeenCalledWith('rewrite')
+    expect(m.session().context().context).toContain('Gatepost is running')
+    expect(m.session().context().context).not.toContain('raw output')
+    m.session().onDone(null); await flush()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    expect(m.session().cleanup).toBe('rewrite')
+    m.session().onDone(null); await flush()
+    // It can be turned off before anything is sent.
+    byLabel(m.target, 'Add attachment or command').click(); await flush()
+    const before = byLabel(m.target, 'Dictation clean up')
+    expect(before.value).toBe('rewrite')
+    before.value = ''; before.dispatchEvent(new Event('change', { bubbles: true }))
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    expect(m.session().cleanup).toBe('')
+    globalThis.localStorage?.removeItem('devx_dictation_cleanup')
+  })
+  it('offers the exact words back until the cleaned up ones are edited', async () => {
+    const m = voice()
+    const editor = byLabel(m.target, 'Message Pi')
+    const dictate = async () => { byLabel(m.target, 'Dictate message').click(); await flush(); m.session().onDone({ text: 'Run the tests.', original: 'um run the the tests' }); await flush() }
+    type(editor, 'Please.')
+    await dictate()
+    expect(editor.value).toBe('Please. Run the tests.')
+    buttonByText(m.target, 'Use my exact words').click(); await flush()
+    expect(editor.value).toBe('Please. um run the the tests')
+    expect(buttonByText(m.target, 'Use my exact words')).toBeFalsy()
+    type(editor, ''); await dictate()
+    type(editor, 'Run some tests.'); await flush()
+    expect(buttonByText(m.target, 'Use my exact words')).toBeFalsy()
+    // Sent: the same words typed later are not the dictated ones.
+    type(editor, ''); await dictate()
+    byLabel(m.target, 'Send').click(); await flush()
+    type(editor, 'Run the tests.'); await flush()
+    expect(buttonByText(m.target, 'Use my exact words')).toBeFalsy()
+  })
+  it('fits the words to the cursor, and puts them there even after another session was open', async () => {
+    const localStorage = fakeStorage()
+    let session
+    const m = render({ dictationEnabled: true, deps: { localStorage, startDictation: callbacks => (session = { ...callbacks, stop: vi.fn(), cancel: vi.fn() }) } })
+    const editor = byLabel(m.target, 'Message Pi')
+    type(editor, 'Update the before release.')
+    editor.dispatchEvent(new Event('focusin', { bubbles: true }))
+    editor.setSelectionRange(10, 10)
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    expect(session.context()).toMatchObject({ before: 'Update the', after: ' before release.' })
+    session.onPhase('recording'); await flush()
+    byLabel(m.target, 'Finish dictation').click()
+    unmount(m.component); mounted = mounted.filter(item => item.component !== m.component)
+    session.onDone({ text: 'session list', original: 'Um, session list.' })
+    const back = render({ deps: { localStorage } })
+    expect(byLabel(back.target, 'Message Pi').value).toBe('Update the session list before release.')
+  })
+  it('says when cleaning up failed', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onDone({ text: 'um yes', unchanged: true }); await flush()
+    expect(byLabel(m.target, 'Message Pi').value).toBe('um yes')
+    expect(m.target.querySelector('[role=alert]').textContent).toContain('words as spoken')
+  })
+  it('neither sends nor adds text to a conversation that changed while recording', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    byLabel(m.target, 'Finish and send').click()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 3, session_id: 'pi-s2' })); await flush()
+    m.session().onDone({ text: 'for the old one' }); await flush()
+    expect(m.posts()).toHaveLength(0)
+    expect(byLabel(m.target, 'Message Pi').value).toBe('')
+    // The words are shown, not lost.
+    expect(m.target.querySelector('[role=alert]').textContent).toContain('for the old one')
+  })
+  it('cannot send directly to a busy Antigravity, but can still dictate', async () => {
+    const m = voice({}, { agent: 'agy', state: 'running', run_id: 'r1', capabilities: { queue: false } })
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    expect(byLabel(m.target, 'Finish and send').disabled).toBe(true)
+    expect(byLabel(m.target, 'Finish dictation').disabled).toBe(false)
+  })
+  it('can put back what a discarded recording heard, until the draft is edited', async () => {
+    const m = voice()
+    const editor = byLabel(m.target, 'Message Pi')
+    const discard = async () => {
+      byLabel(m.target, 'Dictate message').click(); await flush()
+      m.session().onDone({ discarded: 'Run the tests' }); await flush()
+    }
+    type(editor, 'Please'); await discard()
+    expect(editor.value).toBe('Please')
+    expect(byLabel(m.target, 'Last dictation').textContent).toContain('Recording discarded.')
+    buttonByText(m.target, 'Restore text').click(); await flush()
+    expect(editor.value).toBe('Please Run the tests')
+    expect(buttonByText(m.target, 'Restore text')).toBeFalsy()
+    await discard()
+    type(editor, 'Something else'); await flush()
+    expect(buttonByText(m.target, 'Restore text')).toBeFalsy()
+    // Sent and typed again: not offered again.
+    await discard()
+    byLabel(m.target, 'Send').click(); await flush()
+    expect(m.posts()).toHaveLength(1)
+    type(editor, 'Something else'); await flush()
+    expect(byLabel(m.target, 'Last dictation').textContent.trim()).toBe('')
+  })
+  it('does not offer discarded words to another conversation, or old clean up news again', async () => {
+    const m = voice()
+    const last = () => byLabel(m.target, 'Last dictation').textContent.trim()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onDone({ text: 'Yes.', original: 'um yes' }); await flush()
+    expect(last()).toContain('cleaned up')
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onDone(null); await flush()
+    expect(last()).toBe('')
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 3, session_id: 'pi-s2' })); await flush()
+    m.session().onDone({ discarded: 'for the old one' }); await flush()
+    expect(last()).toBe('')
+    expect(m.posts()).toHaveLength(0)
+  })
+  it('tidies with the conversation it was recorded in', async () => {
+    const m = voice({}, { messages: [{ id: 'a1', role: 'assistant', text: 'About Gatepost' }] })
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 3, session_id: 'pi-s2', messages: [{ id: 'b1', role: 'assistant', text: 'About Caddy' }] })); await flush()
+    expect(m.session().context().context).toContain('Gatepost')
+    expect(m.session().context().context).not.toContain('Caddy')
+  })
+  it.each([[false, 'gives up'], [true, 'goes on']])('with the page left while the microphone started, and focus back: %s, it %s', async back => {
+    vi.useFakeTimers()
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(back)
+    try {
+      const m = voice()
+      window.dispatchEvent(Object.assign(new KeyboardEvent('keydown', { code: 'KeyD', key: '∂', altKey: true, cancelable: true }), { getModifierState: () => false })); flushSync()
+      vi.advanceTimersByTime(500); window.dispatchEvent(new Event('blur')); flushSync()
+      expect(m.session().cancel).not.toHaveBeenCalled()
+      m.session().onPhase('recording'); flushSync()
+      vi.advanceTimersByTime(1100); flushSync()
+      expect(m.session().cancel).toHaveBeenCalledTimes(back ? 0 : 1)
+      expect(m.target.textContent.includes('You let go before the microphone was ready')).toBe(!back)
+    } finally { hasFocus.mockRestore(); vi.useRealTimers() }
+  })
+  it('cancels on Escape and shows errors', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })); await flush()
+    expect(m.session().cancel).toHaveBeenCalled()
+    expect(byLabel(m.target, 'Voice dictation')).toBeNull()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onDone({ error: 'No speech detected. Try again.' }); await flush()
+    expect(m.target.querySelector('[role=alert]').textContent).toContain('No speech detected')
+  })
+  it('offers no microphone when dictation is off or the chat is read-only', () => {
+    expect(byLabel(voice({ dictationEnabled: false }).target, 'Dictate message')).toBeNull()
+    expect(byLabel(voice({}, { read_only: true }).target, 'Dictate message')).toBeNull()
+  })
+})
+
 describe('Antigravity ChatView', () => {
-  const capabilities={commands:true,questions:true,queue:false,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
+  const capabilities={commands:true,questions:true,queue:true,queue_edit:true,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
   const catalog={...BINDING,agent_version:'Antigravity 1.6.0',commands:[{name:'mode',description:'Switch agent mode',native:true,source:'devx'}],models:[{provider:'agy',id:'gemini-4-neon-high',name:'Gemini 4 Neon (High)'}],thinking_levels:[]}
   it('labels the agent, answers a permission prompt and hides Pi-only controls',async()=>{
     const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
@@ -123,10 +582,43 @@ describe('Antigravity ChatView', () => {
     allow.click();flushSync()
     buttonByText(target,'Choose').click();await flush()
     expect(fetchFn.calls.find(call=>call.method==='POST').body).toMatchObject({action:'answer',prompt_id:'prompt-one',value:'Allow'})
-    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:3,capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}));await flush()
+  })
+  it('queues or redirects a message while agy works',async()=>{
+    const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    const running={agent:'agy',capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}
+    const sends=()=>fetchFn.calls.filter(call=>call.method==='POST').map(call=>[call.body.text,call.body.delivery])
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:3}));await flush()
     type(byLabel(target,'Message Antigravity'),'follow up')
-    // No follow-up queue for agy: a busy agent offers Stop, never Queue.
-    expect(buttonByText(target,'Queue')).toBeFalsy()
+    const delivery=byLabel(target,'Message delivery')
+    expect(delivery.closest('div').textContent).toContain('While working')
+    buttonByText(target,'Queue').click();await flush()
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:4,queued_followups:[{id:'queued-1',version:1,text:'follow up',status:'queued',image_count:0,text_attachment_count:0}]}));await flush()
+    expect(byLabel(target,'Queued messages').textContent).toContain('until Antigravity is ready')
+    type(byLabel(target,'Message Antigravity'),'change of plan')
+    const select=byLabel(target,'Message delivery')
+    select.value='steer';select.dispatchEvent(new Event('change',{bubbles:true}));flushSync()
+    buttonByText(target,'Redirect').click();await flush()
+    expect(sends()).toEqual([['follow up','followUp'],['change of plan','steer']])
+  })
+  it('offers only what Antigravity accepts while it works, and keeps Resume in view',async()=>{
+    const {target,ES}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
+    const running={agent:'agy',capabilities,model:'agy/gemini-4-neon-high',state:'running',run_id:'run'}
+    ES.instances[0].emit('snapshot',snapshot({...running,revision:3}));await flush()
+    type(byLabel(target,'Message Antigravity'),'/mode plan')
+    expect(target.querySelector('button.composer-send').disabled).toBe(true)
+    expect(target.textContent).toContain('Commands are available when Antigravity is idle')
+    type(byLabel(target,'Message Antigravity'),'change of plan')
+    const select=byLabel(target,'Message delivery')
+    select.value='steer';select.dispatchEvent(new Event('change',{bubbles:true}));flushSync()
+    expect(target.querySelector('button.composer-send').disabled).toBe(false)
+    buttonByText(target,'Stop').click();await flush()
+    expect(target.querySelector('button.composer-send').disabled).toBe(true)
+    const queued=[{id:'queued-1',version:1,text:'later',status:'queued',image_count:0,text_attachment_count:0}]
+    ES.instances[0].emit('snapshot',snapshot({agent:'agy',revision:4,capabilities,state:'idle',queued_followups:queued,queue_paused:true,queue_error:'It was not sent.'}));await flush()
+    const resume=buttonByText(target,'Resume queue')
+    expect(resume.closest('details')).toBeNull()
+    expect(resume.disabled).toBe(false)
+    expect(target.textContent).not.toContain('Check Terminal before repeating')
   })
   it('turns local file links into previews and never into raw file:// hrefs',async()=>{
     const {target,ES}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
@@ -146,8 +638,8 @@ describe('Antigravity ChatView', () => {
     expect(url.pathname).toBe('/api/pi-chat/file')
     expect(Object.fromEntries(url.searchParams)).toEqual({name:'alpha',window:'0',instance:BINDING.instance,path:'/Users/me/w/shot.png'})
     link.click();await flush()
+    await vi.waitFor(() => { expect(document.querySelector('[aria-label="close viewer"]')).toBeTruthy() })
     expect(document.body.textContent).toContain('implementation_plan.md')
-    expect(document.querySelector('[aria-label="close viewer"]')).toBeTruthy()
     // The inline chip opens the reply's whole file set.
     expect(document.body.textContent).toContain('1/2')
     expect(document.querySelector('[aria-label="next artifact"]')).toBeTruthy()
@@ -432,6 +924,44 @@ describe('compact model picker',()=>{
  it('shows provider navigation, selected model rows and effort without issuing commands',async()=>{
   const m=await ready();expect(byLabel(m.target,'Model providers')).toBeTruthy();expect(byLabel(m.target,'Pi version').textContent).toBe('Pi 1.6.1');expect(byLabel(m.target,'Provider Anthropic').querySelector('img')).toBeTruthy();expect(byLabel(m.target,'Model controls').contains(buttonByText(m.target,'Apply'))).toBe(true);expect(byLabel(m.target,'Claude Opus · Anthropic').checked).toBe(true);expect(byLabel(m.target,'Search models')).toBeTruthy();expect(byLabel(m.target,'Thinking level').value).toBe('medium');byLabel(m.target,'Provider OpenAI').click();await flush();expect(byLabel(m.target,'GPT Codex · OpenAI')).toBeTruthy();expect(byLabel(m.target,'Claude Opus · Anthropic')).toBeNull();expect(m.fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(0)
  })
+ it('offers the effort levels of the chosen model, and sets them after switching to it',async()=>{
+  const own=[{...models[0],thinking_levels:['off','low','medium','high']},{...models[1],thinking_levels:['off']},{...models[2],thinking_levels:['medium','xhigh']}]
+  const m=await ready(req=>json(req.path.endsWith('capabilities')?{...BINDING,models:own,commands:[],thinking_levels:['off','low','medium','high']}:{request_id:req.body?.request_id,state:'accepted'}))
+  byLabel(m.target,'Claude Sonnet · Anthropic').click();await flush()
+  expect(byLabel(m.target,'Thinking level')).toBeNull();expect(byLabel(m.target,'Model controls').textContent).toContain('can’t be changed')
+  byLabel(m.target,'Provider OpenAI').click();await flush();byLabel(m.target,'GPT Codex · OpenAI').click();await flush()
+  const select=byLabel(m.target,'Thinking level');expect([...select.options].map(o=>o.value)).toEqual(['medium','xhigh']);expect(select.value).toBe('medium')
+  buttonByText(m.target,'Apply').click();await flush();await flush();await flush()
+  expect(m.fetchFn.calls.filter(c=>c.method==='POST').map(c=>[c.body.action,c.body.model_id||c.body.level])).toEqual([['set_model','codex'],['set_thinking','medium']])
+ })
+ it('keeps the effort while looking at other models',async()=>{
+  const own=[{...models[0],thinking_levels:['off','medium','max']},{...models[1],thinking_levels:['off']},{...models[2],thinking_levels:['off','low']}]
+  const m=await ready(req=>json(req.path.endsWith('capabilities')?{...BINDING,models:own,commands:[],thinking_levels:['off','medium','max']}:{request_id:req.body?.request_id,state:'accepted'}))
+  const select=byLabel(m.target,'Thinking level');select.value='max';select.dispatchEvent(new Event('change',{bubbles:true}));await flush()
+  byLabel(m.target,'Claude Sonnet · Anthropic').click();await flush()
+  byLabel(m.target,'Provider OpenAI').click();await flush();byLabel(m.target,'GPT Codex · OpenAI').click();await flush()
+  expect(byLabel(m.target,'Thinking level').value).toBe('low')
+  byLabel(m.target,'Provider Anthropic').click();await flush();byLabel(m.target,'Claude Opus · Anthropic').click();await flush()
+  expect(byLabel(m.target,'Thinking level').value).toBe('max')
+ })
+ it('leaves the effort to Pi when moving on from a model that has none',async()=>{
+  const own=[{...models[0],thinking_levels:['off']},{...models[1],thinking_levels:['off','low','high']}]
+  const m=render({},req=>json(req.path.endsWith('capabilities')?{...BINDING,models:own,commands:[],thinking_levels:['off']}:{request_id:req.body?.request_id,state:'accepted'}))
+  m.ES.instances[0].emit('snapshot',snapshot({revision:2,model:'anthropic/opus',thinking_level:'off',capabilities:{models:true,thinking:true}}));await flush();byLabel(m.target,'Session settings').click();await flush()
+  byLabel(m.target,'Claude Sonnet · Anthropic').click();await flush()
+  const select=byLabel(m.target,'Thinking level');expect(select.value).toBe('');expect(select.options[0].textContent).toBe('Default')
+  buttonByText(m.target,'Apply').click();await flush();await flush();await flush()
+  expect(m.fetchFn.calls.filter(c=>c.method==='POST').map(c=>c.body.action)).toEqual(['set_model'])
+ })
+ it('offers levels the current model gained since Pi loaded it, and loads it again on apply',async()=>{
+  const own=[{...models[0],thinking_levels:['low','high']}]
+  const m=render({},req=>json(req.path.endsWith('capabilities')?{...BINDING,models:own,commands:[],thinking_levels:['low','high']}:{request_id:req.body?.request_id,state:'accepted'}))
+  m.ES.instances[0].emit('snapshot',snapshot({revision:2,model:'anthropic/opus',thinking_level:'off',capabilities:{models:true,thinking:true}}));await flush();byLabel(m.target,'Session settings').click();await flush()
+  const select=byLabel(m.target,'Thinking level');expect([...select.options].map(o=>o.textContent)).toEqual(['Default','Low','High']);expect(select.value).toBe('')
+  select.value='high';select.dispatchEvent(new Event('change',{bubbles:true}));await flush()
+  buttonByText(m.target,'Apply').click();await flush();await flush();await flush()
+  expect(m.fetchFn.calls.filter(c=>c.method==='POST').map(c=>[c.body.action,c.body.model_id||c.body.level])).toEqual([['set_model','opus'],['set_thinking','high']])
+ })
  it('refreshes the Pi catalog on reopen and finds new Claude and Astra models across providers',async()=>{
   let available=models
   const m=await ready(()=>json({...BINDING,models:available,commands:[],thinking_levels:['medium']}))
@@ -546,4 +1076,275 @@ it('keeps the desktop native image-paste fallback when WebKit omits DOM files',a
   const m=render();await flush();const event=new Event('paste',{bubbles:true,cancelable:true});Object.defineProperty(event,'clipboardData',{value:{files:[],getData:()=>'',types:[]}})
   byLabel(m.target,'Message Pi').dispatchEvent(event);await flush();expect(native).toHaveBeenCalledOnce();expect(m.fetchFn.calls.filter(call=>call.method==='POST')).toHaveLength(0)
  }finally{delete window.__DEVX_DESKTOP;window.removeEventListener('devx:pasteImage',native)}
+})
+
+it('recovers only a matching worker draft with an explicit warning and no automatic send', async () => {
+  const {WorkerClient} = await import('../../pilot/worker.js')
+  const boat = new WorkerClient('Boat~si_one').deps(0)
+  const mac = new WorkerClient('Mac~si_one').deps(0)
+  const {managedPrompts} = await import(/* @vite-ignore */ resolve(here, '../undeliveredPrompt.js'))
+  const key = '~Boat~si_one'
+  managedPrompts.set(key, 'review task', {unconfirmed:true})
+  const other = render({deps:{managed:true, promptKey:mac.promptKey}})
+  const match = render({deps:{managed:true, promptKey:boat.promptKey}})
+  await flush()
+  expect(byLabel(other.target,'Message Pi').value).toBe('')
+  expect(byLabel(match.target,'Message Pi').value).toBe('review task')
+  expect(byLabel(match.target,'dismiss may-already-have-been-sent warning')).toBeTruthy()
+  expect(match.fetchFn.calls.filter(c => c.method==='POST')).toHaveLength(0)
+  expect(managedPrompts.get(key)).toBe('')
+})
+
+it('fetches full tool output lazily when a summarized tool group opens', async () => {
+  const m = render({
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({
+        revision: 2,
+        history_generation: 0,
+        messages: [
+          { id: 'tool:big', role: 'tool', name: 'bash', text: 'preview line', text_omitted: true, text_bytes: 2048 },
+        ],
+      }),
+    },
+  }, req => {
+    if (req.path.startsWith('/api/pi-chat/tool-output')) {
+      return json({
+        instance: BINDING.instance,
+        session_id: BINDING.session_id,
+        history_generation: 0,
+        outputs: { 'tool:big': { text: 'full expanded output body' } },
+      })
+    }
+    return json({ available: true, binding: BINDING, snapshot: snapshot() })
+  })
+  await flush()
+  expect(m.fetchFn.calls.filter(c => c.path.startsWith('/api/pi-chat/tool-output'))).toHaveLength(0)
+  const details = m.target.querySelector('details')
+  details.open = true
+  details.dispatchEvent(new Event('toggle'))
+  await flush()
+  expect(m.fetchFn.calls.filter(c => c.path.startsWith('/api/pi-chat/tool-output'))).toHaveLength(1)
+  expect(m.target.textContent).toContain('full expanded output body')
+  expect(m.target.textContent).toContain('2.0 KB')
+
+  // Search matches text inside loaded full tool output, not just preview.
+  byLabel(m.target, 'Search messages').click()
+  await flush()
+  const search = m.target.querySelector('input[type="search"], input[placeholder*="Search"]')
+  search.value = 'expanded output'
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
+  expect(byLabel(m.target, 'Search loaded history').textContent).toContain('full expanded output body')
+})
+
+it('does not loop retrying a failed tool output while its group stays open', async () => {
+  let toolCalls = 0
+  const m = render({
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({
+        revision: 2,
+        history_generation: 0,
+        messages: [{ id: 'tool:fail', role: 'tool', name: 'bash', text: 'preview', text_omitted: true, text_bytes: 512 }],
+      }),
+    },
+  }, req => {
+    if (req.path.startsWith('/api/pi-chat/tool-output')) {
+      toolCalls++
+      return new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'Content-Type': 'application/json' } })
+    }
+    return json({ available: true, binding: BINDING, snapshot: snapshot() })
+  })
+  await flush()
+  const details = m.target.querySelector('details')
+  details.open = true
+  details.dispatchEvent(new Event('toggle'))
+  await flush()
+  await flush()
+  expect(toolCalls).toBe(1)
+  expect(m.target.textContent).toContain('Retry')
+})
+
+it('does not poll artifacts periodically and refreshes on focus and managed turn completion', async () => {
+  vi.useFakeTimers()
+  try {
+    let artifactCalls = 0
+    const m = render({
+      initialArtifacts: [],
+      deps: {
+        managed: true,
+        listArtifacts: async () => {
+          artifactCalls++
+          return []
+        },
+      },
+      initial: {
+        available: true,
+        binding: BINDING,
+        snapshot: snapshot({ revision: 1, state: 'running', messages: [] }),
+      },
+    })
+    await flush()
+    expect(artifactCalls).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flush()
+    expect(artifactCalls).toBe(0)
+
+    // Focus wakes refresh once.
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(artifactCalls).toBe(1)
+
+    // Managed turn completion (running -> idle) refreshes once.
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 2, state: 'idle', messages: [] }))
+    await flush()
+    expect(artifactCalls).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('refreshes artifacts for direct sessions when the event stream reconnects', async () => {
+  const renderHosted = async (managed) => {
+    let artifactCalls = 0
+    const ES = makeFakeEventSource()
+    const fetchFn = makeFakeFetch(() => json({ request_id: 'req-1', state: 'accepted' }))
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    const component = mount(ChatViewHost, {
+      target,
+      props: {
+        Comp: ChatView,
+        eventsConnected: true,
+        props: {
+          sessionName: 'alpha',
+          windowIndex: 0,
+          initial: { available: true, binding: BINDING, snapshot: snapshot({ revision: 1, state: 'idle', messages: [] }) },
+          initialArtifacts: [],
+          deps: {
+            managed,
+            listArtifacts: async () => {
+              artifactCalls++
+              return []
+            },
+            fetch: fetchFn,
+            EventSource: ES,
+            localStorage: fakeStorage(),
+            sessionStorage: fakeStorage(),
+            uuid: () => 'req-1',
+            logger: { warn() {} },
+          },
+        },
+      },
+    })
+    mounted.push({ component, target, ES, fetchFn })
+    await flush()
+    return { component, getCalls: () => artifactCalls }
+  }
+
+  const direct = await renderHosted(false)
+  expect(direct.getCalls()).toBe(0)
+  direct.component.setConnected(false)
+  await flush()
+  expect(direct.getCalls()).toBe(0)
+  direct.component.setConnected(true)
+  await flush()
+  expect(direct.getCalls()).toBe(1)
+
+  const managed = await renderHosted(true)
+  expect(managed.getCalls()).toBe(0)
+  managed.component.setConnected(false)
+  await flush()
+  managed.component.setConnected(true)
+  await flush()
+  expect(managed.getCalls()).toBe(0)
+})
+
+it('runs a queued managed artifact refresh when turn completion occurs during an active request', async () => {
+  let artifactCalls = 0
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  const m = render({
+    initialArtifacts: [],
+    deps: {
+      managed: true,
+      listArtifacts: async () => {
+        artifactCalls++
+        if (artifactCalls === 1) await firstGate
+        return []
+      },
+    },
+    initial: {
+      available: true,
+      binding: BINDING,
+      snapshot: snapshot({ revision: 1, state: 'running', messages: [] }),
+    },
+  })
+  await flush()
+  // Start a focus-triggered fetch, then finish the turn before it resolves.
+  window.dispatchEvent(new Event('focus'))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  m.ES.instances[0].emit('snapshot', snapshot({ revision: 2, state: 'idle', messages: [] }))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  releaseFirst()
+  await flush()
+  expect(artifactCalls).toBe(2)
+})
+
+it('queues a direct-session artifact refresh when SSE reconnects during an active request', async () => {
+  let artifactCalls = 0
+  let releaseFirst
+  const firstGate = new Promise(resolve => { releaseFirst = resolve })
+  const ES = makeFakeEventSource()
+  const fetchFn = makeFakeFetch(() => json({ request_id: 'req-1', state: 'accepted' }))
+  const target = document.createElement('div')
+  document.body.appendChild(target)
+  const component = mount(ChatViewHost, {
+    target,
+    props: {
+      Comp: ChatView,
+      eventsConnected: false,
+      props: {
+        sessionName: 'alpha',
+        windowIndex: 0,
+        initial: { available: true, binding: BINDING, snapshot: snapshot({ revision: 1, state: 'idle', messages: [] }) },
+        initialArtifacts: [],
+        deps: {
+          managed: false,
+          listArtifacts: async () => {
+            artifactCalls++
+            if (artifactCalls === 1) await firstGate
+            return []
+          },
+          fetch: fetchFn,
+          EventSource: ES,
+          localStorage: fakeStorage(),
+          sessionStorage: fakeStorage(),
+          uuid: () => 'req-1',
+          logger: { warn() {} },
+        },
+      },
+    },
+  })
+  mounted.push({ component, target, ES, fetchFn })
+  await flush()
+  window.dispatchEvent(new Event('focus'))
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  component.setConnected(true)
+  await flush()
+  expect(artifactCalls).toBe(1)
+
+  releaseFirst()
+  await flush()
+  expect(artifactCalls).toBe(2)
 })

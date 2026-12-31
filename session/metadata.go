@@ -49,6 +49,12 @@ type Session struct {
 	DoneReason string `json:"done_reason,omitempty"`
 	// AutoDone is "never" to keep the session out of automatic filing.
 	AutoDone string `json:"auto_done,omitempty"`
+	// AutoResume is "never" to stop DevX continuing the agent when its
+	// provider quota comes back (see quota.go).
+	AutoResume string `json:"auto_resume,omitempty"`
+	// QuotaWaits holds the agent conversations stopped by a provider quota,
+	// by conversation id.
+	QuotaWaits map[string]*QuotaWait `json:"quota_waits,omitempty"`
 	// SnoozedUntil hides the session from the main list until this time. A
 	// question, permission request, error or new turn ends it early.
 	SnoozedUntil time.Time `json:"snoozed_until,omitempty"`
@@ -87,6 +93,9 @@ type Session struct {
 	// It is dropped once used: later launches resume the conversation, which
 	// remembers its own model, including one the owner switched to.
 	StartModel string `json:"start_model,omitempty"`
+	// StartEffort is the effort level chosen with StartModel, and is dropped
+	// with it.
+	StartEffort string `json:"start_effort,omitempty"`
 	// HandoffFrom names the session whose agent wrote the prompt this
 	// session was started with.
 	HandoffFrom string `json:"handoff_from,omitempty"`

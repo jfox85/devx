@@ -546,3 +546,25 @@ func TestUndoDismissPutsTheFlagBackUnlessANewerOneArrived(t *testing.T) {
 		t.Fatal("nothing was dismissed, so nothing should be restored")
 	}
 }
+
+func TestManagedOpeningRequiresMatchingFlagAndInstance(t *testing.T) {
+	seedSession(t, "s1")
+	if err := SetAttention("s1", "Pi done", "manual", AttentionKindTurnFinished); err != nil {
+		t.Fatal(err)
+	}
+	s := reload(t, "s1")
+	ref := SessionRef{Name: s.Name, InstanceID: s.InstanceID}
+	if still, err := ref.AcknowledgeAttention(s.AttentionTime.Add(-time.Second)); err != nil || !still {
+		t.Fatalf("stale open: %v %v", still, err)
+	}
+	wrong := SessionRef{Name: s.Name, InstanceID: "si_000000000000000000000000"}
+	if _, err := wrong.AcknowledgeAttention(s.AttentionTime); err == nil {
+		t.Fatal("accepted wrong instance")
+	}
+	if !reload(t, "s1").AttentionFlag {
+		t.Fatal("cleared another flag")
+	}
+	if still, err := ref.AcknowledgeAttention(s.AttentionTime); err != nil || still {
+		t.Fatalf("matching open: %v %v", still, err)
+	}
+}

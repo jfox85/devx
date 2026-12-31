@@ -57,6 +57,8 @@ type piChatModelInfo struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	SupportsImages bool   `json:"supports_images"`
+	// ThinkingLevels is absent for bridges that only report the current model's.
+	ThinkingLevels []string `json:"thinking_levels,omitempty"`
 }
 type piChatCapabilities struct {
 	AgentVersion      string              `json:"agent_version,omitempty"`
@@ -160,27 +162,33 @@ func validPiChatCommand(c piChatCommand) bool {
 
 // Every expanded read uses the same pane/launch capability as Send. A catalog
 // or history page from a replaced process must not be merged into this chat.
-func piChatReadConnection(w http.ResponseWriter, r *http.Request) (*piChatConnection, bool) {
+func piChatReadConnectionWithSnapshot(w http.ResponseWriter, r *http.Request) (*piChatConnection, piChatSnapshot, bool) {
 	name, window, ok := piChatTarget(w, r)
 	if !ok {
-		return nil, false
+		return nil, piChatSnapshot{}, false
 	}
 	instance := r.URL.Query().Get("instance")
 	if !piChatStableID.MatchString(instance) {
 		writeJSON(w, 400, map[string]string{"error": "valid instance required"})
-		return nil, false
+		return nil, piChatSnapshot{}, false
 	}
 	conn, err := connectPiChat(r.Context(), name, window)
 	if err != nil || conn.registry.Instance != instance {
 		writeJSON(w, 409, map[string]string{"error": "Pi connection changed; reconnect"})
-		return nil, false
+		return nil, piChatSnapshot{}, false
 	}
-	if _, err = conn.snapshot(r.Context()); err != nil {
+	snapshot, err := conn.snapshot(r.Context())
+	if err != nil {
 		writeJSON(w, 409, map[string]string{"error": "Pi is offline"})
-		return nil, false
+		return nil, piChatSnapshot{}, false
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	return conn, true
+	return conn, snapshot, true
+}
+
+func piChatReadConnection(w http.ResponseWriter, r *http.Request) (*piChatConnection, bool) {
+	conn, _, ok := piChatReadConnectionWithSnapshot(w, r)
+	return conn, ok
 }
 func handlePiChatCapabilities(w http.ResponseWriter, r *http.Request) {
 	conn, ok := piChatReadConnection(w, r)
@@ -235,6 +243,9 @@ func handlePiChatHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	if page.Messages == nil {
 		page.Messages = []piChatMessage{}
+	}
+	if query.Get("tool_summary") == "1" {
+		page.Messages = summarizeToolMessageSlice(page.Instance, page.SessionID, page.HistoryGeneration, page.Messages)
 	}
 	writeJSON(w, 200, page)
 }

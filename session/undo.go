@@ -60,8 +60,12 @@ func (a attentionSnapshot) sameFlag(b attentionSnapshot) bool {
 // FileDone files a session as Done, like SetDone, and returns what that
 // replaced: the pin, the snooze and any open flag.
 func FileDone(sessionName string) (UndoState, error) {
+	return SessionRef{Name: sessionName}.FileDone()
+}
+
+func (ref SessionRef) FileDone() (UndoState, error) {
 	var undo UndoState
-	err := updateSessionQuietly(sessionName, func(s *Session) {
+	err := ref.update(func(s *Session) {
 		// A filing that a newer flag or turn overrode shows as open, so it
 		// can be filed again.
 		if !s.EffectiveDoneAt().IsZero() {
@@ -81,8 +85,12 @@ func FileDone(sessionName string) (UndoState, error) {
 // cleared. It does nothing, and reports false, when the session has moved on:
 // reopened, filed again, or flagged since.
 func UndoDone(sessionName string, undo UndoState) (bool, error) {
+	return SessionRef{Name: sessionName}.UndoDone(undo)
+}
+
+func (ref SessionRef) UndoDone(undo UndoState) (bool, error) {
 	restored := false
-	err := updateSessionQuietly(sessionName, func(s *Session) {
+	err := ref.update(func(s *Session) {
 		if !undo.Changed || undo.DoneAt.IsZero() || !s.DoneAt.Equal(undo.DoneAt) || s.AttentionFlag {
 			return
 		}
@@ -101,8 +109,12 @@ func UndoDone(sessionName string, undo UndoState) (bool, error) {
 // DismissAttention clears a session's flag at the owner's request and returns
 // it so the dismissal can be undone. Dismissing is not activity in the session.
 func DismissAttention(sessionName string) (UndoState, error) {
+	return SessionRef{Name: sessionName}.DismissAttention()
+}
+
+func (ref SessionRef) DismissAttention() (UndoState, error) {
 	var undo UndoState
-	err := updateSessionQuietly(sessionName, func(s *Session) {
+	err := ref.update(func(s *Session) {
 		if !s.AttentionFlag {
 			return
 		}
@@ -117,8 +129,12 @@ func DismissAttention(sessionName string) (UndoState, error) {
 // when a newer flag arrived, the agent started another turn, or the session
 // was filed Done in the meantime.
 func UndoDismiss(sessionName string, undo UndoState) (bool, error) {
+	return SessionRef{Name: sessionName}.UndoDismiss(undo)
+}
+
+func (ref SessionRef) UndoDismiss(undo UndoState) (bool, error) {
 	restored := false
-	err := updateSessionQuietly(sessionName, func(s *Session) {
+	err := ref.update(func(s *Session) {
 		// The flag showing now must be what the dismissal left: nothing, or
 		// the review request it uncovered.
 		if !undo.Changed || !undo.Attention.Flag || !snapshotAttention(s).sameFlag(undo.after) ||

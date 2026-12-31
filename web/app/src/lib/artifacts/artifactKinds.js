@@ -15,6 +15,7 @@ export function artifactExt(a) {
 // renderKind classifies how an artifact can be previewed inline.
 export function renderKind(a) {
   if (!a) return 'other'
+  if (a.resource) return a.resource.kind
   const ext = artifactExt(a)
   if (a.type === 'screenshot' || IMAGE_EXTS.includes(ext)) return 'image'
   if (a.type === 'recording' || VIDEO_EXTS.includes(ext)) return 'video'
@@ -46,6 +47,7 @@ export function downloadName(a) {
 export function downloadURL(a) {
   const url = a?.url || ''
   if (!url) return ''
+  if (url.startsWith('blob:')) return url
   return url + (url.includes('?') ? '&' : '?') + 'download=1'
 }
 

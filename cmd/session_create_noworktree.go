@@ -26,6 +26,10 @@ func createNoWorktreeSession(name, projectAlias string, project *config.Project,
 	if err != nil {
 		return err
 	}
+	startEffort, err := resolveStartEffort(config.DefaultAgentName, startModel, effortFlag)
+	if err != nil {
+		return err
+	}
 	info, err := os.Stat(project.Path)
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("project directory %s is not available", project.Path)
@@ -67,6 +71,7 @@ func createNoWorktreeSession(name, projectAlias string, project *config.Project,
 	if err := store.UpdateSession(name, func(s *session.Session) {
 		s.Agent = config.DefaultAgentName
 		s.StartModel = startModel
+		s.StartEffort = startEffort
 	}); err != nil {
 		fmt.Printf("Warning: failed to record session agent: %v\n", err)
 	}

@@ -31,3 +31,13 @@ test('history permits encoded projected tool cursors without admitting query or 
  for(const before of ['entry-a','tool:call_123','tool:call:provider-123','tool:call_123|fc_456.1'])assert.doesNotThrow(()=>validateContainerRequest({...request,path:'/history?limit=50&before='+encodeURIComponent(before)}));
  for(const before of ['../other','tool:../other','tool:call?limit=100','tool:call&limit=100','tool:call#fragment','tool:call%2Fother','tool:call\nother','x'.repeat(257)])assert.throws(()=>validateContainerRequest({...request,path:'/history?limit=50&before='+encodeURIComponent(before)}));
 });
+test('tool-output permits 1 to 25 repeated validated ids including pipe characters',()=>{
+ const request={...base,operation:'request',instance:'launch',session_id:'pi-one',method:'GET'};
+ assert.doesNotThrow(()=>validateContainerRequest({...request,path:'/tool-output?id=tool%3Acall_1&id='+encodeURIComponent('tool:call_123|fc_456.1')}));
+ const maxIDs=Array.from({length:25},(_,i)=>'id=tool%3A'+i).join('&');
+ assert.doesNotThrow(()=>validateContainerRequest({...request,path:'/tool-output?'+maxIDs}));
+ assert.throws(()=>validateContainerRequest({...request,path:'/tool-output'}));
+ assert.throws(()=>validateContainerRequest({...request,path:'/tool-output?'+maxIDs+'&id=tool%3A25'}));
+ assert.throws(()=>validateContainerRequest({...request,path:'/tool-output?id='+encodeURIComponent('../secret')}));
+ assert.throws(()=>validateContainerRequest({...request,path:'/tool-output?id=tool%3A1&extra=1'}));
+});

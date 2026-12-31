@@ -37,10 +37,12 @@ type startSessionRequest struct {
 	Agent   string `json:"agent"`
 	Yolo    bool   `json:"yolo"`
 	Model   string `json:"model"`
+	Effort  string `json:"effort"`
 	// Title names the session instead of the prompt's first words.
 	Title string `json:"title"`
 	// Handoff names the artifact this prompt came from, if any.
 	Handoff *handoffRef `json:"handoff"`
+	startFiles
 }
 
 // First-prompt states reported by GET /api/sessions/start-status.
@@ -58,6 +60,15 @@ type firstPrompt struct {
 	mu      sync.Mutex
 	State   string
 	Message string
+	// Files are where the agent can read the files that came with the prompt.
+	// A prompt handed back to the owner names them.
+	Files []string
+}
+
+func (p *firstPrompt) setFiles(files []string) {
+	p.mu.Lock()
+	p.Files = files
+	p.mu.Unlock()
 }
 
 func (p *firstPrompt) set(state, message string) {
@@ -264,7 +275,7 @@ func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req startSessionRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, startRequestMaxBytes)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
@@ -277,6 +288,10 @@ func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "prompt is too long"})
 		return
 	}
+	if !validPiChatAttachments(piChatCommand{Images: req.Images, Attachments: req.Attachments}) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "an attached file is too large or not a supported type"})
+		return
+	}
 	if !isValidSessionTarget(req.Target) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid session target"})
 		return
@@ -287,7 +302,7 @@ func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) {
+	if !checkStartModel(w, &req.Model, &req.Agent, req.Project) || !checkStartEffort(w, &req.Effort, req.Model, req.Agent) {
 		return
 	}
 	store, err := session.LoadSessions()
@@ -397,7 +412,7 @@ func (s *Server) launchStart(name, title, prompt string, req startSessionRequest
 	// A name DevX picked must be a branch nobody else made: starting an agent
 	// on an existing branch would run it on code the owner never chose. So
 	// must one an agent suggested in a handoff.
-	create := createSessionRequest{Name: name, Project: req.Project, Target: req.Target, Agent: req.Agent, Yolo: req.Yolo, Model: req.Model, NewBranchOnly: derived || req.Handoff != nil}
+	create := createSessionRequest{Name: name, Project: req.Project, Target: req.Target, Agent: req.Agent, Yolo: req.Yolo, Model: req.Model, Effort: req.Effort, NewBranchOnly: derived || req.Handoff != nil}
 	started := startSessionCreateJob(create, title, func(createErr error) {
 		defer s.starts.done()
 		defer activeStarts.Add(-1)
@@ -416,6 +431,13 @@ func (s *Server) launchStart(name, title, prompt string, req startSessionRequest
 			return
 		}
 		s.linkHandoff(req.Handoff, name)
+		if saved, err := req.save(name); err != nil {
+			// The agent still gets the files with the prompt; only a prompt
+			// handed back would miss them, and the page says so.
+			logWebError("prompt-first start: could not save files for %s: %v", name, err)
+		} else {
+			state.setFiles(saved)
+		}
 		s.notifySessionChanged(name)
 		if ctx.Err() != nil {
 			// The server stopped while the session was being created.
@@ -434,7 +456,7 @@ func (s *Server) launchStart(name, title, prompt string, req startSessionRequest
 				s.retitleSession(ctx, name, title, prompt)
 			}
 		}()
-		s.sendFirstPrompt(ctx, name, prompt, state)
+		s.sendFirstPrompt(ctx, name, prompt, req.startFiles, state)
 		s.notifySessionChanged(name)
 	})
 	if !started {
@@ -459,7 +481,11 @@ func handleStartStatus(w http.ResponseWriter, r *http.Request) {
 	p := v.(*firstPrompt)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]string{"name": name, "state": p.State, "message": p.Message})
+	body := map[string]any{"name": name, "state": p.State, "message": p.Message}
+	if len(p.Files) > 0 {
+		body["files"] = p.Files
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // notifySessionChanged asks open browsers to reload their session list.
@@ -475,7 +501,7 @@ func (s *Server) notifySessionChanged(name string) {
 // sendFirstPrompt starts the session's tmux windows, waits for its agent to
 // come up and hands it the prompt. It never sends twice: once delivery is
 // uncertain it stops and leaves the prompt with the owner.
-func (s *Server) sendFirstPrompt(ctx context.Context, name, prompt string, state *firstPrompt) {
+func (s *Server) sendFirstPrompt(ctx context.Context, name, prompt string, files startFiles, state *firstPrompt) {
 	if ctx.Err() != nil {
 		state.set(firstPromptFailed, startStoppedMessage)
 		return
@@ -497,14 +523,22 @@ func (s *Server) sendFirstPrompt(ctx context.Context, name, prompt string, state
 		return
 	}
 	if err := s.terminal.EnsureTmux(name); err != nil {
-		state.set(firstPromptFailed, "The agent could not be started: "+err.Error())
+		state.set(firstPromptFailed, "The agent could not be started: "+err.Error()+". Your prompt is in the composer, ready to send.")
 		return
 	}
 	deadline := time.Now().Add(firstPromptTimeout)
-	noCommands := 0
+	noCommands, noImages := 0, 0
 	history := promptHistory{}
 	for time.Now().Before(deadline) {
-		outcome := tryFirstPrompt(ctx, name, prompt, history)
+		outcome := tryFirstPrompt(ctx, name, prompt, files, history)
+		// The agent may still be loading its model at the first refusal.
+		if outcome == promptImagesRefused {
+			if noImages++; noImages < 3 {
+				outcome = promptNotReady
+			}
+		} else {
+			noImages = 0
+		}
 		// A bridge that answers 404 to a command has no command route. A few
 		// in a row is the answer, not something to keep posting the prompt at.
 		if outcome == promptNoCommands {
@@ -529,6 +563,9 @@ func (s *Server) sendFirstPrompt(ctx context.Context, name, prompt string, state
 		case promptEarlierConversation:
 			state.set(firstPromptManual, "The agent reopened an earlier conversation, so DevX did not send into it. Your prompt is in the composer, ready to send.")
 			return
+		case promptImagesRefused:
+			state.set(firstPromptFailed, "The selected model does not accept images. Your prompt is in the composer; switch the model before sending it.")
+			return
 		case promptNoCommands:
 			state.set(firstPromptManual, "This agent cannot take a prompt from DevX. It is in the composer, ready to send.")
 			return
@@ -551,6 +588,7 @@ const (
 	promptAlreadySent                              // this prompt is already in the chat
 	promptEarlierConversation                      // the chat holds other user messages
 	promptNoCommands                               // the bridge has no command route
+	promptImagesRefused                            // the agent's model takes no images
 )
 
 // tryFirstPrompt looks for an idle agent chat in any of the session's windows
@@ -560,7 +598,7 @@ const (
 // reopened, never the owner sending this prompt just now.
 type promptHistory map[string]map[string]bool
 
-func tryFirstPrompt(ctx context.Context, name, prompt string, history promptHistory) promptAttempt {
+func tryFirstPrompt(ctx context.Context, name, prompt string, files startFiles, history promptHistory) promptAttempt {
 	out, err := execTmuxOutput("list-windows", "-t", "="+name, "-F", "#{window_index}")
 	if err != nil {
 		return promptNotReady
@@ -615,7 +653,7 @@ func tryFirstPrompt(ctx context.Context, name, prompt string, history promptHist
 			cancel()
 			continue
 		}
-		command := piChatCommand{Instance: conn.registry.Instance, SessionID: conn.registry.SessionID, RequestID: newRequestID(), Action: "send", Text: prompt}
+		command := piChatCommand{Instance: conn.registry.Instance, SessionID: conn.registry.SessionID, RequestID: newRequestID(), Action: "send", Text: prompt, Images: files.Images, Attachments: files.Attachments}
 		data, _ := json.Marshal(command)
 		var receipt piChatReceipt
 		status, err := conn.request(reqCtx, "POST", "/commands", data, &receipt)
@@ -628,10 +666,15 @@ func tryFirstPrompt(ctx context.Context, name, prompt string, history promptHist
 		if err != nil || receipt.RequestID != command.RequestID {
 			return promptUncertain
 		}
-		switch settleFirstPrompt(ctx, conn, receipt) {
+		receipt = settleFirstPrompt(ctx, conn, receipt)
+		switch receipt.State {
 		case "accepted":
 			return promptSent
 		case "rejected":
+			// Both chat bridges word it this way.
+			if len(files.Images) > 0 && strings.Contains(receipt.Error, "does not accept images") {
+				return promptImagesRefused
+			}
 			// The agent is still starting or busy. Nothing was queued, so a
 			// later attempt with a new request id is safe.
 			return promptNotReady
@@ -645,11 +688,11 @@ func tryFirstPrompt(ctx context.Context, name, prompt string, history promptHist
 	return promptNotReady
 }
 
-// settleFirstPrompt returns the final state of a sent prompt. The bridge
+// settleFirstPrompt returns the final receipt of a sent prompt. The bridge
 // records a prompt as "unknown" when it hands it to the agent and settles it
 // to "accepted" once the agent has taken it, so an "unknown" answer is looked
 // up again by its request id. The prompt itself is never sent a second time.
-func settleFirstPrompt(ctx context.Context, conn *piChatConnection, receipt piChatReceipt) string {
+func settleFirstPrompt(ctx context.Context, conn *piChatConnection, receipt piChatReceipt) piChatReceipt {
 	deadline := time.Now().Add(firstPromptSettle)
 	for receipt.State == "unknown" && time.Now().Before(deadline) {
 		if !sleepCtx(ctx, firstPromptPoll) {
@@ -664,7 +707,7 @@ func settleFirstPrompt(ctx context.Context, conn *piChatConnection, receipt piCh
 		}
 		receipt = latest
 	}
-	return receipt.State
+	return receipt
 }
 
 func newRequestID() string {

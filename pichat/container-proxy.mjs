@@ -26,8 +26,13 @@ export function validateContainerRequest(r){
   if(u.searchParams.get('instance')!==r.instance||u.searchParams.get('session_id')!==r.session_id||!/^[A-Za-z0-9:._-]{1,256}$/.test(u.searchParams.get('message_id')??'')||!/^\d+$/.test(u.searchParams.get('history_generation')??'')||!Number.isSafeInteger(Number(u.searchParams.get('history_generation')))||! /^[0-7]$/.test(u.searchParams.get('index')??''))throw Error('Invalid image target');
  }
  else if(u.pathname==='/commands'){keys=['request_id'];if(!UUID.test(u.searchParams.get('request_id')??''))throw Error('Invalid receipt')}
+ else if(u.pathname==='/tool-output'){
+  keys=['id'];
+  const ids=u.searchParams.getAll('id');
+  if(!ids.length||ids.length>25||ids.some(id=>!HISTORY_CURSOR.test(id)))throw Error('Invalid tool output target');
+ }
  else throw Error('Invalid route');
- for(const key of u.searchParams.keys())if(!keys.includes(key)||u.searchParams.getAll(key).length!==1)throw Error('Invalid query');
+ for(const key of u.searchParams.keys())if(!keys.includes(key)||(u.pathname!=='/tool-output'&&u.searchParams.getAll(key).length!==1))throw Error('Invalid query');
 }
 export function readPrivateRegistry(root,pane){
  if(!/^%\d+$/.test(pane))throw Error('Invalid pane');

@@ -1,16 +1,12 @@
 <script>
  import { onDestroy } from 'svelte'
+ import { writable } from 'svelte/store'
  import ArtifactThumbnail from './ArtifactThumbnail.svelte'
- import ArtifactViewer from './ArtifactViewer.svelte'
  import {libraryLinks,libraryFile} from './libraryLinks.js'
  export let text=''
- export let closeNonce=0
- let previousCloseNonce=closeNonce
- $: if(closeNonce!==previousCloseNonce){previousCloseNonce=closeNonce;viewer=null}
- export let onViewerOpened=()=>{}
- export let onViewerClosed=()=>{}
+ export let onOpen
  const controller=new AbortController()
- let entries=[],files=[],errors={},loading={},viewer=null,destroyed=false
+ let entries=[],files=[],errors={},loading={},destroyed=false
  $: entries=libraryLinks(text)
  $: resolve(entries)
  async function resolve(list){
@@ -21,11 +17,13 @@
    catch(e){if(!destroyed)errors={...errors,[item.id]:e.message}}
   }
  }
- $: ordered=entries.map(e=>files.find(f=>f.id===e.id)).filter(Boolean)
- function close(){viewer=null;onViewerClosed()}
- function show(id){viewer=id;onViewerOpened()}
+ // One store per gallery: late metadata updates only its own viewer. ChatView
+ // retains the last list even when the originating message leaves the transcript.
+ const gallery = writable([])
+ $: gallery.set(entries.map(e=>files.find(f=>f.id===e.id)).filter(Boolean))
+ function show(id){onOpen(gallery,id)}
  function retry(id){delete errors[id];delete loading[id];errors={...errors};loading={...loading};resolve(entries)}
- onDestroy(()=>{destroyed=true;controller.abort();if(viewer)onViewerClosed()})
+ onDestroy(()=>{destroyed=true;controller.abort()})
 </script>
 {#if entries.length}
  <section class="library-files" aria-label="Agent Library files">
@@ -39,7 +37,6 @@
   </div>
  </section>
 {/if}
-{#if viewer}<ArtifactViewer items={ordered} startID={viewer} onClose={close}/>{/if}
 <style>
  .library-files{margin-top:12px;max-width:100%}.library-heading{font-size:12px;font-weight:600;color:#b6c2d4;margin-bottom:8px}.library-heading span{font-weight:400;color:#78869b;margin-left:8px}.library-strip{display:flex;gap:10px;overflow-x:auto;padding-bottom:5px}.library-card{flex:0 0 156px;min-width:0;border:1px solid #ffffff16;background:#101824;border-radius:12px;padding:7px;text-align:left;color:#dbe4f2}.library-card>span{display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:7px 2px 2px}.library-card:hover{border-color:#67e8f9}.library-pending{min-height:116px;display:flex;flex-direction:column;gap:8px}.library-pending small,.library-pending a{font-size:11px;color:#a5b6cb}.library-pending a{color:#67e8f9;min-height:32px}
 .library-pending button,.library-pending a{display:inline-flex;align-items:center;min-height:44px;padding:4px}.library-card:focus-visible,.library-pending button:focus-visible,.library-pending a:focus-visible{outline:2px solid #67e8f9;outline-offset:2px}</style>

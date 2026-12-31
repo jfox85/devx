@@ -1,0 +1,22 @@
+[Unit]
+Description=DevX private Boat leases
+After=network-online.target
+[Service]
+User=devx-boat
+Group=devx-boat
+WorkingDirectory=/var/lib/devx-boat
+StateDirectory=devx-boat
+StateDirectoryMode=0700
+RuntimeDirectory=devx-boat
+RuntimeDirectoryMode=0750
+Environment=BOAT_NO_UPDATE=1 PATH=/opt/devx-boat:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /opt/devx-boat/broker.py
+Restart=on-failure
+RestartSec=4
+ProtectHome=true
+ProtectSystem=strict
+PrivateTmp=true
+NoNewPrivileges=yes
+UMask=0077
+[Install]
+WantedBy=multi-user.target

@@ -40,7 +40,8 @@ var upgrader = websocket.Upgrader{
 		}
 		return false
 	},
-	Subprotocols: []string{"tty"},
+	Subprotocols:      []string{"tty"},
+	EnableCompression: true,
 }
 
 // proxyWebSocket proxies a WebSocket connection to a backend ttyd instance at
@@ -116,6 +117,7 @@ func proxyWebSocket(w http.ResponseWriter, r *http.Request, backendPort int, wsP
 				return
 			}
 			// SetWriteDeadline errors are non-fatal; a subsequent write will fail and propagate.
+			clientConn.EnableWriteCompression(len(msg) >= 64)
 			_ = clientConn.SetWriteDeadline(time.Now().Add(wsWriteDeadline))
 			if err := clientConn.WriteMessage(mt, msg); err != nil {
 				errc <- err
@@ -205,7 +207,7 @@ func injectTerminalResponse(resp *http.Response, attempt string) error {
 	return nil
 }
 
-const terminalHeadAddons = `<link rel="stylesheet" href="/nerd-font.css">
+const terminalHeadAddons = `<link rel="stylesheet" href="/nerd-font.css?v=2">
 <style>
 html, body {
   height: 100%;
