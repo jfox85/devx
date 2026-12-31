@@ -139,6 +139,12 @@ go run . web --worker-config "$HOME/.config/devx-worker.json"
   features. If a manager goes away, local Web and CLI sessions continue.
   Existing directory entries become offline after 90 seconds and lose
   their links. Stopping a reporter does not erase saved summaries.
+- To clear old entries in local Web, use the trash button on an offline
+  session, or **Remove from list** above the list for all offline Boat
+  sessions. This is saved on that machine in `~/.config/devx/ui-state.json`.
+  It does not delete a VM, its snapshot or the manager's record. A session
+  returns to the list if its worker reports again, for example after a
+  paused VM is resumed.
 
 ### What the worker sends
 
