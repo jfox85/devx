@@ -40,6 +40,16 @@ describe('createDraftStore', () => {
     expect(createDraftStore({ storage }).get('pi-a')).toBe('')
   })
 
+  it('sees what another store added to a draft it has read, but keeps its own unsaved text', () => {
+    const storage = fakeStorage()
+    const open = createDraftStore({ storage, debounceMs: 100 }), other = createDraftStore({ storage })
+    expect(open.get('pi-a')).toBe('')
+    other.set('pi-a', 'dictated'); other.flush()
+    expect(open.get('pi-a')).toBe('dictated')
+    open.set('pi-a', 'dictated and typed')
+    expect(open.get('pi-a')).toBe('dictated and typed')
+  })
+
   it('degrades to memory when storage throws', () => {
     const storage = { getItem() { throw new Error('nope') }, setItem() { throw new Error('nope') }, removeItem() { throw new Error('nope') } }
     const drafts = createDraftStore({ storage, debounceMs: 0, logger: { warn() {} } })

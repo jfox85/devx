@@ -443,8 +443,21 @@ type idemRecord struct {
 	CreatedAt       time.Time `json:"created_at"`
 	// Model is the validated model of a start/send ("" = none requested).
 	Model string `json:"model,omitempty"`
+	// RequestedModel is the model as the caller named it, when routing gave
+	// it another name, so a retry with the same words is recognised.
+	RequestedModel string `json:"requested_model,omitempty"`
+	// Harness a start was routed to ("" = Pi), and the note about it.
+	Harness string `json:"harness,omitempty"`
+	Note    string `json:"note,omitempty"`
 	// Warnings of a start, kept so a replay can repeat them.
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+// sameModel reports whether a retry names the recorded model, in the
+// caller's own words or in the canonical form.
+func (r *idemRecord) sameModel(requested string) bool {
+	requested = strings.TrimSpace(requested)
+	return sameModelRequest(requested, r.Model) || (requested != "" && strings.EqualFold(requested, r.RequestedModel))
 }
 
 func (s *Store) idemPath(keyHash string) string {

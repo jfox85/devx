@@ -2,13 +2,15 @@
 
 **Develop multiple features in parallel with instant switching and zero port conflicts.**
 
-devx is a terminal-based development environment manager that makes it trivial to work on multiple features simultaneously. Each session gets its own git worktree, unique ports, HTTPS hostnames via Caddy, and tmux session—all managed through an interactive TUI or CLI.
+devx is a terminal-based development environment manager that makes it trivial to work on multiple features simultaneously. Each session gets its own git worktree, unique ports, HTTP hostnames via Caddy, and tmux session—all managed through an interactive TUI or CLI.
 
 Browse all your sessions at a glance, see their real-time status, and switch between them instantly. No more stashing changes, juggling ports, or losing context. Just lightweight, isolated environments that spin up in seconds.
 
 Built on battle-tested open tools (tmuxp, Caddy, direnv) with powerful configuration options—use the defaults or customize every detail.
 
 ![devx TUI demo](screenshots/tui-final.gif)
+
+DevX works on a single host without a central service. With the optional [session directory](docs/session-directory.md), DevX Web can show sessions from several machines in the same list. Filter by location or open a session on its own worker.
 
 ## Features
 
@@ -21,12 +23,12 @@ Built on battle-tested open tools (tmuxp, Caddy, direnv) with powerful configura
 ### Parallel Development
 - **Git Worktrees**: Each session is an isolated worktree with its own branch
 - **Zero Port Conflicts**: Automatic unique port allocation per session
-- **HTTPS Hostnames**: Caddy integration gives each service a `.localhost` domain (e.g., `https://my-feature-api.localhost`)
+- **HTTP Hostnames**: Caddy integration gives each service a `.localhost` domain (e.g., `http://my-feature-api.localhost`)
 - **Environment Variables**: Auto-generated `.envrc` files with ports and hostnames for each session
 
 ### Developer Experience
 - **tmux Integration**: Pre-configured sessions with customizable layouts via tmuxp templates
-- **Editor Integration**: Auto-launch Cursor, VS Code, or any editor when creating/attaching to sessions
+- **Editor Integration**: Press **e** in the TUI to open the selected session in your editor
 - **Bootstrap Files**: Copy setup files (`.env.example`, scripts) into each new worktree automatically
 - **Cleanup Commands**: Run teardown scripts (Docker cleanup, database drops) when removing sessions
 
@@ -53,7 +55,7 @@ release; they do not install unreleased changes from `main`.
 
 ### Core worktrees
 - **Git**: For worktree management
-- **Go 1.23+**: For building the tool (Go 1.26.9+ recommended; older toolchains compile in known standard-library vulnerabilities)
+- **Go 1.25+**: For building the tool (Go 1.26.9+ recommended; older toolchains compile in known standard-library vulnerabilities)
 
 ### Optional features
 - **tmux and tmuxp**: Required for persistent terminal sessions, but optional for
@@ -78,7 +80,7 @@ brew tap jfox85/homebrew-devx
 brew install devx
 ```
 
-### go install (requires Go 1.23+; Go 1.26.9+ recommended)
+### go install (requires Go 1.25+; Go 1.26.9+ recommended)
 
 ```bash
 go install github.com/jfox85/devx@latest
@@ -180,7 +182,7 @@ automatically; it is also kept as `DevX.app.previous`.
    - Generate `.envrc` with environment variables
    - Generate `.tmuxp.yaml` with session configuration
    - Launch a tmux session (if tmux/tmuxp available)
-   - Create HTTPS routes via Caddy (if enabled and available)
+   - Create HTTP routes via Caddy (if enabled and available)
 
 ## Configuration
 
@@ -198,7 +200,6 @@ cp ~/.config/devx/config.yaml .devx/config.yaml
 
 **Project-level files:**
 - `.devx/config.yaml` - Project-specific configuration
-- `.devx/sessions.json` - Project-specific sessions (isolated from global)
 - `.devx/session.yaml.tmpl` - Project-specific tmux template
 
 **Configuration Discovery:**
@@ -207,8 +208,9 @@ devx walks up the directory tree looking for a `.devx` directory, starting from 
 **Benefits:**
 - Team projects can share consistent devx configuration
 - Different projects can have different port configurations
-- Project sessions are isolated from global sessions
 - Custom tmux templates per project
+
+All projects share `~/.config/devx/sessions.json`. **`devx session clear` applies to all listed projects.** It archives retained artifacts, skips project cleanup scripts and syncs routes after the batch. External and locked worktrees require individual attention. Failed sessions stay registered. `--force` skips confirmation only. Use `devx session rm NAME` for individual removal.
 
 ### Global Configuration
 
@@ -253,20 +255,15 @@ devx config set disable_caddy true
 devx config set editor "cursor"
 devx config set editor "code"  # VS Code
 devx config set editor "nvim"  # Neovim
-
-# Configure bootstrap files (copy from project root to each new worktree)
-devx config set bootstrap_files ".env.example,scripts/setup.sh,config/local.json"
-# or with JSON array
-devx config set bootstrap_files '["docker-compose.local.yml", "scripts/init.sh"]'
-
-# Configure cleanup command (runs when removing sessions)
-devx config set cleanup_command "scripts/teardown.sh"
-devx config set cleanup_command "docker-compose -f docker-compose.local.yml down"
 ```
+
+Set [bootstrap files](#bootstrap-files) and the [cleanup command](#cleanup-command)
+in YAML. The `config set` command accepts only `basedomain`, `caddy_api`,
+`tmuxp_template`, `ports`, `disable_caddy` and `editor`.
 
 ### Environment Variable Overrides
 
-Any configuration value can be overridden with environment variables using the `DEVX_` prefix:
+Use the `DEVX_` prefix to override ordinary settings. Owner-only settings, such as agent launch policy, come from the owner config file.
 
 ```bash
 DEVX_BASEDOMAIN=custom.local devx config view
@@ -339,9 +336,15 @@ reopens the worktree's latest agy conversation, history included. Only one proce
 owns the conversation at a time: press `t` in the pane to switch to the agy
 terminal UI on the same conversation, and quit it to return to Chat. Press `q` to
 quit. Chat needs Node.js on PATH. It works for host sessions only; container
-sessions run the agy terminal UI instead. Pi-only features (follow-up queue,
-thinking-level picker, subagents panel) are hidden for agy. Choose the model's
-effort level by picking a High, Medium or Low model.
+sessions run the agy terminal UI instead. While agy works, pick what a new message
+does: **Queue follow-up** holds it until the turn ends (you can edit or remove it
+under Queued messages), and **Redirect now** hands it to agy mid-turn. A tool
+call already under way still finishes, and agy may start one more before it reacts. Stop, a failed turn or a restart pauses the
+queue; press Resume queue to go on. Pi-only features (thinking-level picker,
+subagents panel) are hidden for agy. Choose the model's
+effort level by picking a High, Medium or Low model. To switch models, click the
+model name at the top of the chat; it lists everything `agy models` does, Claude
+models included. The chat keeps that model when it is reopened.
 
 Local file links in chat replies (agy writes `[plan.md](file:///…)`) open in the
 chat's file viewer and show as preview cards under the reply, alongside DevX
@@ -364,6 +367,7 @@ Useful user-global config (`~/.config/devx/config.yaml`; executable Gatepost com
 
 ```yaml
 web_secret_token: "..."              # required for `devx web`
+dictation_api_key: "sk-..."          # optional OpenAI key: voice dictation in web Chat
 gatepost:
   agent_image: gatepost-pi-agent:latest
   # Prefer packaged commands when available:
@@ -486,13 +490,8 @@ agent_responder:
 
 #### Attach to Session
 ```bash
-# Attach to existing session (launches tmux and editor)
+# Attach to the session, recreating its tmux environment if needed
 devx session attach my-feature
-
-# This will:
-# - Attach to the tmux session if it exists
-# - Launch editor if configured and not running
-# - Relaunch editor if it was closed
 ```
 
 #### Recover After a Crash or Reboot
@@ -530,8 +529,7 @@ devx session rm my-feature
 
 # This removes:
 # - tmux session
-# - Editor processes
-# - Caddy HTTPS routes  
+# - Caddy HTTP routes
 # - Git worktree
 # - Session metadata
 ```
@@ -590,6 +588,10 @@ devx session snooze my-feature --for 2h
 devx session snooze my-feature --until 2026-01-05T09:00:00-08:00
 devx session snooze my-feature --wake
 
+# Show, or turn off, continuing by itself when the agent's provider quota comes back
+devx session auto-resume my-feature
+devx session auto-resume my-feature off
+
 # Block until agents stop working; the exit code says how (0 finished, 2 blocked, 3 failed, 4 never started, 124 timed out)
 devx session wait worker-1 worker-2 --timeout 20m
 # Right after sending a prompt: wait for the new turn, ignoring what the last one left behind
@@ -619,12 +621,29 @@ on the session's row (or **review and start** on the artifact) opens the start
 box filled in; change anything, then start. The new session records where the
 prompt came from, and the handoff can be started again with another model.
 
-The start box shows the prompt, project, agent and model (Pi's enabled models;
-`devx session create --model` does the same). Until you pick a project yourself, it
+The start box shows the prompt, project, agent and model (Pi's enabled models, or
+your agy account's models for Antigravity host sessions; `devx session create
+--model` does the same). Until you pick a project yourself, it
 follows a single project named in the prompt (by alias or display name; links and
 paths don't count) and otherwise stays on the last one used. Session type, branch name and
 permission prompts are under **advanced**. The model applies to the first
 launch; after that the conversation keeps whatever model it is on.
+
+For Pi, the model picker also sets the **Effort**, offering only the levels the
+chosen model supports (`devx session create --model <provider/model> --effort
+high` does the same). The default comes from `modelThinkingLevels` or
+`defaultThinkingLevel` in Pi's `settings.json`. In an open chat, change it by
+clicking the model name. A model that Pi's `models.json` declares with
+`"reasoning": false` has no effort to change, and Pi sends none.
+
+Paste or drop images and text files in the start box, or add them with **+**,
+to send them with the first prompt. (In the desktop app only images can be
+dropped; add text files with **+**.) The limits are those of an open Pi chat: up to four images
+(PNG, JPEG, GIF, WebP; 1 MiB each, 2 MiB in total) and four text files (64 KiB
+each, 128 KiB in total). If DevX can't send the prompt itself (Claude or Codex,
+for example), the prompt waiting in the composer lists the paths of the saved
+files (except in Docker sessions, which can't read them; DevX asks you to add
+them again). They are kept in `~/.devx/uploads/<session>` until the session is removed.
 
 A session whose worktree folder was deleted (after a merge, say) can't open a
 terminal. `devx session prune --missing` removes those that have nothing left
@@ -646,6 +665,29 @@ repository its sessions are left alone that run. The web sidebar shows why a ses
 button that reopens it and keeps it out of automatic filing. With `auto_done:
 on` in the config, `devx web` runs this every six hours (`dry-run` only logs
 what it would file).
+
+When a Pi or Antigravity chat stops because its provider's quota ran out,
+`devx web` reads the reset time from the error, waits until a minute after it
+and sends the agent "Please continue". The sidebar shows the time, with a
+button to leave that session stopped (`devx session auto-resume <name> off`
+does the same). `auto_resume: off` in your own config turns it off everywhere.
+DevX sends one message per error. If the error names no reset time it tries
+after 15 minutes and doubles the wait each time; after five tries in a row
+that hit the limit again it stops and flags the session. Messages you had
+queued wait too: DevX resumes the queue instead of sending its own message,
+unless you sent something else first; then the queue is yours to resume. It
+does not continue a session that is filed Done, has moved on since the error,
+has a queue you paused or a draft in Pi's terminal, or whose quota came back
+more than 12 hours ago. An agent started before this version needs its chat
+connection updated for the queue to wait, and Pi for its errors to be
+recognised at all: `devx web` updates an idle Pi by itself, except in
+containers; restart `devx agy chat`. An `agy` chat that restarts before DevX
+has seen its error (it looks every minute) stays stopped. A container's chat is
+looked at only while its session is flagged with an error, so a plain Docker
+session usually is not continued. Errors that ask for payment are left to
+you, and so are agents without a DevX chat to send to: the `agy` terminal UI
+and agents managed through `devx mcp pi`. `devx web` has to be running and the
+Mac awake; a resume that came due in the meantime is sent when they are back.
 
 `done_command` in your own config file (`~/.config/devx/config.yaml`, or
 `done_commands: {<project alias>: ...}` for one project) runs in the worktree
@@ -690,16 +732,10 @@ permission or a question reads as `finished`.
 
 Automatically copy files from your project root to each new worktree. Perfect for config files, setup scripts, and environment templates that you need but don't want to commit to the repository.
 
-**Configure bootstrap files:**
-```bash
-# Add files to copy
-devx config set bootstrap_files ".env.example,scripts/setup.sh,docker-compose.local.yml"
+Add a list to `.devx/config.yaml` or `~/.config/devx/config.yaml`.
+The project list takes precedence. Run `devx config get bootstrap_files`
+in the project to inspect the configured value.
 
-# View current bootstrap files
-devx config get bootstrap_files
-```
-
-**Example bootstrap_files configuration:**
 ```yaml
 bootstrap_files:
   - .env.example          # Environment template
@@ -718,7 +754,7 @@ bootstrap_files:
 - Security: Prevents directory traversal (e.g., `../../../etc/passwd`)
 
 **Common use cases:**
-- Environment variable templates (`.env.example` → `.env`)
+- Environment variable templates such as `.env.example`
 - Local development configuration files
 - Setup and initialization scripts
 - IDE/editor configuration
@@ -808,69 +844,31 @@ Starting agents requires `pi_mcp.allowed_projects` in the config. Set it to
 
 ### Cleanup Command
 
-Automatically run cleanup commands when removing sessions. Perfect for tearing down Docker containers, databases, external services, or any infrastructure that needs cleanup.
+Set `cleanup_command` in the applicable `config.yaml` to run a shell command
+when removing a worktree. For example, to run a teardown script if present,
+use the following setting.
 
-**Configure cleanup command:**
-```bash
-# Set cleanup command
-devx config set cleanup_command "scripts/teardown.sh"
-
-# View current cleanup command
-devx config get cleanup_command
+```yaml
+cleanup_command: 'if [ -f scripts/teardown.sh ]; then sh scripts/teardown.sh; fi'
 ```
 
-**Example cleanup commands:**
-```bash
-# Docker cleanup
-devx config set cleanup_command "docker-compose -f docker-compose.local.yml down"
+Run `devx config get cleanup_command` to inspect the configured value.
 
-# Custom script
-devx config set cleanup_command "scripts/cleanup.sh"
+**Environment variables for a host worktree**
 
-# Multiple commands (using shell)
-devx config set cleanup_command "npm run cleanup && docker system prune -f"
-
-# Conditional cleanup
-devx config set cleanup_command "[ -f docker-compose.local.yml ] && docker-compose -f docker-compose.local.yml down || true"
-```
-
-**Environment variables available to cleanup command:**
 - `SESSION_NAME` - The session name (e.g., `my-feature`)
 - `WORKTREE_PATH` - Full path to the worktree directory
 - `SESSION_BRANCH` - The git branch name
 - `UI_PORT`, `API_PORT`, etc. - All configured service ports
 - `UI_HOST`, `API_HOST`, etc. - All configured service hostnames (if Caddy is enabled)
 
-**Example cleanup script:**
-```bash
-#!/bin/bash
-# scripts/teardown.sh
-
-echo "Cleaning up session: $SESSION_NAME"
-
-# Stop any running containers for this session
-docker stop "${SESSION_NAME}-db" 2>/dev/null || true
-docker rm "${SESSION_NAME}-db" 2>/dev/null || true
-
-# Clean up any test databases
-psql -c "DROP DATABASE IF EXISTS test_${SESSION_NAME}" 2>/dev/null || true
-
-# Remove any temporary files
-rm -rf "/tmp/${SESSION_NAME}-*"
-
-# Log cleanup
-echo "$(date): Cleaned up session $SESSION_NAME" >> ~/.devx-cleanup.log
-
-echo "Cleanup completed for session: $SESSION_NAME"
-```
-
-**Cleanup command behavior:**
-- Runs from the worktree directory (`cd` to session path)
-- Has access to all session environment variables
-- Executed through shell (`sh -c`) for complex commands
-- 30-second timeout to prevent hanging
-- Warnings shown for failures but don't stop session removal
-- Runs after Caddy routes are removed but before git worktree removal
+For a host worktree, DevX runs the command with `sh -c` in the worktree
+after archiving retained artifacts and before deleting the worktree and
+syncing routes. The host command has a 30-second timeout. DevX skips it
+for local-only sessions, sessions without a worktree and missing directories.
+For container worktrees, the command runs inside the container before shutdown.
+Bulk removal with `devx session clear` skips cleanup commands across all projects.
+Command failures produce a warning and removal continues.
 
 **Common use cases:**
 - Stop and remove Docker containers
@@ -920,11 +918,11 @@ export API_PORT=52816
 export DATABASE_PORT=52817
 export CACHE_PORT=52818
 
-# HTTPS hostnames (when Caddy is enabled)
-export UI_HOST=https://my-feature-ui.localhost
-export API_HOST=https://my-feature-api.localhost
-export DATABASE_HOST=https://my-feature-database.localhost
-export CACHE_HOST=https://my-feature-cache.localhost
+# HTTP hostnames (when Caddy is enabled)
+export UI_HOST=http://my-feature-ui.localhost
+export API_HOST=http://my-feature-api.localhost
+export DATABASE_HOST=http://my-feature-database.localhost
+export CACHE_HOST=http://my-feature-cache.localhost
 
 export SESSION_NAME=my-feature
 ```
@@ -938,7 +936,15 @@ Each session creates a tmux session with three windows:
 - **frontend**: For running frontend development server
 
 #### Custom tmux Templates
-Customize your tmux layout by editing `~/.config/devx/session.yaml.tmpl`:
+DevX first checks the selected project's `.devx/session.yaml.tmpl`. It then tries `DEVX_TMUXP_TEMPLATE`, the project's `tmuxp_template` setting or the global setting, in that order of preference. Relative paths resolve from the selected project root. If the chosen file is missing, DevX falls back to the standard global file and then the built-in layout.
+
+The built-in layout and new `devx config init` templates export local
+`*_HOST` URLs in the backend and frontend windows. Existing templates stay
+unchanged. To update a custom template, use `localRouteURL` for each
+hostname in `.Routes`. It adds `http://` to bare Caddy hostnames and
+preserves explicit HTTP and HTTPS URLs.
+
+You can use this layout in `~/.config/devx/session.yaml.tmpl`.
 
 ```yaml
 session_name: {{.Name}}
@@ -956,7 +962,8 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{$name}}={{$port}}{{end}}
+      - export {{toPortVar $name}}={{$port}}{{end}}{{range $name, $hostname := .Routes}}
+      - export {{toHostVar $name}}={{localRouteURL $hostname}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
       - echo "Backend running on port $API_PORT"
@@ -966,10 +973,11 @@ windows:
     layout: tiled
     shell_command_before:
       - cd {{.Path}}{{range $name, $port := .Ports}}
-      - export {{$name}}={{$port}}{{end}}
+      - export {{toPortVar $name}}={{$port}}{{end}}{{range $name, $hostname := .Routes}}
+      - export {{toHostVar $name}}={{localRouteURL $hostname}}{{end}}
       - export SESSION_NAME={{.Name}}
     panes:
-      - echo "Frontend running on port $WEB_PORT"
+      - echo "Frontend running on port $UI_PORT"
       - npm run start  # or your frontend start command
 ```
 
@@ -995,9 +1003,13 @@ echo $API_PORT  # Shows allocated port number
 echo $SESSION_NAME  # Shows "my-feature"
 ```
 
-### Caddy HTTPS Integration
+### Caddy HTTP Integration
 
-devx can automatically create HTTPS routes through [Caddy](https://caddyserver.com/) for your development services.
+DevX routes local services through [Caddy](https://caddyserver.com/) over
+HTTP on port 80. The examples below omit the optional project prefix.
+For a project with alias `shop`, the API for session `cart` uses
+`http://shop-cart-api.localhost`. A configured Cloudflare tunnel supplies
+a separate HTTPS address in `API_EXTERNAL_HOST`.
 
 #### Caddy Health Check and Route Management
 
@@ -1034,10 +1046,10 @@ export UI_PORT=3000
 export API_PORT=3001
 export DATABASE_PORT=5432
 
-# HTTPS hostnames
-export UI_HOST=https://my-session-ui.localhost
-export API_HOST=https://my-session-api.localhost
-export DATABASE_HOST=https://my-session-database.localhost
+# HTTP hostnames
+export UI_HOST=http://my-session-ui.localhost
+export API_HOST=http://my-session-api.localhost
+export DATABASE_HOST=http://my-session-database.localhost
 
 export SESSION_NAME=my-session
 ```
@@ -1057,19 +1069,16 @@ requests.get(f"{os.environ['API_HOST']}/data")
 
 #### Setup Caddy
 
+Use a dedicated Caddy instance for DevX. With routing enabled, `--fix` writes
+the generated configuration and attempts to reload it on the running server.
+
 ```bash
 # Install Caddy
 brew install caddy
 
-# Option 1: Use the provided helper scripts
-~/.config/devx/caddy-start.sh  # Start Caddy in background
-~/.config/devx/caddy-stop.sh   # Stop Caddy
-
-# Option 2: Start Caddy manually with admin API
-caddy run --config /dev/null --adapter caddyfile
-
-# Option 3: Use the devx Caddyfile
-caddy run --config ~/.config/devx/Caddyfile
+# Generate the DevX configuration, then run Caddy in the foreground
+devx caddy check --fix
+caddy run --config ~/.config/devx/caddy-config.json
 ```
 
 **Verify Caddy is running:**
@@ -1080,18 +1089,18 @@ curl http://localhost:2019/config/
 #### Automatic Route Creation
 
 When you create a session, devx automatically:
-- Creates HTTPS routes for each service port
+- Creates HTTP routes for each service port
 - Maps ports to logical service names
-- Provides secure .localhost domain access
+- Provides local access through `.localhost` hostnames
 
 ```bash
 # Create session (with Caddy running)
 devx session create my-feature
 
 # This creates routes like:
-# https://my-feature-ui.localhost -> 127.0.0.1:3000
-# https://my-feature-api.localhost -> 127.0.0.1:3001
-# https://my-feature-db.localhost -> 127.0.0.1:5432
+# http://my-feature-ui.localhost -> 127.0.0.1:3000
+# http://my-feature-api.localhost -> 127.0.0.1:3001
+# http://my-feature-db.localhost -> 127.0.0.1:5432
 ```
 
 #### Service Configuration
@@ -1104,6 +1113,8 @@ devx config set ports "ui,api,database,cache"
 ```
 
 **Generated Environment Variables:**
+Service names are uppercased and hyphens become underscores. For example, `auth-service` produces `AUTH_SERVICE_PORT`. The resulting prefix must be a valid shell identifier and unique among services.
+
 - Service `ui` → `UI_PORT` and `UI_HOST`
 - Service `api` → `API_PORT` and `API_HOST` 
 - Service `database` → `DATABASE_PORT` and `DATABASE_HOST`
@@ -1113,12 +1124,12 @@ devx config set ports "ui,api,database,cache"
 Service names are automatically converted to be DNS-compatible:
 - Uppercase → lowercase
 - Underscores → hyphens
-- Invalid characters removed
+- Other invalid characters become hyphens, and repeated hyphens collapse
 
 **Examples:**
-- `UI` → `ui` → Route: `https://session-ui.localhost`
-- `API_SERVICE` → `api-service` → Route: `https://session-api-service.localhost`
-- `STREAMING_IMAGES` → `streaming-images` → Route: `https://session-streaming-images.localhost`
+- `UI` → `ui` → Route: `http://session-ui.localhost`
+- `API_SERVICE` → `api-service` → Route: `http://session-api-service.localhost`
+- `STREAMING_IMAGES` → `streaming-images` → Route: `http://session-streaming-images.localhost`
 
 #### Configuration
 
@@ -1128,9 +1139,6 @@ devx config set caddy_api "http://localhost:2019"
 
 # Disable Caddy integration entirely
 devx config set disable_caddy true
-
-# Change base domain (advanced)
-devx config set basedomain "dev.local"
 ```
 
 #### Manual Route Management
@@ -1150,11 +1158,9 @@ devx includes an optional web interface for managing sessions from any browser �
 Click **Pinned** in the sidebar to fold it away; its header then says how many
 pinned sessions are working or have something new. Each browser remembers this.
 
-The server also carries the classic UI, the web app from before the session
-inbox. Open `/ui/classic` to use it in this browser and `/ui/new` to come back
-(the help panel behind **?** links to it). `web_ui: classic` in the config
-makes it the default for browsers that have not chosen. Both UIs use the same
-server and sessions.
+Choose **Recent** in the sidebar to group sessions by status. **Needs you** collects questions and
+finished turns. **Working** shows running agents. **Snoozed** appears while
+you have sessions set aside. Open **?** for the full list of sections and badges.
 
 <table>
 <tr>
@@ -1204,6 +1210,8 @@ session_name_prefix: ""                 # e.g. "jf-": prefix for branch names ma
 auto_done: ""                           # "on": devx web files finished sessions as Done every
                                         # six hours; "dry-run" only logs what it would file
 auto_done_idle_days: 7                  # quiet days before a session is filed (0: PRs only)
+auto_resume: on                         # "off": do not continue agents when their provider
+                                        # quota comes back (owner config only)
 done_command: ""                        # e.g. "docker compose stop": runs in the worktree when
                                         # a session is filed Done (owner config only)
 done_commands: {}                       # per project alias, e.g. {web: "docker compose stop"}
@@ -1241,6 +1249,7 @@ available on the command line as `devx session create <name> --new-branch-only`.
 ```bash
 devx web                  # foreground (Ctrl-C to stop)
 devx web --daemon         # background daemon
+devx web --worker-config "$HOME/.config/devx-worker.json"  # optional session reporting
 devx web status           # check status
 devx web stop             # stop daemon
 ```
@@ -1375,16 +1384,14 @@ devx config set ports "ui,api"
 # Create session
 devx session create user-auth-feature
 
-# Your tmux session launches with:
-# - Window 1: Editor ready
-# - Window 2: Backend with API_PORT=3001 and API_HOST=https://user-auth-feature-api.localhost exported
-# - Window 3: Frontend with UI_PORT=3000 and UI_HOST=https://user-auth-feature-ui.localhost exported
-# - HTTPS routes: https://user-auth-feature-ui.localhost, https://user-auth-feature-api.localhost
-
-# In backend window: npm run dev
-# In frontend window: npm start
-# Access via: https://user-auth-feature-ui.localhost or $UI_HOST
+# After direnv loads the worktree's .envrc, inspect its assigned values.
+echo "$API_PORT $API_HOST"
+echo "$UI_PORT $UI_HOST"
 ```
+
+Start the backend on `$API_PORT` and the frontend on `$UI_PORT`.
+With Caddy running, open the address in `$UI_HOST`. The tmux windows
+and any extra exports depend on your template.
 
 ### Microservices Development
 
@@ -1395,26 +1402,26 @@ devx config set ports "gateway,auth,user,order,payment,database"
 # Create session
 devx session create payment-service
 
-# All services get unique ports and HTTPS routes with hostname env vars:
-# GATEWAY_PORT=5000 -> GATEWAY_HOST=https://payment-service-gateway.localhost
-# AUTH_PORT=5001 -> AUTH_HOST=https://payment-service-auth.localhost  
-# USER_PORT=5002 -> USER_HOST=https://payment-service-user.localhost
-# ORDER_PORT=5003 -> ORDER_HOST=https://payment-service-order.localhost
-# PAYMENT_PORT=5004 -> PAYMENT_HOST=https://payment-service-payment.localhost
-# DATABASE_PORT=5005 -> DATABASE_HOST=https://payment-service-database.localhost
+# Example .envrc values for these services. Ports vary by session.
+# GATEWAY_PORT=5000 -> GATEWAY_HOST=http://payment-service-gateway.localhost
+# AUTH_PORT=5001 -> AUTH_HOST=http://payment-service-auth.localhost
+# USER_PORT=5002 -> USER_HOST=http://payment-service-user.localhost
+# ORDER_PORT=5003 -> ORDER_HOST=http://payment-service-order.localhost
+# PAYMENT_PORT=5004 -> PAYMENT_HOST=http://payment-service-payment.localhost
+# DATABASE_PORT=5005 -> DATABASE_HOST=http://payment-service-database.localhost
 
 # Use in your code:
 # curl $AUTH_HOST/validate
-# fetch(process.env.API_HOST + '/users')
+# fetch(process.env.GATEWAY_HOST + '/users')
 ```
 
 ### Multiple Parallel Features
 
 ```bash
-# Work on multiple features simultaneously
-devx session create feature-a    # Gets ports 3000, 3001
-devx session create feature-b    # Gets ports 3002, 3003  
-devx session create hotfix-123   # Gets ports 3004, 3005
+# Each session gets its own dynamically assigned ports
+devx session create feature-a
+devx session create feature-b
+devx session create hotfix-123
 
 # Each in separate worktrees with isolated environments
 ls .worktrees/
@@ -1430,26 +1437,17 @@ The tmux template receives these variables:
 - `{{.Path}}`: Worktree path
 - `{{.Ports}}`: Map of port name to port number
 
-You can iterate over ports:
+Use `toPortVar` to match the names exported in `.envrc`. For example, `auth-service` becomes `AUTH_SERVICE_PORT`.
 ```yaml
 {{range $name, $port := .Ports}}
-- export {{$name}}={{$port}}{{end}}
+- export {{toPortVar $name}}={{$port}}{{end}}
 ```
 
 ### Configuration File Locations
 
-**Project-level (takes precedence):**
-- `.devx/config.yaml` - Project configuration
-- `.devx/sessions.json` - Project sessions (isolated)
-- `.devx/session.yaml.tmpl` - Project tmux template
-
-**Global (fallback):**
-- `~/.config/devx/config.yaml` - Global configuration
-- `~/.config/devx/session.yaml.tmpl` - Global tmux template
-- `~/.config/devx/sessions.json` - Global sessions
-
-**Configuration Discovery:**
-devx searches for a `.devx` directory starting from your current working directory and walking up the directory tree. If found, project-level configs take precedence over global configs.
+Projects can override the global config and template as described in
+[Project-Level Configuration](#project-level-configuration). All projects
+share the session registry at `~/.config/devx/sessions.json`.
 
 ### Dependency Checking
 
@@ -1500,7 +1498,7 @@ devx version --output json
 
 ### Editor Integration
 
-devx can automatically launch your preferred editor when creating or attaching to sessions.
+In the TUI, select a session and press **e** to open its working directory in your configured editor.
 
 #### Editor Configuration Priority
 1. `devx config set editor "command"` - devx-specific setting
@@ -1520,11 +1518,11 @@ export VISUAL="cursor"
 export EDITOR="nvim"
 ```
 
-#### Editor Behavior
-- **Session Create**: Automatically launches editor with the new worktree path
-- **Session Attach**: Launches editor if not running, or reuses existing instance
-- **Session Remove**: Terminates tracked editor processes
-- **PID Tracking**: Monitors editor processes to detect when they close
+The TUI records the PID of the command it starts. Some launchers exit as
+soon as they open a window, so the PID may stop being active while the
+window stays open. The tmux template controls which commands run when DevX starts
+a tmux session. Removing a session clears its metadata and leaves separately
+launched editor windows alone.
 
 ## Troubleshooting
 
@@ -1593,18 +1591,11 @@ git worktree prune
 ```
 
 ### Editor Issues
-```bash
-# Check if editor command is available
-devx config get editor
-which cursor  # or your configured editor
 
-# Test editor configuration
-devx config set editor "cursor"
-devx session create test-editor
-
-# Clear editor PID if stuck
-devx session rm session-name
-```
+Run `devx config get editor` and `devx check` to check the configured
+command. If the setting is empty, inspect `VISUAL` and `EDITOR`. To retry,
+select the session in the TUI and press **e**. Keep the session and its
+worktree intact while diagnosing editor issues.
 
 ### Session Management Issues
 ```bash
@@ -1630,7 +1621,7 @@ devx session flag current-session  # Should show warning
 
 ### Caddy Issues
 
-If HTTPS routes aren't working:
+If HTTP routes aren't working:
 ```bash
 # First, run the health check to diagnose issues
 devx caddy check
@@ -1642,25 +1633,20 @@ devx caddy check --fix
 curl http://localhost:2019/config/
 
 # Start Caddy manually
-caddy run --config /dev/null --adapter caddyfile
+caddy run --config ~/.config/devx/caddy-config.json
 
 # Disable Caddy integration if not needed
 devx config set disable_caddy true
 
 # Check route creation manually
-curl -X GET http://localhost:2019/config/apps/http/servers/srv0/routes
+curl -X GET http://localhost:2019/config/apps/http/servers/devx/routes
 ```
 
 **Common Caddy routing issues:**
 - **"No service found for this hostname"**: Routes exist but are blocked by catch-all route. Run `devx caddy check --fix` to reorder routes.
 - **502 Bad Gateway**: Route is working but the backend service isn't running on the expected port.
-- **Connection refused**: Caddy isn't running. Start it with the helper scripts or manually.
+- **Connection refused**: Caddy isn't running. Follow [Setup Caddy](#setup-caddy).
 - **Stale routes**: Session shows `caddy:stale` status. Run `devx caddy check --fix` to recreate routes.
-
-If you get certificate warnings:
-- .localhost domains use self-signed certificates
-- Add security exception in your browser, or
-- Install Caddy's root certificate for trusted HTTPS
 
 ## Contributing
 

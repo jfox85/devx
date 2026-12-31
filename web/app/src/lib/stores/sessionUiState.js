@@ -69,10 +69,6 @@ export function pruneComposerSessions(names) {
   composerStorage.pruneSessions(names)
 }
 
-export function disposeComposerStorage() {
-  composerStorage.dispose()
-}
-
 // Layout chrome: { splitMode, artifactPaneOpen, selectedArtifactID }
 export function getSessionChrome(sessionName) {
   return chrome.get(sessionName) || null
@@ -118,10 +114,6 @@ export function markTerminalReady(sessionName) {
     `ready ${s.ready.toFixed(0)}ms (${s.prewarmed ? 'warm' : 'cold'})`
   )
   current = null
-}
-
-export function getSwitchSamples() {
-  return [...samples]
 }
 
 // Expose for manual inspection in devtools: window.__devxPerf()

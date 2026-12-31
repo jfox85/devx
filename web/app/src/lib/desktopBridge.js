@@ -12,6 +12,17 @@ export const DESKTOP_EVENTS = {
   fileDropRejected: 'devx:desktop:filedrop-rejected',
 }
 
+// A dialog that takes files itself claims pastes and the host's file events while it is
+// open, so they do not also go to the session behind it. Listener order cannot
+// decide this: a capturing listener does not run first for events dispatched
+// on window. claimFiles returns a function that ends the claim.
+let fileClaims = 0
+export function claimFiles() {
+  fileClaims++
+  return () => { fileClaims-- }
+}
+export const filesClaimed = () => fileClaims > 0
+
 // isDesktop reports whether the SPA is running inside the Wails shell.
 export function isDesktop() {
   return typeof window !== 'undefined' && !!window.__DEVX_DESKTOP
@@ -37,6 +48,21 @@ export async function clipboardImage() {
   if (typeof binding !== 'function') return null
   const data = await binding()
   return data || null
+}
+
+// fileFromBase64 turns a { name, type, data } payload from the host into a File.
+export function fileFromBase64({ name, type, data }) {
+  const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0))
+  return new File([bytes], name || 'image.png', { type: type || 'image/png' })
+}
+
+// clipboardImageFile is the clipboard image as a File, or null. A file copied
+// in Finder keeps its own format, so the type comes from the bytes.
+export async function clipboardImageFile() {
+  const data = await clipboardImage()
+  if (!data) return null
+  const type = data.startsWith('/9j/') ? 'jpeg' : data.startsWith('R0lGOD') ? 'gif' : data.startsWith('UklGR') ? 'webp' : 'png'
+  return fileFromBase64({ name: `clipboard.${type}`, type: `image/${type}`, data })
 }
 
 // uploadImage sends an image to the native host, which uploads it in-process to

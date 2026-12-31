@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jfox85/devx/internal/reporter"
 	"github.com/jfox85/devx/pichat"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/target"
@@ -22,6 +23,8 @@ import (
 
 // Server is the devx web HTTP server
 type Server struct {
+	// Worker is optional and must be set before Start.
+	Worker           *reporter.Worker
 	piChatRuntimeDir string
 	token            string
 	port             int
@@ -45,6 +48,9 @@ type Server struct {
 	// bgMu guards every field below: the validated usage config and the
 	// currently-running poller's lifecycle handles.
 	bgMu sync.Mutex
+	// askBroadcastMu serializes reading pending asks and broadcasting SSE
+	// updates so concurrent state changes cannot arrive out of order.
+	askBroadcastMu sync.Mutex
 	// usageOpts is set by ConfigureUsage once opts are validated (Enabled and a
 	// buildable Redline client); nil means usage is disabled or was never
 	// successfully configured. startBackground builds a fresh usage.Poller from
@@ -121,7 +127,7 @@ func (s *Server) Start() error {
 	// fronting) require it.
 	s.server = &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", s.bind, s.port),
-		Handler: authMiddleware(s.token, mux),
+		Handler: GzipMiddleware(authMiddleware(s.token, mux)),
 	}
 
 	ln, err := net.Listen("tcp", s.server.Addr)
@@ -135,6 +141,11 @@ func (s *Server) Start() error {
 		} else {
 			defer release()
 		}
+	}
+	if s.Worker != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go s.Worker.Run(ctx)
 	}
 	s.startBackground()
 	if s.OnListening != nil {
@@ -348,14 +359,16 @@ func requestProvenanceMatchesHost(r *http.Request) bool {
 
 func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// API routes registered in api.go
-	registerAPIRoutes(mux)
-	registerArtifactRoutes(mux)
+	registerAPIRoutesWithHub(mux, s.hub)
+	registerArtifactRoutesWithHub(mux, s.hub)
 	registerShareRoutes(mux)
 	// Flag routes require access to the SSE hub — registered as Server methods.
 	// Session name passed as query param (?name=...) so names containing
 	// slashes (branch-style names) are handled correctly.
 	// Prompt-first start needs the terminal service (to start the agent) and
 	// the SSE hub (to refresh the list as the session comes up).
+	mux.HandleFunc("GET /api/bootstrap", s.handleBootstrap)
+	mux.HandleFunc("POST /api/sessions/open", s.handleOpenSession)
 	mux.HandleFunc("POST /api/sessions/start", s.handleStartSession)
 	mux.HandleFunc("POST /api/sessions/flag", s.handleFlagSession)
 	mux.HandleFunc("DELETE /api/sessions/flag", s.handleUnflagSession)
@@ -364,9 +377,13 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// SSE event stream — auth covered by /api/ prefix in authMiddleware.
 	mux.HandleFunc("GET /api/events", s.hub.handleEvents)
 	mux.HandleFunc("POST /api/artifacts/notify", s.handleArtifactNotify)
+	mux.HandleFunc("POST /api/asks/approve", s.handleAskApprove)
+	mux.HandleFunc("POST /api/asks/deny", s.handleAskDeny)
+	mux.HandleFunc("POST /api/asks/notify", s.handleAskNotify)
 	mux.HandleFunc("POST /api/terminal/prewarm", s.handleTerminalPrewarm)
 	mux.HandleFunc("GET /api/terminal/status", s.handleTerminalStatus)
 	mux.HandleFunc("POST /api/terminal/send-input", s.handleTerminalSendInput)
+	mux.HandleFunc("POST /api/terminal/activity", s.handleTerminalActivity)
 	mux.HandleFunc("POST /api/terminal/activity-receipt", s.handleTerminalActivityReceipt)
 	mux.HandleFunc("POST /api/sessions/activity", s.handleSessionActivity)
 	// Provider usage — served from the poller's cache, so it needs s.
@@ -375,6 +392,9 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Settings reports usage_enabled from the server's real configured state —
 	// needs s rather than re-reading viper (see handleSettings).
 	mux.HandleFunc("GET /api/settings", s.handleSettings)
+	if s.Worker != nil && s.Worker.CanView() {
+		mux.HandleFunc("GET /api/directory", s.handleDirectory)
+	}
 	// Remote show — uploads a file and broadcasts to all SSE clients.
 	mux.HandleFunc("POST /api/show", s.handleShow)
 	// Unmatched API paths must 404 rather than fall through to the SPA
@@ -405,7 +425,7 @@ func handleAPINotFound(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTerminalProxy(w http.ResponseWriter, r *http.Request) {
 	sessionName, port, err := s.resolveTerminalSession(r)
 	if err != nil {
-		writeTerminalError(w, err)
+		writeTerminalPageError(w, r, err)
 		return
 	}
 	if sessionName == "" {
@@ -523,6 +543,40 @@ func validTerminalAttempt(attempt string) bool {
 		return false
 	}
 	return true
+}
+
+func (s *Server) handleTerminalActivity(w http.ResponseWriter, r *http.Request) {
+	if !s.terminalGuard(w, r, 8<<10) {
+		return
+	}
+	var req struct {
+		Session string `json:"session"`
+		Attempt string `json:"attempt"`
+	}
+	if !handleDecodeJSON(w, r, &req) {
+		return
+	}
+	if !validTerminalAttempt(req.Attempt) || !s.ttyd.hasActiveAttempt(req.Session, req.Attempt) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "terminal frame is not active"})
+		return
+	}
+	store, err := session.LoadSessions()
+	if err != nil {
+		logWebError("load sessions for activity: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load sessions"})
+		return
+	}
+	if _, err := store.MarkActive(req.Session, time.Now()); err != nil {
+		if errors.Is(err, session.ErrSessionNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+			return
+		}
+		logWebError("mark session %q active: %v", req.Session, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to record activity"})
+		return
+	}
+	invalidateSessionListCache()
+	writeJSON(w, http.StatusOK, map[string]bool{"recorded": true})
 }
 
 func (s *Server) handleTerminalActivityReceipt(w http.ResponseWriter, r *http.Request) {

@@ -6,6 +6,41 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Effort levels
+- Choose Pi's effort when starting a session, in the start box's model picker
+  or with `devx session create --model ... --effort ...`.
+- The Chat model picker offers the levels of the model you pick, not those of
+  the current one, and unsupported levels are refused instead of replaced.
+- Opening the Chat model picker makes Pi read its model settings again, so an
+  open chat offers levels added to `models.json` after it started.
+
+### Managed agents over MCP
+- `pi_start_task` can start Antigravity as well as Pi. The harness follows
+  from the model: Gemini models run in Antigravity, others in Pi.
+- **Changed:** a Gemini model from a Pi provider now starts Antigravity
+  instead of Pi, and `pi_send` refuses to switch a Pi agent to Gemini.
+- New `pi_list_models` tool lists each harness and its models.
+- `host: "boat"` starts Pi on a boat.dev VM when `pi_mcp.boat` names a DevX
+  manager with agent access. `pi_finish_host` stops the VM.
+- Agents stopped at an Antigravity permission prompt report `needs_human`.
+  `pi_mcp.agy_args` sets extra `agy acp` arguments.
+
+### Go package cleanup
+
+- **Breaking for Go importers.** Removed unused helpers from the CLI's
+  supporting packages. For tmux handoff, use `target.EnsureTmuxSession`,
+  then `target.StartReadyTmuxSession` and call the returned waiter.
+  The blocking attach helpers and `session.LaunchTmuxSession` are gone.
+- Use `session.AllocatePorts` instead of `AllocatePortsLegacy` and
+  `session.RunCleanupCommandForShell` for trusted shell commands. The removed
+  `RunCleanupCommand` split arguments without shell evaluation.
+  `session.TerminateEditor` is now `ClearEditorPID` to describe its effect.
+- Also removed `session.AttachEditorToSession`, `session.IsEditorAvailable`,
+  `session.GetProjectRoot`, `tui.RunIfNoArgs`, `artifact.ReferencedAssets`,
+  `ask.Store.Approvals`, `piagent.WriteBridge`, `piagent.Tmux.HasSession`,
+  `target.BuildImage` and `update.UpdateAvailable`. CLI commands, HTTP routes
+  and stored session formats are unchanged.
+
 ### Sessions
 - **Changed default:** new session branches start from the latest default
   branch on origin, not from whatever the project folder has checked out.
@@ -21,11 +56,31 @@ breaking changes, which are always called out).
   where they are, with suggested `.gitignore` lines.
 - DevX's own files in a project folder are hidden from git through
   `.git/info/exclude`.
+- **New default:** Pi and Antigravity chats that stop on a provider quota
+  continue by themselves once it resets. Turn it off for one session with
+  `devx session auto-resume <name> off` or, while it waits, in the sidebar; or everywhere with
+  `auto_resume: off`.
 - `devx session close` lets an agent remove its own session when you ask it
   to. It refuses if work would be lost and waits for the agent's turn to end.
 - When the session open in the web UI is removed elsewhere, the UI moves on to
   the top of Needs you, or to the session list. It used to reconnect to a new,
   empty shell.
+- The web start box takes pasted, dropped or chosen images and text files and
+  sends them with the first prompt.
+- Pi and Antigravity chats show a "Last response ↑" button that jumps to the
+  top of the agent's newest response when it is scrolled out of view.
+- When the computer has no free terminals (ptys) left for tmux, DevX says so and
+  how to fix it, instead of showing a Python traceback or raw JSON. A session
+  that got only some of its windows is stopped, so the next open starts it whole.
+- When a session's tmux layout cannot be loaded, the error gives the whole
+  reason, such as where the YAML is wrong, not only its last line. Long messages
+  no longer push the session list out of the web sidebar.
+
+### Chat
+- Voice dictation in web Chat for Pi and Antigravity, and in the new session
+  box: a microphone, a live waveform and transcript, then send (or start)
+  directly or review the text first. Set `dictation_api_key` (an OpenAI key) to turn it on; see
+  [docs/pi-chat.md](docs/pi-chat.md#voice-dictation).
 
 ### Web
 - The phone header of an open session is two rows instead of four. Chat and

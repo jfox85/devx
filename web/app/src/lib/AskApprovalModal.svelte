@@ -2,6 +2,10 @@
   import { onMount, onDestroy, tick } from 'svelte'
   import { approveAsk, denyAsk, listPendingAsks } from '../api.js'
 
+  export let bootstrapPending = false
+  export let eventsConnected = false
+  export let initialPending = null
+  export let pushedPending = null
   let pending = []
   let busy = false
   let error = ''
@@ -9,6 +13,39 @@
   let dialog
   let denyButton
   let focusedID = ''
+  let mounted = false
+  let bootstrapApplied = false
+  let lastPushedNonce = 0
+  let stateSeq = 0
+  let hasPushed = false
+  let wasEventsConnected = false
+
+  $: if (mounted) {
+    if (eventsConnected && !wasEventsConnected && !document.hidden) load()
+    wasEventsConnected = eventsConnected
+  }
+
+  $: if (pushedPending?.nonce && pushedPending.nonce !== lastPushedNonce) {
+    lastPushedNonce = pushedPending.nonce
+    if (Array.isArray(pushedPending.requests)) {
+      stateSeq++
+      hasPushed = true
+      pending = pushedPending.requests
+      error = ''
+    }
+  }
+
+  $: if (mounted && !bootstrapPending && !bootstrapApplied) {
+    bootstrapApplied = true
+    if (!hasPushed) {
+      if (Array.isArray(initialPending)) {
+        stateSeq++
+        pending = initialPending
+      } else {
+        load()
+      }
+    }
+  }
 
   $: current = pending[0]
   $: if (current && current.id !== focusedID) {
@@ -43,10 +80,14 @@
 
   async function load() {
     if (busy) return
+    const seq = ++stateSeq
     try {
-      pending = await listPendingAsks()
+      const next = await listPendingAsks()
+      if (seq !== stateSeq) return
+      pending = next
       error = ''
     } catch (e) {
+      if (seq !== stateSeq) return
       error = e.message || String(e)
     }
   }
@@ -77,12 +118,31 @@
     }
   }
 
+  function handleVisibilityChange() {
+    if (!document.hidden) load()
+  }
+
   onMount(() => {
-    load()
-    timer = setInterval(load, 5000)
+    mounted = true
+    if (!bootstrapPending && !bootstrapApplied) {
+      bootstrapApplied = true
+      if (!hasPushed) {
+        if (Array.isArray(initialPending)) {
+          stateSeq++
+          pending = initialPending
+        } else {
+          load()
+        }
+      }
+    }
+    timer = setInterval(() => { if (!document.hidden) load() }, 60000)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
   })
 
-  onDestroy(() => clearInterval(timer))
+  onDestroy(() => {
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  })
 </script>
 
 {#if current}

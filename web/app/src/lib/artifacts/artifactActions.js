@@ -14,7 +14,7 @@ import { downloadName, downloadURL } from './artifactKinds.js'
 export async function openArtifactExternally(sessionName, a) {
   if (!a) return ''
   // Local chat files have no artifact id; the host checks their path instead.
-  const native = a.localFile ? openChatFile(a.chatFile) : a.externalLibrary ? openExternalResult(a.originalURL) : desktopOpen(sessionName, a.id)
+  const native = a.resource ? null : a.localFile ? openChatFile(a.chatFile) : a.externalLibrary ? openExternalResult(a.originalURL) : desktopOpen(sessionName, a.id)
   if (native) {
     await native
     return ''
@@ -29,7 +29,7 @@ export async function downloadArtifactFile(sessionName, a) {
     const opened = openExternalResult(a.originalURL)
     if (opened) { await opened; return 'Opened Agent Library in your browser to download the file.' }
   }
-  const native = a.localFile ? downloadChatFile(a.chatFile) : !a.externalLibrary && desktopDownload(sessionName, a.id)
+  const native = a.resource ? null : a.localFile ? downloadChatFile(a.chatFile) : !a.externalLibrary && desktopDownload(sessionName, a.id)
   if (native) {
     const saved = await native
     return saved ? `Saved to ${saved}` : ''

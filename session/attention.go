@@ -185,13 +185,27 @@ func SetAttention(sessionName, reason, source, kind string) error {
 // recorded. It is not when the session is already waiting on something that
 // this kind of flag must not replace (see attentionReplaces).
 func FlagAttention(sessionName, reason, source, kind string) (applied bool, err error) {
+	return SessionRef{Name: sessionName}.flagAttention(reason, source, kind, false)
+}
+
+// FlagAttentionUnlessDone is FlagAttention for news that must not reopen a
+// session the owner has filed.
+func (ref SessionRef) FlagAttentionUnlessDone(reason, source, kind string) (applied bool, err error) {
+	return ref.flagAttention(reason, source, kind, true)
+}
+
+func (ref SessionRef) flagAttention(reason, source, kind string, keepDone bool) (applied bool, err error) {
+	sessionName := ref.Name
 	if kind == "" {
 		kind = InferAttentionKind(reason, source)
 	}
 	if !IsValidAttentionKind(kind) {
 		return false, fmt.Errorf("unknown attention kind %q", kind)
 	}
-	err = updateSessionQuietlyIf(sessionName, func(s *Session) bool {
+	err = ref.updateIf(func(s *Session) bool {
+		if keepDone && !s.EffectiveDoneAt().IsZero() {
+			return false
+		}
 		changed := false
 		if !s.DoneAt.IsZero() {
 			s.DoneAt = time.Time{}
@@ -253,7 +267,17 @@ func FlagAttention(sessionName, reason, source, kind string) (applied bool, err 
 // A question or permission request stays flagged and is marked seen; every
 // other kind is cleared. It reports whether the session is still flagged.
 func AcknowledgeAttention(sessionName string) (stillFlagged bool, err error) {
-	err = updateSessionQuietly(sessionName, func(s *Session) {
+	return SessionRef{Name: sessionName}.AcknowledgeAttention(time.Time{})
+}
+
+// AcknowledgeAttention leaves a newer flag alone if the directory was stale.
+// A zero timestamp is reserved for the local, unconditional open operation.
+func (ref SessionRef) AcknowledgeAttention(expected time.Time) (stillFlagged bool, err error) {
+	err = ref.update(func(s *Session) {
+		if !expected.IsZero() && !s.AttentionTime.Equal(expected) {
+			stillFlagged = s.AttentionFlag
+			return
+		}
 		if !s.AttentionFlag {
 			return
 		}
@@ -356,7 +380,11 @@ func NoteTurnStarted(sessionName string, at time.Time) error {
 // session, and unpins the session so it leaves the main list. Filing a session
 // closes whatever it was waiting on, including an unanswered question.
 func SetDone(sessionName string, done bool) error {
-	return updateSessionQuietly(sessionName, func(s *Session) {
+	return SessionRef{Name: sessionName}.SetDone(done)
+}
+
+func (ref SessionRef) SetDone(done bool) error {
+	return ref.update(func(s *Session) {
 		s.DoneReason = ""
 		if !done {
 			s.DoneAt = time.Time{}
@@ -407,13 +435,34 @@ func updateSessionQuietly(sessionName string, fn func(*Session)) error {
 // out to be unnecessary: fn reports whether it changed anything, and the store
 // is written only then.
 func updateSessionQuietlyIf(sessionName string, fn func(*Session) bool) error {
+	return SessionRef{Name: sessionName}.updateIf(fn)
+}
+
+// SessionRef checks the worker's instance under the same file lock as the
+// write. Local callers may omit InstanceID to address a session by name.
+type SessionRef struct{ Name, InstanceID string }
+
+func (ref SessionRef) SetDisplayName(label string) error {
+	if !IsValidDisplayName(label) {
+		return fmt.Errorf("invalid display name")
+	}
+	return ref.update(func(s *Session) { s.DisplayName = label })
+}
+func (ref SessionRef) SetPin(pin bool) error {
+	return ref.update(func(s *Session) { s.Pinned = pin })
+}
+func (ref SessionRef) update(fn func(*Session)) error {
+	return ref.updateIf(func(s *Session) bool { fn(s); return true })
+}
+func (ref SessionRef) updateIf(fn func(*Session) bool) error {
+	sessionName := ref.Name
 	return withSessionsLock(func() error {
 		fresh, err := loadSessionsUnlocked()
 		if err != nil {
 			return err
 		}
 		sess, exists := fresh.Sessions[sessionName]
-		if !exists {
+		if !exists || sess == nil || (ref.InstanceID != "" && (sess.InstanceID != ref.InstanceID || sess.IsLocalOnly())) {
 			return fmt.Errorf("%w: %s", ErrSessionNotFound, sessionName)
 		}
 		if !fn(sess) {

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {validateContainerRequest,publicIdentity,readPrivateRegistry} from './container-proxy.mjs';
-import {mkdtempSync,writeFileSync,rmSync,realpathSync,symlinkSync} from 'node:fs';
+import {chmodSync,mkdtempSync,writeFileSync,rmSync,realpathSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const base={pane_id:'%1',worktree:'/host/work',session_instance:'session-one',session_created_at:'2026-11-27T00:00:00Z',container_id:'a'.repeat(64)};
@@ -14,7 +14,11 @@ test('registry components must be private regular files, never symlinks',{skip:p
  const dir=realpathSync(mkdtempSync(join(tmpdir(),'dx-container-proxy-')));t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const registry={...base,instance:'launch',session_id:'pi-one',protocol:1,pid:process.pid,socket:'/tmp/devx-pi-chat-abc.sock',token:'x'.repeat(64)};
  writeFileSync(join(dir,'1.json'),JSON.stringify(registry),{mode:0o600});assert.equal(readPrivateRegistry(dir,'%1').instance,'launch');
- writeFileSync(join(dir,'2.json'),JSON.stringify(registry),{mode:0o644});assert.throws(()=>readPrivateRegistry(dir,'%2'));
+ const nonPrivate=join(dir,'2.json');
+ writeFileSync(nonPrivate,JSON.stringify(registry));
+ // Set the fixture permissions explicitly because the process umask can remove read bits at creation.
+ chmodSync(nonPrivate,0o644);
+ assert.throws(()=>readPrivateRegistry(dir,'%2'));
  symlinkSync(join(dir,'1.json'),join(dir,'3.json'));assert.throws(()=>readPrivateRegistry(dir,'%3'));
  const alternate=join(dir,'linked');symlinkSync(dir,alternate);assert.throws(()=>readPrivateRegistry(alternate,'%1'));
 });
@@ -26,4 +30,14 @@ test('history permits encoded projected tool cursors without admitting query or 
  const request={...base,operation:'request',instance:'launch',session_id:'pi-one',method:'GET'};
  for(const before of ['entry-a','tool:call_123','tool:call:provider-123','tool:call_123|fc_456.1'])assert.doesNotThrow(()=>validateContainerRequest({...request,path:'/history?limit=50&before='+encodeURIComponent(before)}));
  for(const before of ['../other','tool:../other','tool:call?limit=100','tool:call&limit=100','tool:call#fragment','tool:call%2Fother','tool:call\nother','x'.repeat(257)])assert.throws(()=>validateContainerRequest({...request,path:'/history?limit=50&before='+encodeURIComponent(before)}));
+});
+test('tool-output permits 1 to 25 repeated validated ids including pipe characters',()=>{
+ const request={...base,operation:'request',instance:'launch',session_id:'pi-one',method:'GET'};
+ assert.doesNotThrow(()=>validateContainerRequest({...request,path:'/tool-output?id=tool%3Acall_1&id='+encodeURIComponent('tool:call_123|fc_456.1')}));
+ const maxIDs=Array.from({length:25},(_,i)=>'id=tool%3A'+i).join('&');
+ assert.doesNotThrow(()=>validateContainerRequest({...request,path:'/tool-output?'+maxIDs}));
+ assert.throws(()=>validateContainerRequest({...request,path:'/tool-output'}));
+ assert.throws(()=>validateContainerRequest({...request,path:'/tool-output?'+maxIDs+'&id=tool%3A25'}));
+ assert.throws(()=>validateContainerRequest({...request,path:'/tool-output?id='+encodeURIComponent('../secret')}));
+ assert.throws(()=>validateContainerRequest({...request,path:'/tool-output?id=tool%3A1&extra=1'}));
 });

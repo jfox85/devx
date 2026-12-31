@@ -13,7 +13,6 @@ import (
 	"syscall"
 
 	"github.com/jfox85/devx/agy"
-	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/session"
 	"github.com/spf13/cobra"
 )
@@ -120,13 +119,15 @@ func runAgy(cmd *cobra.Command, args []string) error {
 		return cmd.Help()
 	}
 	worktree := ""
+	current := &session.Session{}
 	if name := session.GetCurrentSessionName(); name != "" {
 		if store, err := session.LoadSessions(); err == nil {
 			if sess := store.Sessions[name]; sess != nil {
 				if sess.IsNoWorktree() {
 					return errAgyNoWorktree
 				}
-				worktree = sess.Path
+				worktree, current = sess.Path, sess
+				args = withAgyStartModel(sess, args)
 				// The user is starting agy here, so an earlier agy "waiting"
 				// flag is stale. agy fires no hook when it resumes a
 				// conversation, so clear it at launch.
@@ -146,13 +147,7 @@ func runAgy(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Owner config only: a project's .devx/config.yaml must not choose the
-	// executable DevX runs.
-	bin := config.OwnerConfig().GetString("agy.command")
-	if bin == "" {
-		bin = "agy"
-	}
-	child := exec.Command(bin, agy.LaunchArgs(args, worktree)...)
+	child := exec.Command(agy.Command(), agy.LaunchArgs(args, worktree)...)
 	child.Stdin = cmd.InOrStdin()
 	child.Stdout = cmd.OutOrStdout()
 	child.Stderr = cmd.ErrOrStderr()
@@ -169,12 +164,22 @@ func runAgy(cmd *cobra.Command, args []string) error {
 		for range sigs {
 		}
 	}()
-	err := child.Run()
+	err := runAgentChild(child, current, agy.ModelID(current.StartModel))
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		os.Exit(exitErr.ExitCode())
 	}
 	return err
+}
+
+// withAgyStartModel puts the agy model chosen for the session's first launch
+// before the caller's own arguments, so an explicit --model there still wins.
+func withAgyStartModel(sess *session.Session, args []string) []string {
+	id := agy.ModelID(sess.StartModel)
+	if id == "" {
+		return args
+	}
+	return append([]string{"--model", id}, args...)
 }
 
 // clearAgyAttention clears the session flag only if agy set it, checked in

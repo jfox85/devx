@@ -27,6 +27,48 @@ test('idle native commands surface persisted custom output even without Pi messa
  assert.ok(snapshot.revision>revision);
  assert.equal(f.chat.snapshot().revision,snapshot.revision);
 });
+test('a failed reply reports its error apart from partial text, and notices are marked',t=>{
+ const f=fixture(t);
+ f.setEntries([
+  {type:'message',id:'a',message:{role:'assistant',content:[{type:'text',text:'Starting'}],stopReason:'error',errorMessage:'usage limit. Try again in ~5 min.'}},
+  {type:'custom',id:'n',customType:'devx-command-result',data:{text:'reconnected',request_id:'r'}},
+  {type:'custom_message',id:'c',display:true,content:'notice'},
+ ]);
+ const [failed,result,custom]=f.chat.snapshot().messages;
+ assert.equal(failed.text,'Starting');assert.equal(failed.error_message,'usage limit. Try again in ~5 min.');assert.equal(failed.notice,undefined);
+ assert.equal(result.notice,true);assert.equal(custom.notice,true);
+});
+test('an automatic message is refused once the conversation has moved on',t=>{
+ const f=fixture(t);
+ f.setEntries([{type:'message',id:'a',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'usage limit'}},{type:'custom_message',id:'n',display:true,content:'notice'}]);
+ assert.equal(f.chat.command({...send(),after_message:'old'}).state,'rejected');assert.equal(f.calls.length,0);
+ f.chat.command({...send('00000000-0000-4000-8000-000000000002'),after_message:'a'});assert.equal(f.calls.length,1);
+});
+test('a used-up quota holds queued follow-ups instead of spending them',t=>{
+ const f=fixture(t);
+ f.setIdle(false);f.chat.event('agent_start',{},f.ctx);
+ f.chat.command({...send(),delivery:'followUp'});
+ f.setEntries([{type:'message',id:'a',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'You have hit your ChatGPT usage limit. Try again in ~5 min.'}}]);
+ f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);f.chat.drainQueue();
+ const snap=f.chat.snapshot();
+ assert.equal(f.calls.length,0);assert.equal(snap.queue_paused_by,'quota');assert.equal(snap.queued_followups.length,1);
+ const resume=n=>f.chat.command({instance:'launch-one',session_id:'pi-one',request_id:'00000000-0000-4000-8000-00000000000'+n,action:'queue_resume',text:'',after_message:'a'}).state;
+ f.setEditor('a draft');assert.equal(resume(3),'rejected');assert.equal(f.chat.snapshot().queue_paused_by,'quota');
+ f.setEditor('');
+ const persist=f.chat.persistQueue;f.chat.persistQueue=()=>{throw Error('disk full')};assert.equal(resume(5),'rejected');f.chat.persistQueue=persist;
+ assert.equal(f.chat.snapshot().queue_paused_by,'quota');
+ assert.equal(resume(4),'accepted');assert.equal(f.calls.length,1);
+});
+test('a held queue the owner worked past, or emptied, is not resumed for them',t=>{
+ const quota={type:'message',id:'a',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'usage limit. Try again in ~5 min.'}};
+ const hold=f=>{f.setIdle(false);f.chat.event('agent_start',{},f.ctx);f.chat.command({...send(),delivery:'followUp'});f.setEntries([quota]);f.setIdle(true);f.chat.event('agent_settled',{},f.ctx);assert.equal(f.chat.snapshot().queue_paused_by,'quota');};
+ const past=fixture(t);hold(past);
+ past.chat.event('agent_start',{},past.ctx);past.chat.event('agent_settled',{},past.ctx);
+ assert.equal(past.chat.snapshot().queue_paused,true);assert.equal(past.chat.snapshot().queue_paused_by,undefined);
+ const emptied=fixture(t);hold(emptied);const [item]=emptied.chat.snapshot().queued_followups;
+ assert.equal(emptied.chat.command({instance:'launch-one',session_id:'pi-one',request_id:'00000000-0000-4000-8000-000000000007',action:'queue_remove',queue_id:item.id,expected_version:item.version}).state,'accepted');
+ assert.equal(emptied.chat.snapshot().queue_paused,false);
+});
 test('activity follows Pi events without publishing private thinking text and resets after settling',t=>{
  const f=fixture(t);
  f.setIdle(false);
@@ -329,6 +371,30 @@ test('native model/thinking/name controls never become LLM messages',async t=>{
  assert.equal(f.name,'New title');
  assert.ok(!f.calls.some(x=>typeof x.content==='string'&&(/^\/model|^\/thinking|^\/name/).test(x.content)));
 });
+test('effort levels are reported per model and a level the model lacks is refused',async t=>{
+ const f=richFixture(t);
+ assert.ok(!('thinking_levels' in f.chat.capabilities().models[0]),'unknown levels are left out');
+ f.chat.supportedThinkingLevels=model=>model.reasoning?['low','high']:['off'];
+ assert.deepEqual(f.chat.capabilities().models.map(m=>m.thinking_levels),[['low','high'],['off']]);
+ const bad=action('set_thinking',{level:'max'});
+ f.chat.command(bad);await turn();
+ assert.equal(f.chat.receipt(bad.request_id).state,'rejected');
+ assert.match(f.chat.receipt(bad.request_id).error,/low, high/);
+ assert.equal(f.ctx.thinkingLevel,undefined);
+});
+test('an open chat picks up effort levels added to the model settings after it started',async t=>{
+ const f=richFixture(t),old={provider:'faux',id:'one',reasoning:false},fresh={...old,reasoning:true};let listed=old;
+ f.ctx.model=old;f.ctx.modelRegistry={getAvailable:()=>[listed],find:()=>listed,refresh:async options=>{assert.equal(options.allowNetwork,false);listed=fresh}};
+ f.chat.supportedThinkingLevels=model=>model.reasoning?['low','high']:['off'];
+ assert.deepEqual(f.chat.capabilities().thinking_levels,['off']);
+ await f.chat.refreshModels();
+ assert.deepEqual(f.chat.capabilities().thinking_levels,['low','high']);
+ const set=action('set_thinking',{level:'high'});f.chat.command(set);await turn();
+ assert.equal(f.chat.receipt(set.request_id).state,'accepted');
+ assert.equal(f.ctx.model,fresh,'Pi must hold the new settings before the level is set');
+ assert.equal(f.ctx.thinkingLevel,'high');
+ f.ctx.modelRegistry.refresh=async()=>{throw new Error('bad models.json')};await f.chat.refreshModels();
+});
 test('inline question answers arbitrate with the terminal and stale answers cannot run twice',async t=>{
  const f=richFixture(t);let terminalResolve,aborted=false;
  f.ctx.ui.confirm=(title,message,opts)=>new Promise(resolve=>{terminalResolve=resolve;opts.signal.addEventListener('abort',()=>{aborted=true;resolve(false)})});
@@ -540,11 +606,16 @@ test('factory reports the actual CLI public package version over a competing run
  writeFileSync(join(runtime,'bridge.mjs'),readFileSync(new URL('./bridge.mjs',import.meta.url)));writeFileSync(join(runtime,'subagents.mjs'),readFileSync(new URL('./subagents.mjs',import.meta.url)));
  const argv=process.argv[1],env={};for(const key of ['DEVX_PI_CHAT_DIR','TMUX_PANE','DEVX_PI_AGENT_ID','DEVX_PI_CHAT_CONTAINER_ID'])env[key]=process.env[key];
  t.after(()=>{process.argv[1]=argv;for(const[key,value]of Object.entries(env)){if(value===undefined)delete process.env[key];else process.env[key]=value;}});
+ const writeAI=(root,levels)=>{const dir=join(root,'node_modules','@earendil-works','pi-ai');mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'package.json'),JSON.stringify({name:'@earendil-works/pi-ai',type:'module',exports:{'.':{import:'./index.mjs'}}}));writeFileSync(join(dir,'index.mjs'),`export const getSupportedThinkingLevels=()=>${JSON.stringify(levels)};`)};
+ writeAI(join(f.dir,'host'),['low','max']);writeAI(runtime,['off']);
+ f.ctx.model={provider:'faux',id:'one',reasoning:true};f.ctx.modelRegistry={getAvailable:()=>[f.ctx.model]};
  process.argv[1]=join(host,'cli.mjs');process.env.DEVX_PI_CHAT_DIR=join(f.dir,'registry');process.env.TMUX_PANE='%999';delete process.env.DEVX_PI_AGENT_ID;delete process.env.DEVX_PI_CHAT_CONTAINER_ID;
  const {default:init}=await import(pathToFileURL(join(runtime,'bridge.mjs')).href);const lifecycle=await init({on(){return()=>{}},registerCommand(){}});t.after(()=>lifecycle.shutdown());f.ctx.mode='tui';await lifecycle.start(f.ctx);
  const registry=JSON.parse(readFileSync(join(f.dir,'registry','999.json'),'utf8'));
  const catalog=await new Promise((resolve,reject)=>{const req=httpRequest({socketPath:registry.socket,path:'/capabilities',headers:{Authorization:'Bearer '+registry.token}},res=>{let data='';res.on('data',chunk=>data+=chunk);res.on('end',()=>resolve(JSON.parse(data)))});req.on('error',reject);req.end()});
  assert.equal(catalog.agent_version,'9.8.7-host');
+ assert.deepEqual(catalog.thinking_levels,['low','max'],'levels come from the running Pi, not a package near the bridge');
+ assert.deepEqual(catalog.models[0].thinking_levels,['low','max']);
 });
 const previewPng={type:'image',mimeType:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='};
 const imageQuery=(f,id,index=0)=>({instance:'launch-one',session_id:'pi-one',history_generation:f.chat.historyGeneration,message_id:id,index});
@@ -690,4 +761,52 @@ test('pending command notification survives more than 200 other admissions withi
  const expired='00000000-0000-4000-8000-000000000002';f.chat.commandRequests.set(expired,Date.now()-1);
  f.chat.command({...send('00000000-0000-4000-8000-000000000203'),action:'command',text:'/mcp reconnect fixture'});
  assert.equal(f.chat.commandRequests.has(expired),false);
+});
+
+test('waitForChange returns immediately when stale, wakes on revision bump, times out, and closes cleanly',async t=>{
+ const f=fixture(t);
+ const rev=f.chat.revision;
+ // Already stale -> resolves immediately.
+ await f.chat.waitForChange(rev-1,500);
+ // Keep Node's event loop alive during assertions (waitForChange unrefs its timer).
+ const keepAlive=setTimeout(()=>{},2000);
+ try{
+  // Wakes immediately on revision increment.
+  const start=Date.now();
+  const waiting=f.chat.waitForChange(rev,2000);
+  setTimeout(()=>{f.chat.revision++;},20);
+  await waiting;
+  assert.ok(Date.now()-start<500,'expected immediate wake on revision bump');
+  assert.equal(f.chat._waiters.size,0);
+  // Timeout resolves without leaking waiters.
+  const tStart=Date.now();
+  await f.chat.waitForChange(f.chat.revision,100);
+  assert.ok(Date.now()-tStart>=80);
+  assert.equal(f.chat._waiters.size,0);
+  // Dispose wakes pending waiter cleanly.
+  const disposeWait=f.chat.waitForChange(f.chat.revision,5000);
+  const dStart=Date.now();
+  f.chat.dispose();
+  await disposeWait;
+  assert.ok(Date.now()-dStart<500,'expected immediate wake on dispose');
+  assert.equal(f.chat._waiters.size,0);
+ }finally{
+  clearTimeout(keepAlive);
+ }
+});
+
+test('toolOutputs returns matching bounded tool entries from history and live',t=>{
+ const f=fixture(t);
+ f.chat.history.push({id:'tool:h1',role:'tool',name:'bash',text:'x'.repeat(9000)});
+ f.chat.history.push({id:'u1',role:'user',text:'hi'});
+ f.chat.live.push({id:'tool:l1',role:'tool',name:'read',text:'partial',streaming:true});
+ const res=f.chat.toolOutputs(['tool:h1','tool:l1','u1','tool:missing']);
+ assert.equal(res.instance,f.chat.instance);
+ assert.equal(res.session_id,f.chat.sessionId);
+ assert.equal(res.history_generation,f.chat.historyGeneration);
+ assert.equal(res.outputs['tool:h1'].truncated,true);
+ assert.equal(res.outputs['tool:h1'].text.length,8192);
+ assert.deepEqual(res.outputs['tool:l1'],{text:'partial',streaming:true});
+ assert.equal(res.outputs['u1'],undefined);
+ assert.equal(res.outputs['tool:missing'],undefined);
 });

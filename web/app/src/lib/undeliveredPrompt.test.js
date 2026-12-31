@@ -22,6 +22,37 @@ test('a prompt that could not be sent waits for its session and survives a reloa
   assert.equal(createUndeliveredPrompts(storage).get('fix-login'), '')
 })
 
+test('a prompt handed back with files names where they are, and can be taken back out', () => {
+  const prompts = createUndeliveredPrompts(fakeStorage())
+  prompts.set('a', 'Fix this layout', { files: ['/up/a/1.png', '/up/a/2-notes.md'] })
+  const offered = prompts.get('a')
+  assert.equal(offered, 'Fix this layout\n\nAttached files:\n/up/a/1.png\n/up/a/2-notes.md')
+  prompts.clear('a')
+  prompts.retract('a', 'Fix this layout', { files: ['/up/a/1.png', '/up/a/2-notes.md'] })
+  assert.equal(prompts.takeBack('a', offered), true)
+})
+
+test('a prompt with files the owner already sent is not handed back', () => {
+  const prompts = createUndeliveredPrompts(fakeStorage())
+  prompts.hold('a', 'Fix this layout')
+  prompts.sent('a', 'Fix this layout')
+  prompts.set('a', 'Fix this layout', { files: ['/up/a/1.png'] })
+  assert.equal(prompts.get('a'), '')
+})
+
+test('files for a retry stay in this page and never fill the browser storage', () => {
+  const storage = fakeStorage()
+  const prompts = createUndeliveredPrompts(storage)
+  const files = [{ id: '1', name: 'shot.png', kind: 'image', data: 'BASE64DATA' }]
+  prompts.hold('a', 'Fix this layout', { again: { prompt: 'Fix this layout', files, fileCount: 1 } })
+  prompts.fail('a', 'no such project')
+  assert.deepEqual(prompts.failures()[0].again.files, files)
+  assert.ok(!storage.getItem('devx_undelivered_prompts_v1').includes('BASE64DATA'))
+  // After a reload the prompt is there, and the count says files are missing.
+  const again = createUndeliveredPrompts(storage).failures()[0].again
+  assert.deepEqual(again, { prompt: 'Fix this layout', fileCount: 1 })
+})
+
 test('prompts for sessions that no longer exist are dropped', () => {
   const storage = fakeStorage()
   const prompts = createUndeliveredPrompts(storage)
@@ -130,4 +161,21 @@ test('the prompt of a failed start is kept with its settings until it is retried
   assert.deepEqual(later.pending(), []) // nor followed
   later.clear('s')
   assert.deepEqual(createUndeliveredPrompts(storage).failures(), [])
+})
+
+test('worker drafts survive local pruning and never follow a replaced session or another worker', () => {
+  const storage = fakeStorage()
+  const workerStore = () => createUndeliveredPrompts(storage, undefined, Date.now, 'worker')
+  const key = '~Boat~si_one'
+  workerStore().hold(key, 'task')
+  const local = createUndeliveredPrompts(storage)
+  assert.deepEqual(local.pending(), [])
+  local.prune([])
+  const reloaded = workerStore()
+  const [held] = reloaded.pending()
+  reloaded.set(held.name, held.prompt, {unconfirmed:true})
+  assert.equal(reloaded.unconfirmed(key), true)
+  assert.equal(reloaded.get('~Boat~si_two'), '')
+  assert.equal(reloaded.get('~mac~si_one'), '')
+  assert.equal(reloaded.get(key), 'task')
 })

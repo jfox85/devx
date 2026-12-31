@@ -24,9 +24,10 @@ import { createPromptHistory } from './promptHistory.js'
 import { createDraftStore, createPendingStore, createAttachmentStore } from './chatStorage.js'
 
 import { piChatFetch, PiChatEventSource } from '../piChatTransport.js'
-import { classifySlash } from './chatCommands.js'
+import { classifySlash, slashName } from './chatCommands.js'
 import { attachmentPayload, validateAttachments } from './chatAttachments.js'
 import { createMessageImageCache } from './chatImages.js'
+import { applyPiChatDelta } from './chatDelta.js'
 
 export const MAX_TEXT_BYTES = 64 * 1024
 export const RECEIPT_GRACE_MS = 5000 // retained for consumers; never proves non-delivery
@@ -41,7 +42,7 @@ function defaultUnauthorized() {
   try { window.location.reload() } catch { /* ignore */ }
 }
 
-function browserStorage(name) {
+export function browserStorage(name) {
   try { return globalThis[name] ?? null } catch { return null }
 }
 
@@ -71,7 +72,7 @@ function mergeHistory(prefix, current) {
   return [...new Map([...prefix.filter(message => !currentIDs.has(message.id)), ...current].map(message => [message.id, message])).values()]
 }
 
-export function createPiChatController({ sessionName, windowIndex, initial = null, onBindingChange = null, deps = {} } = {}) {
+export function createPiChatController({ sessionName, windowIndex, initial = null, initialCatalog = null, onBindingChange = null, deps = {} } = {}) {
   const fetchFn = deps.fetch || piChatFetch
   const EventSourceImpl = deps.EventSource || PiChatEventSource
   const uuid = deps.uuid || defaultUuid
@@ -86,6 +87,20 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   const attachmentDrafts = createAttachmentStore({ storage: deps.sessionStorage ?? browserStorage('sessionStorage'), logger })
   const controlKey = String(windowIndex) + ':control'
   let catalogAbort = null, historyAbort = null, historyGeneration = 0, olderMessages = [], catalogAttemptedInstance = null
+  const STREAMING_TOOL_REFRESH_MS = 500
+  const expandedToolIds = new Set()
+  const toolOutputAborts = new Set()
+  const toolOutputSeq = new Map()
+  const streamingToolRefreshAt = new Map()
+  const streamingToolTimers = new Map()
+  const pendingStreamingToolIds = new Set()
+  const toolPageCursor = new Map()
+  function clearStreamingToolState() {
+    streamingToolRefreshAt.clear()
+    for (const timer of streamingToolTimers.values()) clearTimeout(timer)
+    streamingToolTimers.clear()
+    pendingStreamingToolIds.clear()
+  }
   const win = String(windowIndex ?? '')
   const baseQuery = () => new URLSearchParams({ name: sessionName, window: win })
 
@@ -111,7 +126,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     connected: false,
     binding: null,
     snapshot: null,
-    messages: [], imagePreviews: {},
+    messages: [], imagePreviews: {}, toolOutputs: {},
     draft: '',promptHistory:[],promptHistoryEnabled:promptHistory.enabled(),promptHistoryIndex:-1,
     error: '',
     failedText: null,
@@ -131,9 +146,24 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     getOwner:()=>state.binding&&state.snapshot?.instance===state.binding.instance&&state.snapshot?.session_id===state.binding.session_id ? {instance:state.binding.instance,session_id:state.binding.session_id,history_generation:state.snapshot.history_generation??0} : null,
     fetchImage:async(owner,messageId,index,signal)=>{
       const query=baseQuery();for(const [key,value]of Object.entries({...owner,message_id:messageId,index}))query.set(key,String(value))
-      const response=await fetchFn(`/api/pi-chat/image?${query}`,{credentials:'same-origin',signal})
+      const response=await fetchFn(`/api/pi-chat/image?${query}`,{credentials:'same-origin',headers:{Accept:'image/*, application/json;q=0.9'},signal})
       if(response.status===401)onUnauthorized()
       if(!response.ok)throw Error('Image unavailable')
+      const contentType=(response.headers?.get?.('content-type')||'').split(';',1)[0].trim().toLowerCase()
+      if(contentType.startsWith('image/')){
+        const parseNonNegInt = (raw) => (/^\d+$/.test(raw || '') ? Number(raw) : NaN)
+        const bytes=new Uint8Array(await response.arrayBuffer())
+        return {
+          binary:true,
+          instance:response.headers.get('x-pi-chat-instance')||'',
+          session_id:response.headers.get('x-pi-chat-session-id')||'',
+          history_generation:parseNonNegInt(response.headers.get('x-pi-chat-history-generation')),
+          message_id:response.headers.get('x-pi-chat-message-id')||'',
+          index:parseNonNegInt(response.headers.get('x-pi-chat-image-index')),
+          mime_type:contentType,
+          bytes,
+        }
+      }
       return response.json()
     },
     onChange:imagePreviews=>set({imagePreviews}),
@@ -146,11 +176,17 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const pending = s.pending
       ? { ...s.pending, instanceChanged: !!s.binding && s.pending.command.instance !== s.binding.instance }
       : null
+    // What the agy bridge refuses mid-turn: slash commands, a redirect once
+    // Stop was pressed, and anything while it switches model or conversation.
+    const busyAgy = snap?.agent === 'agy' && snap.state === 'running'
+    const stopRequested = s.stopping || (!!snap?.run_id && stopRequestedFor === snap.run_id)
+    const busyReason = !busyAgy ? '' : !snap.run_id ? 'switching' : slashName(s.draft) !== null ? 'command' : stopRequested && s.delivery === 'steer' ? 'stopping' : ''
     return {
       ...s,
       pending,
       tooLong,
-      canSend: live && !snap.waiting && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
+      busyReason,
+      canSend: !busyReason && live && !snap.waiting && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
       canStop: live && snap.state !== 'idle' && typeof snap.run_id === 'string' && snap.run_id !== ''
         && !s.stopping && stopRequestedFor !== snap.run_id,
     }
@@ -243,6 +279,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       patch.catalog = null; patch.catalogLoading=false; patch.historyLoading=false; catalogAttemptedInstance=null
       olderMessages = []; historyGeneration++
       patch.historyBefore = null; patch.historyHasMore = false
+      patch.toolOutputs = {}; expandedToolIds.clear(); toolOutputSeq.clear(); clearStreamingToolState(); toolPageCursor.clear()
+      for (const c of toolOutputAborts) c.abort()
+      toolOutputAborts.clear()
       catalogAbort?.abort(); catalogAbort = null; historyAbort?.abort(); historyAbort = null
     }
     Object.assign(patch,promptPatch(binding.session_id))
@@ -254,7 +293,52 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   function acceptSnapshot(snap) {
     const current = state.snapshot
     if (current && current.instance === snap.instance && snap.revision < current.revision) return false
-    if(current&&current.history_generation!==snap.history_generation)imageCache.reset()
+    if(current&&current.history_generation!==snap.history_generation){imageCache.reset();expandedToolIds.clear();toolOutputSeq.clear();clearStreamingToolState();toolPageCursor.clear();for(const c of toolOutputAborts)c.abort();toolOutputAborts.clear();set({toolOutputs:{}})}
+    const finishedExpanded = []
+    const streamingExpanded = []
+    if (current && expandedToolIds.size) {
+      const prevByID = new Map()
+      for (const m of current.messages) if (m && m.role === 'tool') prevByID.set(m.id, m)
+      for (const m of snap.messages) {
+        if (m && m.role === 'tool' && m.text_omitted && expandedToolIds.has(m.id)) {
+          const prev = prevByID.get(m.id)
+          if (prev?.streaming && !m.streaming) {
+            streamingToolRefreshAt.delete(m.id)
+            const t = streamingToolTimers.get(m.id)
+            if (t !== undefined) { clearTimeout(t); streamingToolTimers.delete(m.id) }
+            pendingStreamingToolIds.delete(m.id)
+            finishedExpanded.push(m.id)
+          } else if (m.streaming && prev && (m.text !== prev.text || m.text_bytes !== prev.text_bytes)) {
+            const loaded = state.toolOutputs[m.id]
+            const ts = now()
+            const elapsed = ts - (streamingToolRefreshAt.get(m.id) || 0)
+            if (!loaded?.refreshing && loaded?.status !== 'loading' && elapsed >= STREAMING_TOOL_REFRESH_MS) {
+              const t = streamingToolTimers.get(m.id)
+              if (t !== undefined) { clearTimeout(t); streamingToolTimers.delete(m.id) }
+              pendingStreamingToolIds.delete(m.id)
+              streamingToolRefreshAt.set(m.id, ts)
+              streamingExpanded.push(m.id)
+            } else if (loaded?.refreshing || loaded?.status === 'loading') {
+              pendingStreamingToolIds.add(m.id)
+            } else if (!streamingToolTimers.has(m.id)) {
+              const binding = state.binding ? { ...state.binding } : null
+              const gen = snap.history_generation ?? 0
+              const delay = Math.max(0, STREAMING_TOOL_REFRESH_MS - elapsed)
+              const timer = setTimeout(() => {
+                streamingToolTimers.delete(m.id)
+                if (destroyed || !expandedToolIds.has(m.id) || !binding || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
+                if (state.toolOutputs[m.id]?.refreshing || state.toolOutputs[m.id]?.status === 'loading') {
+                  pendingStreamingToolIds.add(m.id)
+                  return
+                }
+                loadToolOutputs([m.id], { force: true })
+              }, delay)
+              streamingToolTimers.set(m.id, timer)
+            }
+          }
+        }
+      }
+    }
     let echo = state.echo
     if (echo && echoBaseline) {
       // Any new user message clears the echo (Pi may normalize the text).
@@ -284,6 +368,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     // Bridges that report catalog_revision (agy) change commands and modes live.
     if (state.catalog && current && snap.catalog_revision !== current.catalog_revision && !catalogAbort) { catalogAttemptedInstance = null; loadCatalog() }
     else if (snap.capabilities && !state.catalog && !catalogAbort && catalogAttemptedInstance!==snap.instance) loadCatalog()
+    const toRefresh = finishedExpanded.length || streamingExpanded.length ? [...finishedExpanded, ...streamingExpanded] : []
+    if (toRefresh.length) loadToolOutputs(toRefresh, { force: true })
 
     return true
   }
@@ -301,9 +387,53 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if (destroyed || !state.binding || !EventSourceImpl) return
     const q = baseQuery()
     q.set('instance', state.binding.instance)
+    q.set('delta', '1')
+    q.set('max_messages', '40')
+    q.set('tool_summary', '1')
+    if (state.snapshot && state.snapshot.instance === state.binding.instance) {
+      q.set('since_revision', String(state.snapshot.revision))
+      q.set('since_session_id', state.binding.session_id)
+    }
     const stream = new EventSourceImpl(`/api/pi-chat/events?${q}`, { withCredentials: true })
     es = stream
     const isCurrent = () => !destroyed && es === stream
+
+    stream.addEventListener('ready', event => {
+      if (!isCurrent()) return
+      let meta
+      try { meta = JSON.parse(event.data) } catch { return }
+      if (
+        !meta ||
+        meta.instance !== state.binding?.instance ||
+        meta.session_id !== state.binding?.session_id ||
+        meta.revision !== state.snapshot?.revision
+      ) {
+        closeStream()
+        set({ connected: false, phase: 'reconnecting' })
+        discover()
+        return
+      }
+      attempt = 0
+      set({ connected: true, phase: 'live', error: state.phase === 'live' ? state.error : '' })
+      if (state.pending?.status === 'unknown' || state.controlPending?.status === 'unknown') checkPending()
+    })
+
+    stream.addEventListener('delta', event => {
+      if (!isCurrent()) return
+      let delta
+      try { delta = JSON.parse(event.data) } catch { return }
+      const nextSnap = applyPiChatDelta(state.snapshot, delta)
+      if (!nextSnap) {
+        closeStream()
+        set({ connected: false, phase: 'reconnecting' })
+        discover()
+        return
+      }
+      acceptSnapshot(nextSnap)
+      attempt = 0
+      set({ connected: true, phase: 'live', error: state.phase === 'live' ? state.error : '' })
+      if (state.pending?.status === 'unknown' || state.controlPending?.status === 'unknown') checkPending()
+    })
 
     stream.addEventListener('snapshot', event => {
       if (!isCurrent()) return
@@ -355,12 +485,24 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if (!data || data.available !== true || !data.binding || !isSnapshot(data.snapshot)) {
       closeStream()
       const hadBinding = !!state.binding
+      // Without a conversation, a late write could undo another chat's.
+      drafts.flush()
       set({ connected: false, phase: 'unavailable', binding: null })
       if (hadBinding && onBindingChange) onBindingChange(null)
       scheduleReconnect()
       return
     }
+    const providedCatalog = initialCatalog || data.capabilities || null
     adoptBinding(data.binding)
+    if (
+      providedCatalog &&
+      providedCatalog.instance === data.binding.instance &&
+      providedCatalog.session_id === data.binding.session_id &&
+      !state.catalog
+    ) {
+      catalogAttemptedInstance = data.binding.instance
+      set({ catalog: providedCatalog })
+    }
     acceptSnapshot(data.snapshot)
     if (state.phase !== 'offline') set({ phase: state.connected ? state.phase : (state.phase === 'connecting' ? 'connecting' : 'reconnecting') })
     openStream()
@@ -375,7 +517,10 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     let data = null
     let failure = ''
     try {
-      const res = await fetchFn(`/api/pi-chat?${baseQuery()}`, { credentials: 'same-origin', signal: controller.signal })
+      const q = baseQuery()
+      q.set('max_messages', '40')
+      q.set('tool_summary', '1')
+      const res = await fetchFn(`/api/pi-chat?${q}`, { credentials: 'same-origin', signal: controller.signal })
       if (res.status === 401) { onUnauthorized(); failure = 'Signed out' }
       else if (!res.ok) failure = `Chat discovery failed (${res.status})`
       else data = await res.json()
@@ -494,7 +639,14 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     receiptTimer = setTimeout(() => { receiptTimer = null; checkPending() }, wait)
   }
 
-  async function send() {
+  function waitForReceipt(command) {
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>{completionWaiters.delete(command.request_id);resolve(false)},30000)
+      completionWaiters.set(command.request_id,{resolve,timer})
+    })
+  }
+
+  async function send({waitForAcceptance = false} = {}) {
     if (destroyed || !state.canSend) return false
     const text = state.draft
     const binding = state.binding
@@ -520,6 +672,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if(!pendingStore.save(sessionName,windowIndex,record)) {
       set({error:'Could not save this send safely. Nothing was sent. Free browser storage or reload and try again.'});return false
     }
+    // Send + next also needs the eventual receipt when the POST is ambiguous.
+    // Never repeat the send. A session switch or timeout cancels navigation.
+    const completion = waitForAcceptance ? waitForReceipt(command) : null
     echoBaseline = new Set(state.messages.filter(m => m?.role === 'user').map(m => m.id))
     drafts.clear(binding.session_id)
     resetPromptNavigation()
@@ -532,7 +687,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       outcome = { state: 'unknown', error: '' }
     }
     settle(record, outcome)
-    return outcome.state === 'accepted'
+    return completion ?? (outcome.state === 'accepted')
   }
 
   async function stop() {
@@ -626,10 +781,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     const command={instance:state.binding.instance,session_id:state.binding.session_id,request_id:uuid(),...fields}
     const record={command,draft:'',createdAt:now(),channel:'control'}
     if(!pendingStore.save(sessionName,controlKey,record)) {set({error:'Could not save this request safely. Nothing was sent. Free browser storage or reload and try again.'});return false}
-    const completion=new Promise(resolve=>{
-      const timer=setTimeout(()=>{completionWaiters.delete(command.request_id);resolve(false)},30000)
-      completionWaiters.set(command.request_id,{resolve,timer})
-    })
+    const completion = waitForReceipt(command)
     set({controlPending:{...record,status:'sending'},error:''})
     let outcome
     try{outcome=await postCommand(command)}catch{outcome={state:'unknown'}}
@@ -667,7 +819,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     // Start retaining the visible prefix before awaiting the page; streaming
     // may evict it while the request is in flight, or before a failed-page retry.
     olderMessages=persistedPrefix(mergeHistory(olderMessages,state.snapshot.messages))
-    const q=baseQuery();q.set('instance',binding.instance);q.set('limit','50');if(state.historyBefore)q.set('before',state.historyBefore)
+    const requestedBefore = state.historyBefore || ''
+    const q=baseQuery();q.set('instance',binding.instance);q.set('limit','50');q.set('tool_summary','1');if(requestedBefore)q.set('before',requestedBefore)
     set({historyLoading:true,historyError:''});const deadline=setTimeout(()=>controller.abort(),8000)
     try {
       const response=await fetchFn(`/api/pi-chat/history?${q}`,{credentials:'same-origin',signal:controller.signal})
@@ -675,11 +828,121 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       const data=await response.json()
       if(destroyed||historyAbort!==controller||!sameBinding(binding,state.binding)||historyGeneration!==generation)return false
       if(data.instance!==binding.instance||data.session_id!==binding.session_id||!Array.isArray(data.messages)||data.history_generation!==state.snapshot?.history_generation)throw new Error('Pi changed. Reconnect before loading history.')
+      if(requestedBefore){
+        for(const m of data.messages){
+          if(m&&m.role==='tool'&&m.text_omitted&&m.id)toolPageCursor.set(m.id,requestedBefore)
+        }
+      }
       olderMessages=persistedPrefix(mergeHistory(data.messages,olderMessages))
       const messages=mergeHistory(olderMessages,state.snapshot.messages)
       set({messages,historyBefore:data.before||null,historyHasMore:!!data.has_more});seedPrompts(binding.session_id,messages,data.history_generation);return true
     }catch(error){if(!destroyed&&historyAbort===controller)set({historyError:error.message||'Could not load earlier messages.'});return false}
     finally{clearTimeout(deadline);if(historyAbort===controller){historyAbort=null;if(!destroyed)set({historyLoading:false})}}
+  }
+
+  async function loadToolOutputs(ids, { force = false } = {}) {
+    if (destroyed || !state.binding || !state.snapshot || !Array.isArray(ids) || !ids.length) return
+    const unique = [...new Set(ids.filter(id => typeof id === 'string' && id))]
+    for (const id of unique) expandedToolIds.add(id)
+    const toFetch = unique.filter(id => {
+      if (force) return true
+      const existing = state.toolOutputs[id]
+      return !existing || existing.status === 'error'
+    })
+    if (!toFetch.length) return
+    const binding = { ...state.binding }
+    const gen = state.snapshot.history_generation ?? 0
+    // Reserve every ID upfront before awaiting the first batch so reactive
+    // callers never double-dispatch later chunks.
+    const allSeqs = new Map()
+    const loadingPatch = { ...state.toolOutputs }
+    const ts = now()
+    for (const id of toFetch) {
+      const seq = (toolOutputSeq.get(id) || 0) + 1
+      toolOutputSeq.set(id, seq)
+      allSeqs.set(id, seq)
+      streamingToolRefreshAt.set(id, ts)
+      const prev = state.toolOutputs[id]
+      if (prev?.status === 'ready') {
+        loadingPatch[id] = { ...prev, refreshing: true }
+      } else {
+        loadingPatch[id] = { status: 'loading' }
+      }
+    }
+    set({ toolOutputs: loadingPatch })
+    const byCursor = new Map()
+    for (const id of toFetch) {
+      const cursor = toolPageCursor.get(id) || ''
+      let group = byCursor.get(cursor)
+      if (!group) {
+        group = []
+        byCursor.set(cursor, group)
+      }
+      group.push(id)
+    }
+    for (const [cursor, group] of byCursor.entries()) {
+      for (let i = 0; i < group.length; i += 25) {
+        const batch = group.slice(i, i + 25)
+        if (destroyed || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
+        const controller = new AbortController()
+        toolOutputAborts.add(controller)
+        const deadline = setTimeout(() => controller.abort(), 8000)
+        try {
+          const q = baseQuery()
+          q.set('instance', binding.instance)
+          if (cursor) q.set('before', cursor)
+          for (const id of batch) q.append('message_id', id)
+          const res = await fetchFn(`/api/pi-chat/tool-output?${q}`, { credentials: 'same-origin', signal: controller.signal })
+          if (res.status === 401) { onUnauthorized(); throw new Error('Signed out') }
+          if (!res.ok) throw new Error('Could not load output')
+          const data = await res.json()
+          if (destroyed || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
+          if (data?.instance !== binding.instance || data?.session_id !== binding.session_id || (data?.history_generation ?? 0) !== gen) return
+          const next = { ...state.toolOutputs }
+          const outputs = data.outputs || {}
+          let changed = false
+          for (const id of batch) {
+            if (toolOutputSeq.get(id) !== allSeqs.get(id)) continue
+            changed = true
+            const item = outputs[id]
+            if (item && typeof item.text === 'string') {
+              next[id] = { status: 'ready', text: item.text, truncated: !!item.truncated, streaming: !!item.streaming }
+            } else {
+              next[id] = { status: 'error', error: 'Output unavailable' }
+            }
+          }
+          if (changed) set({ toolOutputs: next })
+        } catch (err) {
+          if (destroyed || !sameBinding(binding, state.binding) || (state.snapshot?.history_generation ?? 0) !== gen) return
+          const next = { ...state.toolOutputs }
+          let changed = false
+          for (const id of batch) {
+            if (toolOutputSeq.get(id) !== allSeqs.get(id)) continue
+            if (next[id]?.status === 'loading') {
+              changed = true
+              next[id] = {
+                status: 'error',
+                error: controller.signal.aborted ? 'Output request interrupted' : (err?.message || 'Could not load output'),
+              }
+            } else if (next[id]?.status === 'ready' && next[id]?.refreshing) {
+              changed = true
+              next[id] = { ...next[id], refreshing: false }
+            }
+          }
+          if (changed) set({ toolOutputs: next })
+        } finally {
+          clearTimeout(deadline)
+          toolOutputAborts.delete(controller)
+          if (!destroyed && sameBinding(binding, state.binding) && (state.snapshot?.history_generation ?? 0) === gen) {
+            const followUp = batch.filter(id => pendingStreamingToolIds.has(id) && toolOutputSeq.get(id) === allSeqs.get(id))
+            if (followUp.length) {
+              for (const id of followUp) pendingStreamingToolIds.delete(id)
+              void loadToolOutputs(followUp, { force: true })
+            }
+          }
+        }
+      }
+    }
   }
 
   // ---- public API ----------------------------------------------------------
@@ -713,7 +976,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     setPromptHistoryEnabled:enabled=>{if(!enabled&&promptNavigation)restorePromptDraft();promptHistory.setEnabled(enabled);resetPromptNavigation();refreshPromptHistory();return state.promptHistoryEnabled},
     send,
     stop,
-    loadCatalog, loadOlder,
+    loadCatalog, loadOlder, loadToolOutputs,
     loadImage:(messageId,index,retry=false)=>imageCache.load(messageId,index,retry),
     pinImage:key=>imageCache.pin(key),
     imageFailed:(key,url)=>imageCache.fail(key,url),
@@ -758,6 +1021,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // offline. Fence their callbacks immediately; keep history and drafts.
       closeStream()
       cancelCatalog();historyAbort?.abort();historyAbort=null
+      for (const c of toolOutputAborts) c.abort()
+      toolOutputAborts.clear()
+      clearStreamingToolState()
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()
@@ -768,13 +1034,28 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       drafts.flush()
     },
 
+    // Quietly release the SSE socket on background/unload without flashing an
+    // offline state; wake() resumes cheaply via since_revision -> event: ready.
+    suspend() {
+      if (destroyed || !started) return
+      closeStream()
+      if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null }
+      if (discovery) { discovery.abort(); discovery = null }
+      cancelCatalog();historyAbort?.abort();historyAbort=null
+      clearStreamingToolState()
+    },
+
     // Called on visibility/online: reconnect promptly if we're not live.
     wake() {
       if (destroyed || !started) return
       // A suspended mobile browser can retain a live-looking but dead socket.
-      // Replace it even without onerror and fetch an authoritative snapshot.
+      // Replace it even without onerror and rediscover with a bounded snapshot
+      // (max_messages=40); the replacement stream opens with since_revision so
+      // unchanged state responds with a tiny event: ready instead of resending.
       closeStream()
       cancelCatalog();historyAbort?.abort();historyAbort=null
+      for (const c of toolOutputAborts) c.abort()
+      toolOutputAborts.clear()
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) receiptAbort.abort()
@@ -798,6 +1079,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       commandsInFlight.clear()
       closeStream()
       catalogAbort?.abort();catalogAbort=null;historyAbort?.abort();historyAbort=null
+      for (const c of toolOutputAborts) c.abort()
+      toolOutputAborts.clear()
+      clearStreamingToolState()
       set({catalogLoading:false,historyLoading:false})
       if (discovery) { discovery.abort(); discovery = null }
       if (receiptAbort) { receiptAbort.abort(); receiptAbort = null }

@@ -44,7 +44,10 @@ untracked=$(git ls-files --others web/dist)
 test -z "$untracked" || { echo "$untracked"; exit 1; }
 ```
 
-These checks are enforced in CI and will cause builds to fail if not passing.
+The main branch ruleset requires up-to-date branches and the GitHub Actions
+build, test, web and lint checks. When renaming jobs or changing a matrix
+(including Go versions), update the required check names in the ruleset
+so pull requests can still merge.
 
 ## Common Development Commands
 
@@ -96,10 +99,10 @@ go test -race ./...              # Run tests with race detector
    - `discovery.go`: Project-level config discovery (walks up directory tree)
    - `projects.go`: Project registry for quick access
 
-4. **Caddy Integration** (`caddy/`): HTTPS proxy management
+4. **Caddy Integration** (`caddy/`): Local HTTP proxy management
    - `routes.go`: Route creation and management via Caddy API
    - `health.go`: Caddy health checks and auto-repair
-   - `provisioning.go`: Caddy configuration and startup helpers
+   - `config.go` builds and reloads the local Caddy configuration
 
 5. **TUI** (`tui/`): Terminal User Interface using Bubble Tea
    - `model.go`: TUI state and model
@@ -108,7 +111,7 @@ go test -race ./...              # Run tests with race detector
 
 ### Key Design Patterns
 
-- **Session Metadata**: All session state is persisted in `sessions.json` files (global or project-level)
+- **Session Metadata**: All projects share `~/.config/devx/sessions.json`
 - **Configuration Hierarchy**: Project configs (`.devx/`) override global configs (`~/.config/devx/`)
 - **Port Allocation**: Uses `go-getport` for finding available ports dynamically
 - **Service Abstraction**: Services are defined by name (ui, api, etc.) with automatic port/host generation
@@ -119,7 +122,7 @@ go test -race ./...              # Run tests with race detector
 
 - **Git Worktree Management**: Creates isolated development environments at `.worktrees/<session-name>`
 - **Environment Variables**: Generated `.envrc` files contain `<SERVICE>_PORT` and `<SERVICE>_HOST` variables
-- **Caddy Routes**: Creates HTTPS routes like `https://<session>-<service>.localhost`
+- **Caddy Routes**: Creates local HTTP routes like `http://<project>-<session>-<service>.localhost`
 - **Attention Flags**: Visual notification system for sessions needing attention
 - **Editor Tracking**: Monitors editor PIDs to detect when editors are closed
 - **Bootstrap Files**: Copies specified files from project root to new worktrees

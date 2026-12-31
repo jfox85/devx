@@ -1,6 +1,6 @@
 <!-- web/app/src/lib/NewSessionModal.svelte -->
 <script>
-  import { onMount, createEventDispatcher, tick } from 'svelte'
+  import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte'
   import { createSession, startSession, getSettings, getTidyPlan, listModels, listProjects } from '../api.js'
   import { trapTab } from './focusTrap.js'
   import { portal } from './portal.js'
@@ -8,10 +8,16 @@
   import TidyPanel from './TidyPanel.svelte'
   import { tidySummary } from './tidySummary.js'
   import ModelPicker from './chat/ModelPicker.svelte'
+  import EffortSelect from './chat/EffortSelect.svelte'
+  import { effortLabel, fitEffort } from './chat/effort.js'
+  import DictationBar from './chat/DictationBar.svelte'
+  import { dictationSupported, insertDictation } from './chat/dictation.js'
   import { modelFromRef } from './chat/modelDisplayName.js'
   import { providerLabel } from './chat/providerNames.js'
   import { providerLogo } from './chat/providerLogos.js'
   import { agentHotkeyIndex, filterProjects } from './projectFilter.js'
+  import { attachmentPayload, prepareAttachment, validateAttachments } from './chat/chatAttachments.js'
+  import { DESKTOP_EVENTS, claimFiles, clipboardImageFile, fileFromBase64, isDesktop } from './desktopBridge.js'
 
   const dispatch = createEventDispatcher()
 
@@ -19,8 +25,62 @@
   const YOLO_KEY = 'devx_agent_yolo'
 
   // What the box opens with: a handoff to review, or a failed start being
-  // retried. { prompt, project, agent, model, target, name, title, handoff }
+  // retried. { prompt, project, agent, model, effort, target, name, title, handoff,
+  // files, fileCount }
   export let initial = {}
+  export let managedStart = null
+  export let preferredWorker = ''
+  let workers = {}, worker = '', prepared = null, createdID = '', openAfter = true
+  let submission = null
+  $: boat = workers[worker]?.fresh || workers[worker]?.leased
+  function chooseWorker(id) {
+    worker = id
+    const {projects: aliases, catalog} = workers[id]
+    projects = aliases
+    modelLists = {pi:catalog.pi, agy:catalog.agy}
+    modelChoices = {}
+    modelPickerOpen = false
+    agentOverride = ''
+    yolo = false
+    agents = [{name:'pi', label:'Pi', command:'devx pi -c'}]
+    if (catalog.agy.models?.length) {
+      agents = [...agents, {name:'agy-chat', label:'Antigravity Chat', command:'devx agy chat -c', yolo:catalog.allowYolo}]
+    }
+    project = projects.includes(project) ? project : projects[0] || ''
+    usualProject = project
+    projectListOpen = false
+  }
+
+  async function submitManaged(text, branch, open, options) {
+    if (!prepared) {
+      if (!worker || !projects.includes(project)) throw Error('Choose a worker and project.')
+      openAfter = open
+      managedStart.validateBranch?.(branch)
+      if (boat) {
+        if (/^[!/]/.test(text)) throw Error('Send commands manually in the session.')
+        if (new TextEncoder().encode(text).length>65536) throw Error('Prompt exceeds 64 KiB.')
+        if (!submission) submission={Request:crypto.randomUUID().replaceAll('-',''),Worker:worker,
+          Project:project,Name:branch || managedStart.branchFor(text),Prompt:text,Model:options.model}
+        await managedStart.enqueue(submission, open)
+        try {localStorage.setItem(LAST_PROJECT_KEY,project)} catch {}
+        dispatch('close')
+        return
+      }
+      prepared = await managedStart.prepare(worker, project, branch, text, msg => progress = [msg], options)
+      createdID = prepared.id
+      if (text) return
+    }
+    if (text) {
+      dispatch('started', {
+        remote: true, name: '~' + prepared.id, href: '#session=' + prepared.id,
+        display_name: prepared.name, worker: prepared.worker, project,
+        prompt: text, open: openAfter, launch: prepared.launch,
+      })
+    }
+    try { if (project) localStorage.setItem(LAST_PROJECT_KEY, project) } catch { /* optional preference */ }
+    if (!text && openAfter) location.hash = '#session=' + createdID
+    dispatch('close')
+  }
 
   let prompt = initial.prompt || ''
   let promptEl
@@ -35,11 +95,15 @@
   let projectAgents = {}
   let agentOverride = initial.agent || ''
   let noWorktree = []
-  let model = initial.model || ''
-  let models = []
-  let defaultModel = ''
+  // Pi and Antigravity (agy, agy-chat) each have their own models, so each
+  // keeps its own choice while the agent is switched back and forth.
+  let modelChoices = initial.model ? { [initial.model.startsWith('agy/') || ['agy', 'agy-chat'].includes(initial.agent) ? 'agy' : 'pi']: initial.model } : {}
+  let modelLists = {}          // { pi|agy: { models, names, default, error, loading } }
   let modelPickerOpen = false
   let pickedModel = ''
+  // The effort goes with Pi's chosen model; '' is that model's default.
+  let effortChoice = initial.effort || ''
+  let pickedEffort = ''
   let modelButton
   // A project the owner picked, or a handoff or retry came with, is never
   // changed. Otherwise the box follows a project named in the prompt, and
@@ -53,7 +117,14 @@
   let yolo = localStorage.getItem(YOLO_KEY) === '1'
   let projectsLoading = true
   let projectLoadError = ''
-  let error = ''
+  // Images and text files sent along with the prompt, with the same limits as
+  // in an open chat. Their contents do not survive a page reload.
+  let files = initial.files || []
+  let preparing = 0
+  let photoInput, cameraInput, fileInput
+  let addOpen = false
+  let addButton
+  let error = initial.fileCount > files.length ? 'The attached files were lost when the page reloaded. Add them again.' : ''
   let loading = false
   let progress = []
   let nameInputEl
@@ -86,16 +157,51 @@
   $: yoloAvailable = !!selectedAgentInfo?.yolo
   $: advancedSummary = [selectedTarget, name.trim() ? `branch ${name.trim()}` : '', yoloAvailable && yolo ? 'no permission prompts' : ''].filter(Boolean).join(' · ')
   // '' (default / current directory) is always the first option.
-  $: projectOptions = ['', ...filterProjects(projects, projectListOpen ? projectQuery : '')]
+  $: projectOptions = [...(managedStart ? [] : ['']), ...filterProjects(projects, projectListOpen ? projectQuery : '')]
   $: if (projectActive >= projectOptions.length) projectActive = Math.max(0, projectOptions.length - 1)
-  $: shownModel = model || defaultModel ? modelFromRef(model || defaultModel) : null
+  // Only agy's host sessions can start on a chosen model.
+  $: modelAgent = selectedAgent === 'pi' ? 'pi' : ['agy', 'agy-chat'].includes(selectedAgent) && selectedTarget === 'host' ? 'agy' : ''
+  $: model = modelChoices[modelAgent] || ''
+  $: effort = modelAgent === 'pi' && model && !managedStart ? effortChoice : ''
+  // Before modelList, which would otherwise miss that the list is loading.
+  $: if (!managedStart && modelAgent && !modelLists[modelAgent]) loadModels(modelAgent)
+  $: modelList = modelLists[modelAgent] || {}
+  $: pickedLevels = (!managedStart && modelList.efforts?.[pickedModel]) || []
+  // What the owner picked, as far as the model has it. A retried effort is
+  // kept while the levels are still loading; one that cannot be shown is not.
+  $: shownEffort = !pickedEffort ? '' : pickedLevels.length > 1 ? fitEffort(pickedEffort, pickedLevels)
+    : modelList.loading && pickedModel === model ? effort : ''
+  $: pickedDefault = modelList.default_efforts?.[pickedModel]
+  $: models = modelList.models || []
+  $: defaultModel = modelList.default || ''
+  $: shownModel = model || defaultModel ? namedModel(model || defaultModel, modelList.names) : null
+  // The picker lists one agent's models, so it goes when the agent changes.
+  let pickerAgent = ''
+  // The list can still be loading when the picker opens.
+  $: if (modelPickerOpen && !pickedModel) pickedModel = model || defaultModel
+  $: if (modelPickerOpen && pickerAgent !== modelAgent) modelPickerOpen = false
+  // A model that came with a handoff or retry is never dropped without a word.
+  $: modelUnused = !modelAgent && modelChoices.agy && ['agy', 'agy-chat'].includes(selectedAgent) ? namedModel(modelChoices.agy, modelLists.agy?.names).name : ''
+
+  function namedModel(ref, names) {
+    const found = modelFromRef(ref)
+    return names?.[ref] ? { ...found, name: names[ref] } : found
+  }
+  async function loadModels(agent) {
+    if (managedStart) return
+    modelLists = { ...modelLists, [agent]: { loading: true } }
+    let list
+    // The agent's default still works without a list.
+    try { list = await listModels(agent) } catch (e) { list = { error: e.message || 'Could not list models' } }
+    modelLists = { ...modelLists, [agent]: list }
+  }
 
   // What is lying around in the chosen project's main folder. Only a hint:
   // starting a session never waits for it or depends on it.
   let tidy = null
   let tidyOpen = false
   let tidyAsked = 0
-  $: loadTidy(projectsLoading || noWorktree.includes(project) ? '' : project)
+  $: loadTidy(managedStart || projectsLoading || noWorktree.includes(project) ? '' : project)
   async function loadTidy(alias) {
     const asked = ++tidyAsked
     tidy = null
@@ -118,26 +224,145 @@
     const alias = project
     const started = await startSession(text, alias, { name: branch || undefined })
     dispatch('started', { ...started, prompt: text, project: alias, open: true, aside: true, again: { prompt: text, project: alias, name: branch } })
-    if (hasPrompt || name.trim()) reviewStarted = started.display_name || started.name
-    else dispatch('close')
+    if (hasPrompt || files.length || name.trim()) reviewStarted = started.display_name || started.name
+    else dismiss()
   }
+
+  // A start on a managed worker sends text only. Say so rather than drop files.
+  const NO_MANAGED_FILES = 'Files cannot be sent with a new session on a managed worker yet. Add them in the session once it is open.'
+  // Files are not taken while a start is under way or waiting to be confirmed,
+  // or behind a dialog opened from this box. An error set then would also take
+  // away the button that confirms a managed start.
+  const filesPaused = () => loading || !!prepared || !!createdID || !!submission || tidyOpen || modelPickerOpen
+  async function addFiles(list) {
+    const chosen = Array.from(list || [])
+    if (!chosen.length || filesPaused()) return
+    if (managedStart) { error = NO_MANAGED_FILES; return }
+    error = ''
+    preparing += chosen.length
+    const failures = new Set()
+    for (const file of chosen) {
+      try {
+        const added = await prepareAttachment(file)
+        // Read after the wait: another add or a removal may have changed it.
+        const next = [...files, added]
+        const problem = validateAttachments(next)
+        if (problem) failures.add(problem)
+        else files = next
+      } catch (e) {
+        failures.add(e.message || 'Could not add this file.')
+      } finally {
+        preparing--
+      }
+    }
+    // Added to what is there: a drop the desktop app refused may be shown.
+    if (failures.size) error = [...new Set([error, ...failures])].filter(Boolean).join(' ')
+  }
+  function removeFile(id) {
+    files = files.filter(file => file.id !== id)
+    promptEl?.focus()
+  }
+  // The picker opens over the page; focus waits on the plus button, since the
+  // option that was clicked is gone.
+  function pickFrom(input) {
+    input?.click()
+    closeAdd()
+  }
+  function closeAdd() {
+    addOpen = false
+    addButton?.focus()
+  }
+  function chooseFiles(e) {
+    const chosen = Array.from(e.currentTarget.files || [])
+    e.currentTarget.value = '' // so the same file can be chosen again
+    addFiles(chosen)
+  }
+  // WKWebView leaves images out of the paste event, so ask the host. It counts
+  // as a file being read, so a start waits for it.
+  async function pasteFromDesktop() {
+    if (filesPaused()) return
+    if (managedStart) { error = NO_MANAGED_FILES; return }
+    preparing++
+    try {
+      const file = await clipboardImageFile()
+      if (file) await addFiles([file])
+    } catch {
+      error = 'Could not read the image on the clipboard.'
+    } finally {
+      preparing--
+    }
+  }
+  // On window, because a paste with no text field focused fires at the body.
+  // The page's own handler leaves pastes alone while this box is open.
+  function handlePaste(e) {
+    const pasted = Array.from(e.clipboardData?.files || [])
+    if (pasted.length) {
+      e.preventDefault()
+      addFiles(pasted)
+    } else if (isDesktop() && !e.clipboardData?.getData('text/plain')) {
+      e.preventDefault()
+      pasteFromDesktop()
+    }
+  }
+  const dragsFiles = e => Array.from(e.dataTransfer?.types || []).includes('Files')
+  function handleDragOver(e) { if (dragsFiles(e)) e.preventDefault() }
+  function handleDrop(e) {
+    if (!dragsFiles(e)) return // dragged text goes into the field as usual
+    e.preventDefault()
+    addFiles(e.dataTransfer.files)
+  }
+  // The desktop app reports file drops and its Paste Image menu item on
+  // window. The claim keeps them from the session behind this box.
+  function handleDesktopDrop(e) {
+    if (filesPaused()) return
+    const dropped = []
+    let unreadable = false
+    for (const payload of Array.isArray(e.detail) ? e.detail : []) {
+      try { dropped.push(fileFromBase64(payload)) } catch { unreadable = true }
+    }
+    addFiles(dropped)
+    if (unreadable) error = 'Could not read a dropped file.'
+  }
+  function handleDesktopDropRejected() {
+    if (filesPaused()) return
+    // The desktop app hands over dropped images only.
+    error = managedStart ? NO_MANAGED_FILES : "Couldn't add a dropped file. Only images can be dropped in the desktop app; add text files with the plus button."
+  }
+  function handleDesktopPasteImage() {
+    pasteFromDesktop()
+  }
+  const releaseFiles = claimFiles()
+  window.addEventListener('devx:pasteImage', handleDesktopPasteImage)
+  window.addEventListener(DESKTOP_EVENTS.fileDrop, handleDesktopDrop)
+  window.addEventListener(DESKTOP_EVENTS.fileDropRejected, handleDesktopDropRejected)
+  onDestroy(() => {
+    releaseFiles()
+    window.removeEventListener('devx:pasteImage', handleDesktopPasteImage)
+    window.removeEventListener(DESKTOP_EVENTS.fileDrop, handleDesktopDrop)
+    window.removeEventListener(DESKTOP_EVENTS.fileDropRejected, handleDesktopDropRejected)
+  })
 
   function openModelPicker() {
     pickedModel = model || defaultModel
+    pickedEffort = effort
+    pickerAgent = modelAgent
+    if (modelList.error) loadModels(modelAgent)
     modelPickerOpen = true
   }
   function closeModelPicker() {
     modelPickerOpen = false
     tick().then(() => modelButton?.focus())
   }
-  function useModel(ref) {
-    model = ref === defaultModel ? '' : ref
+  function useModel(ref, level = '') {
+    // An effort is only sent along with the model it was chosen for.
+    modelChoices = { ...modelChoices, [modelAgent]: ref === defaultModel && !level ? '' : ref }
+    if (modelAgent === 'pi') effortChoice = level
     closeModelPicker()
   }
   $: projectDisplay = projectListOpen ? projectQuery : (project || '')
 
   function highlightChosenProject() {
-    const i = ['', ...filterProjects(projects, '')].indexOf(project)
+    const i = [...(managedStart ? [] : ['']), ...filterProjects(projects, '')].indexOf(project)
     projectActive = i >= 0 ? i : 0
   }
 
@@ -173,7 +398,7 @@
     // Compute from the new query: the reactive projectOptions is not updated
     // until after this handler returns.
     const matches = filterProjects(projects, projectQuery)
-    projectActive = projectQuery.trim() && matches.length > 0 ? 1 : 0
+    projectActive = projectQuery.trim() && matches.length > 0 && !managedStart ? 1 : 0
   }
 
   function onProjectKeydown(e) {
@@ -181,6 +406,7 @@
       e.preventDefault()
       if (!projectListOpen) { openProjectList(); return }
       const n = projectOptions.length
+      if (!n) return
       projectActive = (projectActive + (e.key === 'ArrowDown' ? 1 : -1) + n) % n
       document.getElementById(`session-project-opt-${projectActive}`)?.scrollIntoView({ block: 'nearest' })
       return
@@ -208,19 +434,60 @@
     chooseProject(project)
   }
 
+  // Voice dictation into the prompt. The bar takes the place of the box's
+  // buttons, and of an empty prompt, without changing the box's height.
+  // A managed start never loads the settings, so it has no microphone.
+  let dictationEnabled = false
+  let dictating = false
+  let dictationHeight = 0
+  let promptBox
+  $: showMic = dictationEnabled && dictationSupported()
+  function dictate() {
+    error = ''
+    addOpen = false
+    dictationHeight = promptBox.offsetHeight
+    dictating = true
+  }
+  async function finishDictation(result, start) {
+    dictating = false
+    if (!promptEl) return
+    if (result?.error) error = result.error
+    if (result?.text) {
+      const next = insertDictation(prompt, result.text, promptEl.selectionStart, promptEl.selectionEnd)
+      prompt = next.value
+      // The project can follow from the new words, so let that settle first.
+      await tick()
+      promptEl?.setSelectionRange(next.caret, next.caret)
+      if (start && !loading && !preparing) handleSubmit(true)
+    }
+    await tick()
+    // On a phone, focusing would raise the keyboard over the text to review.
+    if (!window.matchMedia?.('(pointer: coarse)').matches) promptEl?.focus()
+  }
+
   onMount(async () => {
     // Explicitly focus the prompt — autofocus alone fails when an iframe held focus.
     // Retry after layout because desktop Wails/ttyd can reclaim focus briefly.
     focusPrompt()
     setTimeout(refocusPromptIfLost, 0)
     setTimeout(refocusPromptIfLost, 80)
+    if (managedStart) {
+      try {
+        workers = await managedStart.projects()
+        const ids = Object.keys(workers).filter(id => workers[id].projects.length).sort()
+        if (!ids.length) throw Error('No online worker has an enabled project.')
+        chooseWorker(ids.includes(preferredWorker) ? preferredWorker : ids.find(id=>!workers[id].fresh && !workers[id].leased) || ids[0])
+      } catch (e) { projectLoadError = e.message }
+      finally { projectsLoading = false }
+      return
+    }
     try {
       const settings = await getSettings()
       defaultTarget = settings.default_session_target || 'host'
       agents = settings.agents || []
       defaultAgent = settings.default_agent || 'pi'
+      dictationEnabled = !!settings.dictation_enabled
     } catch { /* settings are optional; keep fallback */ }
-    listModels().then(data => { models = data.models || []; defaultModel = data.default || '' }).catch(() => { /* Pi's default still works */ })
     try {
       const projectData = await listProjects()
       projects = projectData.projects || []
@@ -245,16 +512,21 @@
   })
 
   $: hasPrompt = prompt.trim() !== ''
-  $: emptySession = !hasPrompt && name.trim() !== ''
+  $: emptySession = !hasPrompt && !files.length && name.trim() !== ''
 
   // With a prompt, the server names the session from it, creates it, starts
   // the agent and sends the prompt; the dialog closes at once and the list
   // shows the session starting. open=false leaves it running in the background.
   // With only a branch name it creates an empty session, as before.
   async function handleSubmit(open = true) {
-    if (loading) return
+    if (loading || preparing || dictating || createdID && error) return
     const text = prompt.trim()
     const branch = name.trim()
+    if (!text && files.length) {
+      error = 'Enter a prompt to go with the attached files.'
+      promptEl?.focus()
+      return
+    }
     if (!text && !branch) {
       error = 'Enter a prompt to start. A branch name alone creates an empty session.'
       promptEl?.focus()
@@ -270,23 +542,26 @@
     progress = []
     const options = {
       target: selectedTarget,
-      agent: agents.length ? selectedAgent : undefined,
+      agent: agents.length || model ? selectedAgent : undefined,
       yolo: yoloAvailable && yolo,
-      model: selectedAgent === 'pi' ? model.trim() : '',
+      model: model.trim(),
+      effort,
     }
     try {
+      if (managedStart) return await submitManaged(text, branch, open, options)
       if (text) {
-        const started = await startSession(text, project || undefined, { ...options, name: branch || undefined, title: initial.title, handoff: initial.handoff })
+        const started = await startSession(text, project || undefined, { ...options, ...attachmentPayload(files), name: branch || undefined, title: initial.title, handoff: initial.handoff })
         rememberChoices()
-        const again = { prompt: text, project, agent: agentOverride, model, target: targetOverride, name: branch, title: initial.title, handoff: initial.handoff }
+        const again = { prompt: text, project, agent: agentOverride, model, ...(effort && { effort }), target: targetOverride, name: branch, title: initial.title, handoff: initial.handoff, ...(files.length && { files, fileCount: files.length }) }
         dispatch('started', { ...started, prompt: text, project, open, again })
       } else {
         const created = await createSession(branch, project || undefined, { ...options, onProgress: (msgs) => { progress = msgs } })
         rememberChoices()
         dispatch('created', created)
       }
-      dispatch('close')
+      dismiss()
     } catch (e) {
+      if (managedStart && e.id) createdID = e.id
       error = e.message
     } finally {
       loading = false
@@ -328,9 +603,17 @@
     handleSubmit(true)
   }
 
+  function dismiss() {
+    if (managedStart && loading) return
+    prepared?.cancel?.()
+    dispatch('close')
+  }
   function handleModalKeydown(e) {
     if (e.key === 'Escape') {
-      dispatch('close')
+      // While recording, Escape is the dictation bar's: it discards only that.
+      if (dictating) return
+      if (addOpen) closeAdd()
+      else dismiss()
       return
     }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -341,7 +624,7 @@
     const hk = agentHotkeyIndex(e)
     if (hk >= 0) {
       e.preventDefault()
-      if (hk < agents.length) agentOverride = agents[hk].name
+      if (!prepared && !loading && hk < agents.length) agentOverride = agents[hk].name
       return
     }
     if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && e.target?.tagName !== 'SELECT' && e.target?.tagName !== 'TEXTAREA' && !e.target?.closest?.('button')) {
@@ -353,6 +636,7 @@
   }
 </script>
 
+<svelte:window on:paste={handlePaste} />
 <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
 <div
   bind:this={modalEl}
@@ -360,21 +644,25 @@
   class="fixed inset-0 bg-black/70 flex items-end sm:items-center justify-center z-[1100] p-4"
   role="dialog" aria-modal="true" aria-label="New session" tabindex="-1"
   on:pointerdown={event => { pressedBackdrop = event.target === event.currentTarget }}
-  on:click|self={() => { if (pressedBackdrop) dispatch('close') }}
+  on:click|self={() => { if (pressedBackdrop) dismiss() }}
   on:keydown={handleModalKeydown}
+  on:dragover={handleDragOver}
+  on:drop={handleDrop}
 >
   <div class="w-full max-w-xl max-h-[90dvh] overflow-y-auto bg-[#0d1117] border border-[#1e2d4a] rounded-lg">
     <!-- Modal title bar -->
     <div class="flex items-center justify-between px-4 py-2 border-b border-[#1e2d4a]">
       <span class="text-cyan-400 text-xs font-mono font-bold tracking-widest">{initial.handoff ? 'start from a handoff' : 'new session'}</span>
       <button
-        on:click={() => dispatch('close')}
+        on:click={() => dismiss()}
+        disabled={managedStart && loading}
         aria-label="Close"
         class="text-gray-600 hover:text-gray-400 font-mono text-xs min-h-11 min-w-11 lg:min-h-0 lg:min-w-0 -mr-3 lg:mr-0"
       >×</button>
     </div>
 
     <form on:submit|preventDefault={() => handleSubmit(true)} class="p-4 space-y-3">
+      <fieldset disabled={!!managedStart && (loading || !!createdID || !!submission)} class="space-y-3 min-w-0 border-0 m-0 p-0">
       <div>
         {#if initial.handoff}
           <p class="mb-2 text-[12px] font-sans text-[#9daec5]">Written in <span class="font-mono text-gray-300">{initial.handoff.session}</span>, which carries on by itself. Nothing runs until you press start.</p>
@@ -382,25 +670,92 @@
         <label for="session-prompt" class="block text-gray-200 text-lg font-sans font-semibold mb-2">
           {initial.handoff ? initial.title : 'What do you want to work on?'}
         </label>
-        <textarea
-          id="session-prompt"
-          bind:this={promptEl}
-          bind:value={prompt}
-          on:keydown={onPromptKeydown}
-          rows={initial.handoff ? 12 : 5}
-          aria-describedby="session-prompt-hint"
-          placeholder="Describe a task, a bug, or a question…"
-          class="
-            w-full bg-[#101a29] border border-[#34435b] focus:border-cyan-600 rounded-lg
-            text-gray-100 text-base lg:text-sm font-sans leading-relaxed px-3.5 py-3
-            outline-none transition-colors placeholder-gray-500 resize-y min-h-28
-          "
-        ></textarea>
+        <div bind:this={promptBox} style:min-height={dictating ? dictationHeight + 'px' : null} class="flex flex-col bg-[#101a29] border {dictating ? 'border-cyan-600' : 'border-[#34435b]'} focus-within:border-cyan-600 rounded-lg transition-colors">
+          <textarea
+            id="session-prompt"
+            bind:this={promptEl}
+            bind:value={prompt}
+            on:keydown={onPromptKeydown}
+            rows={initial.handoff ? 12 : 5}
+            readonly={dictating}
+            class:hidden={dictating && !hasPrompt}
+            aria-describedby="session-prompt-hint"
+            placeholder="Describe a task, a bug, or a question…"
+            class="
+              block w-full bg-transparent
+              text-gray-100 text-base lg:text-sm font-sans leading-relaxed px-3.5 pt-3 pb-1
+              outline-none placeholder-gray-500 resize-y min-h-28
+            "
+          ></textarea>
+          {#if dictating}
+          <div class="flex-1 flex px-1.5 pt-1.5 pb-1 font-sans"><DictationBar onDone={finishDictation} sendLabel="start" canSend={!preparing && !loading} /></div>
+          {:else if !managedStart}
+          <div class="flex items-center gap-1 px-1 pb-1">
+            <button
+              type="button"
+              id="session-attach"
+              bind:this={addButton}
+              aria-label="Add photos or files"
+              title="Add photos or files"
+              aria-expanded={addOpen}
+              on:click={() => { addOpen = !addOpen }}
+              class="shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="w-5 h-5"><path d="M12 4v16M4 12h16" /></svg></button>
+            {#if addOpen}
+              <div role="group" aria-label="Add to prompt" class="flex flex-wrap gap-1.5">
+                {#each [['Photo library', () => photoInput], ['Take photo', () => cameraInput], ['Choose file', () => fileInput]] as [label, input]}
+                  <button type="button" on:click={() => pickFrom(input())} class="min-h-11 lg:min-h-8 px-2.5 rounded-lg border border-white/10 text-[12px] font-sans text-gray-300 hover:text-white hover:bg-white/5">{label}</button>
+                {/each}
+              </div>
+            {/if}
+            <span role="status" class="text-gray-500 text-[11px] font-sans">{preparing ? 'Reading files…' : ''}</span>
+            {#if showMic}
+              <button
+                type="button"
+                id="session-dictate"
+                aria-label="Dictate prompt"
+                title="Dictate prompt (audio is sent to OpenAI)"
+                disabled={loading}
+                on:click={dictate}
+                class="ml-auto shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+              ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg></button>
+            {/if}
+          </div>
+          {/if}
+        </div>
+        <input id="session-photos" bind:this={photoInput} type="file" multiple class="hidden" aria-label="Choose images" accept="image/png,image/jpeg,image/gif,image/webp" on:change={chooseFiles} />
+        <input id="session-camera" bind:this={cameraInput} type="file" capture="environment" class="hidden" aria-label="Take a photo" accept="image/*" on:change={chooseFiles} />
+        <input id="session-files" bind:this={fileInput} type="file" multiple class="hidden" aria-label="Choose files" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.csv,.log,.yaml,.yml" on:change={chooseFiles} />
         <p id="session-prompt-hint" class="mt-1 text-gray-500 text-[11px] font-sans">
           The agent starts on this.{initial.handoff ? '' : ' The session is named from it.'} <span class="hidden lg:inline">Shift+Enter adds a line.</span>
         </p>
+        {#if files.length}
+          <ul aria-label="Attached files" class="mt-2 flex flex-wrap gap-2">
+            {#each files as file (file.id)}
+              <li class="flex items-center gap-2 max-w-full rounded-lg bg-[#141b2b] pl-2 text-[12px] font-sans text-gray-300">
+                {#if file.kind === 'image'}<img src={`data:${file.mimeType};base64,${file.data}`} alt="" class="w-9 h-9 my-1 rounded object-cover" />{/if}
+                <span class="min-w-0 max-w-[11rem] truncate" title={file.name}>{file.name}</span>
+                <button type="button" aria-label={`Remove ${file.name}`} disabled={loading} on:click={() => removeFile(file.id)} class="shrink-0 min-w-11 min-h-11 text-gray-500 hover:text-gray-200">×</button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
       </div>
 
+      {#if managedStart}
+        <label class="block text-[11px] font-mono text-gray-400">worker
+          <select value={worker} on:change={e => chooseWorker(e.currentTarget.value)} class="block mt-1 w-full bg-[#0a0e1a] border border-[#1e2d4a] text-gray-300 text-base lg:text-xs px-3 py-2 min-h-11 lg:min-h-0">
+            {#each Object.keys(workers).sort() as id}
+              {#if workers[id].projects.length}<option value={id}>{workers[id].fresh ? "New Boat VM" : workers[id].leased ? managedStart.label(id) + " · existing VM" : id}</option>{/if}
+            {/each}
+          </select>
+        </label>
+        {#if workers[worker]?.fresh}
+          <p class="text-xs text-gray-400">Private default-size VM · up to 4 hours on your Boat plan. Finish VM stops it early and saves a snapshot. Closing the page leaves the VM running.</p>
+        {:else if workers[worker]?.leased}
+          <p class="text-xs text-gray-400">Uses the remaining VM time. Finish VM stops all sessions on this worker.</p>
+        {/if}
+      {/if}
       <div>
         <label for="session-project" class="block text-gray-600 text-[11px] font-mono mb-1">
           project
@@ -463,7 +818,7 @@
                   on:mousemove={() => { projectActive = i }}
                 >{p || DEFAULT_PROJECT_LABEL}</li>
               {/each}
-              {#if projectOptions.length === 1 && projectQuery}
+              {#if projectOptions.length === (managedStart ? 0 : 1) && projectQuery}
                 <li class="px-3 py-1.5 text-[10px] font-mono text-gray-600" aria-disabled="true">no projects match “{projectQuery}”</li>
               {/if}
             </ul>
@@ -512,11 +867,14 @@
               <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-600 text-[10px]">▾</span>
             </div>
           </div>
+          {#if managedStart && !workers[worker]?.fresh && modelLists.agy?.error}
+            <p class="mt-1 text-xs text-gray-400">Antigravity is unavailable on {worker}. Check agy sign-in there.</p>
+          {/if}
           {#if piOnly}<p class="mt-1 text-gray-500 text-[11px] font-sans">This project has no worktree: Pi runs in its folder.</p>{/if}
         </div>
       {/if}
 
-      {#if selectedAgent === 'pi'}
+      {#if modelAgent}
         <div>
           <div class="flex items-center justify-between mb-1">
             <span id="session-model-label" class="block text-gray-600 text-[11px] font-mono">model</span>
@@ -536,11 +894,13 @@
             {#if shownModel}
               <img src={providerLogo(shownModel.provider)} alt="" aria-hidden="true" class="shrink-0 w-4 h-4 brightness-0 invert opacity-70" />
               <span class="min-w-0 truncate">{shownModel.name}</span>
-              <span class="min-w-0 truncate text-[10px] text-gray-500">{[providerLabel(shownModel.provider), model ? '' : 'default'].filter(Boolean).join(' · ')}</span>
-            {:else}<span>Pi's default</span>{/if}
+              <span class="min-w-0 truncate text-[10px] text-gray-500">{[providerLabel(shownModel.provider), model ? '' : 'default', effort && `${effortLabel(effort)} effort`].filter(Boolean).join(' · ')}</span>
+            {:else}<span>{modelAgent === 'agy' ? 'Antigravity' : 'Pi'}'s default</span>{/if}
             <span aria-hidden="true" class="ml-auto shrink-0 text-gray-600 text-[10px]">▾</span>
           </button>
         </div>
+      {:else if modelUnused}
+        <p role="status" class="text-amber-300/80 text-[11px] font-sans">{modelUnused} will not be used: Antigravity models can be chosen for host sessions only.</p>
       {/if}
 
       <div class="border-t border-[#1e2d4a] pt-2">
@@ -575,7 +935,7 @@
                     name="session-target"
                     value={value}
                     checked={selectedTarget === value}
-                    disabled={piOnly && value !== 'host'}
+                    disabled={(piOnly || !!managedStart) && value !== 'host'}
                     on:change={() => { targetOverride = value }}
                     class="accent-cyan-600"
                   />
@@ -585,6 +945,7 @@
             </div>
           </div>
 
+          {#if managedStart}<p class="text-xs text-gray-400">Managed sessions run on the worker host.</p>{/if}
           <div>
             <div class="flex items-center justify-between mb-1">
               <label for="session-name" class="block text-gray-600 text-[11px] font-mono">branch</label>
@@ -597,7 +958,7 @@
               autocapitalize="none"
               autocomplete="off"
               spellcheck="false"
-              placeholder={hasPrompt ? 'auto from prompt' : 'feature/my-branch'}
+              placeholder={hasPrompt ? 'auto from prompt' : managedStart ? 'my-branch' : 'feature/my-branch'}
               class="
                 w-full min-h-11 lg:min-h-0 bg-transparent border border-[#1e2d4a] focus:border-cyan-800
                 text-gray-300 text-base lg:text-xs font-mono px-3 py-2
@@ -622,10 +983,23 @@
         {/if}
       </div>
 
+      </fieldset>
+      {#if boat && hasPrompt && !prepared && !error}
+        <p class="text-sm text-gray-300" role="status">DevX will start Pi and a shell{project==='devx' ? ' plus the DevX preview service' : ''}, then send your prompt. Once Hermes accepts the launch, you can lock your phone or close the tab.</p>
+      {/if}
+      {#if prepared?.full && !error}
+        <div class="text-sm text-gray-300 space-y-1 break-words" role="status">
+          <p>{prepared.name} · {prepared.worker} · {prepared.full.windows.join(' · ')}</p>
+          <p class="text-amber-300">Your prompt hasn’t been sent. Closing saves it as a draft in this tab.</p>
+          <p>Start {selectedAgentInfo?.label} and run the project’s saved tmux commands and services?</p>
+          <p>Keep this tab open while DevX delivers the first prompt. You can work in other sessions.</p>
+          {#if prepared.full.autoApprove}<p class="text-amber-300">The layout includes automatic approval.</p>{/if}
+        </div>
+      {/if}
       {#if progress.length > 0}
         <div class="border border-[#1e2d4a] bg-[#080c14] p-2 max-h-24 overflow-y-auto">
           {#each progress as msg}
-            <p class="text-gray-500 text-[10px] font-mono leading-relaxed">{msg}</p>
+            <p class="text-gray-400 text-[10px] font-mono leading-relaxed">{msg}</p>
           {/each}
         </div>
       {/if}
@@ -637,21 +1011,28 @@
       <div class="flex gap-2 pt-1">
         <button
           type="button"
-          on:click={() => dispatch('close')}
+          on:click={() => dismiss()}
           class="border border-[#1e2d4a] hover:border-gray-600 text-gray-600 hover:text-gray-400 px-4 py-2 min-h-11 lg:min-h-0 text-xs font-mono transition-colors rounded-md"
-        >cancel</button>
+          disabled={managedStart && loading}
+        >{createdID ? 'close' : 'cancel'}</button>
+        {#if createdID && error}
+          <a class="text-cyan-300 text-sm py-2" href={'#session=' + createdID} on:click={dismiss}>Check session before retrying</a>
+        {:else}
+        {#if !prepared}
         <button
           type="button"
-          disabled={loading || !hasPrompt}
+          disabled={loading || preparing > 0 || dictating || !hasPrompt}
           title="Start it and stay where you are (Cmd/Ctrl+Enter)"
           on:click={() => handleSubmit(false)}
           class="flex-1 border border-[#2d3c51] hover:border-[#405572] text-gray-300 hover:text-white py-2 min-h-11 lg:min-h-0 text-xs font-mono transition-colors disabled:opacity-40 rounded-md"
         >start in background</button>
+        {/if}
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || preparing > 0 || dictating}
           class="flex-1 bg-cyan-400 hover:bg-cyan-300 text-[#06222b] py-2 min-h-11 lg:min-h-0 text-xs font-mono font-bold transition-colors disabled:opacity-40 rounded-md"
-        >{loading ? 'starting...' : emptySession ? 'create empty session' : 'start'}</button>
+        >{loading ? 'starting...' : prepared ? 'confirm start' : boat && hasPrompt ? (workers[worker]?.fresh ? 'start Boat VM and send' : 'start on Boat and send') : workers[worker]?.fresh ? 'create Boat VM' : emptySession ? 'create empty session' : managedStart ? 'review startup' : 'start'}</button>
+        {/if}
       </div>
     </form>
   </div>
@@ -665,11 +1046,13 @@
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div class="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-6 bg-black/50" on:keydown|stopPropagation>
       <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeModelPicker}></button>
-      <ModelPicker bind:chosen={pickedModel} models={models.map(modelFromRef)} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" onClose={closeModelPicker}>
+      <ModelPicker bind:chosen={pickedModel} models={models.map(ref => namedModel(ref, modelList.names))} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" isPi={modelAgent === 'pi'} busy={!!(modelList.loading || modelList.error)} onClose={closeModelPicker}>
+        <svelte:fragment slot="status">{#if modelList.loading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{:else if modelList.error}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{modelList.error}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={() => loadModels(modelAgent)}>Try again</button>{/if}</svelte:fragment>
         <svelte:fragment slot="footer">
+          {#if pickedLevels.length}<div class="flex"><EffortSelect levels={pickedLevels} value={shownEffort} defaultLabel={pickedDefault ? `Default (${effortLabel(pickedDefault)})` : 'Default'} onChange={level => pickedEffort = level} /></div>{/if}
           <div class="flex items-center justify-between gap-2">
             <button type="button" class="min-h-[44px] px-3 rounded-lg text-[13px] text-gray-400 hover:text-gray-200" on:click={() => useModel('')}>Use default</button>
-            <button type="button" class="min-h-[44px] px-4 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!pickedModel} on:click={() => useModel(pickedModel)}>Use model</button>
+            <button type="button" class="min-h-[44px] px-4 rounded-lg bg-gray-100 text-gray-900 text-[13px] font-medium disabled:opacity-40" disabled={!pickedModel} on:click={() => useModel(pickedModel, shownEffort)}>Use model</button>
           </div>
         </svelte:fragment>
       </ModelPicker>

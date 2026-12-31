@@ -137,7 +137,8 @@ func isDockerNotFound(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "no such") || strings.Contains(msg, "not found")
+	return strings.Contains(msg, "no such container:") || strings.Contains(msg, "no such network:") ||
+		(strings.Contains(msg, "network ") && strings.HasSuffix(msg, " not found"))
 }
 
 // IsDockerRunning checks if a Docker container is alive.
@@ -179,11 +180,6 @@ func ImageExists(image string) bool {
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	return cmd.Run() == nil
-}
-
-// BuildImage builds a Docker image from the given context directory.
-func BuildImage(ctx context.Context, tag, contextDir string) error {
-	return dockerRun(ctx, "build", "-t", tag, contextDir)
 }
 
 // dockerRun executes a docker command and returns any error.

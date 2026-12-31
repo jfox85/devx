@@ -1,25 +1,32 @@
 <!-- web/app/src/lib/terminal/MobileSessionHeader.svelte -->
 <!--
   Phone-only top row of an open session: back, the session's name (tap it to
-  rename), the Chat/Terminal switch when the window has a chat, the artifacts
-  panel toggle, and the actions menu (slot). The panel covers everything below
-  this row, so the toggle here also closes it. Desktop has SessionTopbar and the
-  sidebar instead. The session prop can be a minimal stub ({name}) when opened
-  from a notification.
+  rename) over its worker, the Chat/Terminal switch when the window has a chat,
+  the artifacts panel toggle, and the actions menu (slot). The panel covers
+  everything below this row, so the toggle here also closes it. Managed sessions
+  (pilot/Session) have no menu: they pass onTogglePin and onStatus for buttons
+  instead. Desktop has SessionTopbar and the sidebar. The session prop can be a
+  minimal stub ({name}) when opened from a notification.
 -->
 <script>
   import { tick } from 'svelte'
   import { renameSession } from '../../api.js'
   import SidebarIcon from '../SidebarIcon.svelte'
 
+  export let rename = renameSession
+  export let onStatus = null
   export let session
+  export let readOnly = false
+  export let workerID = ''
   export let onBack = () => {}
+  export let onTogglePin = null
+  export let pinPending = false
   // 'chat' or 'terminal'; null hides the switch (no chat in this window).
   export let view = null
   export let onView = () => {}
   export let artifactsOpen = false
   export let unseenArtifacts = 0
-  export let onToggleArtifacts = () => {}
+  export let onToggleArtifacts = null
   // Called with (session name, new display name or '') once a rename is saved.
   export let onRenamed = () => {}
 
@@ -61,7 +68,7 @@
     saving = true
     error = ''
     try {
-      await renameSession(name, displayName || null)
+      await rename(name, displayName || null)
       onRenamed(name, displayName)
       if (editing === name) await close()
     } catch (e) {
@@ -113,16 +120,24 @@
         aria-label="Back to session list"
         title="back to session list"
       ><SidebarIcon name="back" size={18} /></button>
+      {#if readOnly}
+        <span class="flex flex-1 min-w-0 flex-col justify-center pr-3 leading-tight">
+          <span class="truncate text-[15px] font-sans font-semibold text-gray-100">{title}</span>
+          {#if workerID}<span class="truncate text-[11px] text-cyan-300" title={workerID}>{workerID}</span>{/if}
+        </span>
+      {:else}
       <button
         type="button"
         bind:this={titleEl}
         on:click={startRename}
         aria-label={`Rename ${title}`}
         title="rename session"
-        class="flex flex-1 min-w-0 h-11 items-center text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+        class="flex flex-1 min-w-0 h-11 flex-col justify-center text-left leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
       >
-        <span class="truncate text-[15px] font-sans font-semibold text-gray-100">{title}</span>
+        <span class="max-w-full truncate text-[15px] font-sans font-semibold text-gray-100">{title}</span>
+        {#if workerID}<span class="max-w-full truncate text-[11px] text-cyan-300" title={workerID}>{workerID}</span>{/if}
       </button>
+      {/if}
       {#if view}
         <!-- The track is drawn shorter than the 44px touch targets on it. -->
         <div class="relative flex shrink-0 ml-2" role="group" aria-label="Workspace view">
@@ -139,6 +154,19 @@
           {/each}
         </div>
       {/if}
+      {#if onStatus}<button class="min-h-11 px-2 text-cyan-300 text-xs" on:click={onStatus}>Status</button>{/if}
+      {#if onTogglePin && !readOnly}
+      <button
+        type="button"
+        on:click={onTogglePin}
+        disabled={pinPending}
+        aria-pressed={!!session.pinned}
+        aria-label={`${session.pinned ? 'Unpin' : 'Pin'} ${title}`}
+        title={session.pinned ? 'unpin session' : 'pin session'}
+        class="grid place-items-center min-w-11 h-11 shrink-0 {session.pinned ? 'text-cyan-300' : 'text-[#8597b2] hover:text-cyan-300'}"
+      >{#if pinPending}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="pin" size={16} />{/if}</button>
+      {/if}
+      {#if onToggleArtifacts}
       <button
         type="button"
         on:click={onToggleArtifacts}
@@ -147,6 +175,7 @@
         title={artifactsOpen ? 'close artifacts' : 'open artifacts'}
         class="relative grid place-items-center w-11 h-11 shrink-0 {artifactsOpen ? 'text-cyan-300' : 'text-gray-400 hover:text-cyan-300'}"
       ><SidebarIcon name="panel" size={18} />{#if unseenArtifacts > 0 && !artifactsOpen}<span class="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-cyan-400" aria-hidden="true"></span><span class="sr-only">{unseenArtifacts} new</span>{/if}</button>
+      {/if}
       <slot name="actions" />
     </div>
   {/if}

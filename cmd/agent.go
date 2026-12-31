@@ -384,6 +384,9 @@ func ownerLaunchConfig(path string) piagent.Config {
 		PiCommand:       lp.PiCommand,
 		PiArgs:          lp.PiArgs,
 		PassEnv:         lp.PassEnv,
+		AgyArgs:         lp.AgyArgs,
+		BoatManager:     lp.BoatManager,
+		BoatTokenFile:   lp.BoatTokenFile,
 		AllowedProjects: lp.AllowedProjects,
 	}
 }

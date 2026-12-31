@@ -337,7 +337,7 @@ func stringVal(m map[string]interface{}, key string) string {
 // createContainerTmuxSession creates a tmux session on the host where every
 // pane runs a guarded docker exec into the container. Uses tmux commands
 // directly (not tmuxp) to avoid YAML quoting issues.
-func createContainerTmuxSession(sessionName, containerName string, sess *Session) error {
+func createContainerTmuxSession(sessionName, containerName string, sess *Session) (err error) {
 	// Find the worktree path from the container's /workspace mount.
 	out, err := exec.Command("docker", "inspect", containerName,
 		"--format", `{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}`).Output()
@@ -378,8 +378,15 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 		"-x", "120", "-y", "40",
 		firstScript)
 	if output, err := createCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("tmux new-session: %w\n%s", err, output)
+		return tmuxError("new-session", err, output)
 	}
+	// From here the session is this call's own. A half-made one must not stay:
+	// the next open could take it for a working one.
+	defer func() {
+		if err != nil {
+			_ = exec.Command("tmux", "kill-session", "-t", "="+sessionName).Run()
+		}
+	}()
 
 	// Add remaining panes to the first window.
 	for j := 1; j < len(firstWin.Panes); j++ {
@@ -390,7 +397,7 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 		}
 		splitCmd := exec.Command("tmux", "split-window", "-c", guardDir, "-t", "="+sessionName+":"+firstWin.Name, script)
 		if output, err := splitCmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("tmux split-window: %w\n%s", err, output)
+			return tmuxError("split-window", err, output)
 		}
 	}
 	// Apply tiled layout for the first window.
@@ -406,7 +413,7 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 		}
 		newWinCmd := exec.Command("tmux", "new-window", "-c", guardDir, "-t", "="+sessionName, "-n", w.Name, script)
 		if output, err := newWinCmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("tmux new-window %q: %w\n%s", w.Name, err, output)
+			return tmuxError(fmt.Sprintf("new-window %q", w.Name), err, output)
 		}
 
 		for j := 1; j < len(w.Panes); j++ {
@@ -417,7 +424,7 @@ func createContainerTmuxSession(sessionName, containerName string, sess *Session
 			}
 			splitCmd := exec.Command("tmux", "split-window", "-c", guardDir, "-t", "="+sessionName+":"+w.Name, script)
 			if output, err := splitCmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("tmux split-window: %w\n%s", err, output)
+				return tmuxError("split-window", err, output)
 			}
 		}
 		_ = exec.Command("tmux", "select-layout", "-t", "="+sessionName+":"+w.Name, "tiled").Run()

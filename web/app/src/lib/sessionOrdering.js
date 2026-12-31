@@ -54,7 +54,7 @@ export function compareProjectStatus(a, b) {
 export function filterSessions(sessions, query) {
   const needle = query.trim().toLowerCase()
   if (!needle) return sessions
-  return sessions.filter(s => [s.name, s.display_name, s.project_alias, s.branch]
+  return sessions.filter(s => [s.remote ? null : s.name, s.display_name, s.project_alias, s.branch, s.worker]
     .filter(Boolean)
     .some(value => value.toLowerCase().includes(needle)))
 }

@@ -1,28 +1,71 @@
 <!-- web/app/src/lib/Terminal.svelte -->
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { getActivePane, getPiChat, listWindows, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, markSessionSeen, getWorktreeRepair } from '../api.js'
-  import ChatView from './chat/ChatView.svelte'
+  import { getActivePane, getPiChat, listWindows, openSession, getServerProtocol, switchWindow as apiSwitchWindow, sendKeys as apiSendKeys, sendLiteral, sendInput, refreshTerminal, uploadImage, listArtifacts, getSettings, clearArtifactFocus, recordSessionActivity, markSessionSeen, getWorktreeRepair } from '../api.js'
   import SoftKeybar from './SoftKeybar.svelte'
   import ImageToast from './ImageToast.svelte'
-  import ArtifactPane from './artifacts/ArtifactPane.svelte'
   import MobileActionsMenu from './terminal/MobileActionsMenu.svelte'
+  import WindowTabs from './terminal/WindowTabs.svelte'
   import SessionTopbar from './terminal/SessionTopbar.svelte'
   import MobileSessionHeader from './terminal/MobileSessionHeader.svelte'
   import SessionStatusPanel from './terminal/SessionStatusPanel.svelte'
-  import PaneViewerModal from './terminal/PaneViewerModal.svelte'
-  import ArtifactSearchOverlay from './terminal/ArtifactSearchOverlay.svelte'
   import WorktreeRepair from './terminal/WorktreeRepair.svelte'
-  import PromptComposer from './composer/PromptComposer.svelte'
   import { undeliveredPrompts, UNDELIVERED_PROMPT_EVENT } from './undeliveredPrompt.js'
   import { getSessionChrome, setSessionChrome, markIframeLoad, markTerminalReady } from './stores/sessionUiState.js'
   import { createTerminalAttempt, terminalFramePath } from './terminalActivity.js'
   import { isImageFile } from './imagePolicy.js'
-  import { isDesktop, desktopConfig, clipboardImage, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
+  import { isDesktop, desktopConfig, clipboardImage, fileFromBase64 as decodeFile, filesClaimed, DESKTOP_EVENTS, uploadImage as desktopUploadImage, openExternal } from './desktopBridge.js'
+  import { createKeyboardProxyQueue } from './terminal/keyboardProxyQueue.js'
   import { attachFrameInputListeners as attachListeners } from './terminal/frameInputListeners.js'
 
+  let ChatViewComp = null
+  let ArtifactPaneComp = null
+  let PromptComposerComp = null
+  let PaneViewerModalComp = null
+  let ArtifactSearchOverlayComp = null
+  let chatViewPromise, artifactPanePromise, promptComposerPromise, paneViewerPromise, artifactSearchPromise
+  let chatLoadError = false
+  function ensureChatView() {
+    if (ChatViewComp) return Promise.resolve()
+    if (!chatViewPromise) {
+      chatLoadError = false
+      chatViewPromise = import('./chat/ChatView.svelte')
+        .then(m => { ChatViewComp = m.default })
+        .catch(() => { chatViewPromise = null; chatLoadError = true })
+    }
+    return chatViewPromise
+  }
+  function ensureArtifactPane() {
+    if (!ArtifactPaneComp && !artifactPanePromise) {
+      artifactPanePromise = import('./artifacts/ArtifactPane.svelte').then(m => { ArtifactPaneComp = m.default }).catch(() => { artifactPanePromise = null })
+    }
+  }
+  function ensurePromptComposer() {
+    if (PromptComposerComp) return Promise.resolve()
+    if (!promptComposerPromise) {
+      promptComposerPromise = import('./composer/PromptComposer.svelte').then(m => { PromptComposerComp = m.default }).catch(() => { promptComposerPromise = null })
+    }
+    return promptComposerPromise
+  }
+  function ensurePaneViewerModal() {
+    if (!PaneViewerModalComp && !paneViewerPromise) {
+      paneViewerPromise = import('./terminal/PaneViewerModal.svelte').then(m => { PaneViewerModalComp = m.default }).catch(() => { paneViewerPromise = null })
+    }
+  }
+  function ensureArtifactSearchOverlay() {
+    if (!ArtifactSearchOverlayComp && !artifactSearchPromise) {
+      artifactSearchPromise = import('./terminal/ArtifactSearchOverlay.svelte').then(m => { ArtifactSearchOverlayComp = m.default }).catch(() => { artifactSearchPromise = null })
+    }
+  }
+
   export let session
+  export let workerID = ''
   export let artifactEvent = null
+  export let windowEvent = null
+  export let eventsConnected = false
+  export let artifactTriggerKey = ''
+  export let dictationEnabled = false
+  export let onAttentionAcknowledged = () => {}
   export let onBack
   export let onTogglePin = () => {}
   export let pinPending = false
@@ -62,7 +105,16 @@
   let repairFor = ''
   $: if (session?.name && session.name !== repairFor) {
     repairFor = session.name
-    setTimeout(() => checkWorktree(repairFor), 0)
+    if (session?.stale?.worktree_exists === true) {
+      repair = null
+      repairChecked = repairFor
+    } else if (getServerProtocol() >= 1 && !isDesktop()) {
+      // /api/sessions/open checks worktree repair in the same RTT.
+      repair = null
+      repairChecked = ''
+    } else {
+      setTimeout(() => checkWorktree(repairFor), 0)
+    }
   }
   function handleRepairRestored() {
     repair = null
@@ -75,6 +127,7 @@
 
   let windows = []
   let piChat = null
+  let initialChatArtifacts = null
   let chatComponent
   let presentation = 'terminal'
   let piDiscoveryPending = true
@@ -83,6 +136,11 @@
   let piWindow = null
   let restoreWindowOnDiscovery = true
   $: chatActive = presentation === 'chat' && !!piChat
+  $: if (chatActive) ensureChatView()
+  $: if (artifactPaneOpen || artifactFullScreen) ensureArtifactPane()
+  $: if (paneViewerOpen) ensurePaneViewerModal()
+  $: if (artifactSearchOpen) ensureArtifactSearchOverlay()
+  $: if (composerOpen || (!chatActive && !piDiscoveryPending && terminalIsVisible)) ensurePromptComposer()
   const piViewKey = (name, pane) => 'devx_pi_view_' + name + '_' + pane
   function choosePresentation(value) {
     presentation = value
@@ -92,7 +150,7 @@
       clearTimeout(keyboardProxyFlushTimer)
       keyboardProxyTextBuffer = ''
       keyboardProxyTextSession = ''
-      keyboardProxyGeneration++
+      keyboardProxyQueue.invalidateReports()
     }
     if (piChat) {
       try { localStorage.setItem(piViewKey(session.name, piChat.binding.pane_id), value) } catch {}
@@ -105,18 +163,10 @@
   let keyboardProxyEl
   let keyboardProxyValue = ''
   let keyboardProxyComposing = false
-  let keyboardProxyQueue = Promise.resolve()
+  const keyboardProxyQueue = createKeyboardProxyQueue(reportKeyboardProxyFailure)
   let keyboardProxyTextBuffer = ''
   let keyboardProxyTextSession = ''
   let keyboardProxyFlushTimer
-  // Consecutive failed relays; resets on the next success. Drives the toast copy
-  // and, by changing the message, re-arms its auto-dismiss timer during a burst.
-  let keyboardProxyFailureCount = 0
-  // Bumped on every session switch. Switching replaces keyboardProxyQueue but
-  // cannot cancel a request already in flight, so callbacks from the previous
-  // session would otherwise reset the new session's failure count or toast an
-  // error about a session the user already left.
-  let keyboardProxyGeneration = 0
 
   // Artifact pane/reference state
   let artifactPaneOpen = false
@@ -137,10 +187,16 @@
   let artifactSearchOpen = false
   let artifactQuery = ''
   let artifactSearchItems = []
-  let artifactTriggerKey = 'Ctrl+Space'
+  let localArtifactTriggerKey = 'Ctrl+Space'
+  $: effectiveArtifactTriggerKey = artifactTriggerKey || localArtifactTriggerKey
   let artifactSearchIndex = 0
   let selectedArtifactID = null
   let lastArtifactEventNonce = null
+  let lastWindowEventNonce = null
+  $: if (windowEvent?.nonce && windowEvent.nonce !== lastWindowEventNonce && windowEvent.session === session?.name) {
+    lastWindowEventNonce = windowEvent.nonce
+    loadWindows({ poll: true })
+  }
   let artifactOverlayMode = 'insert' // insert | open
   let focusedArtifactDismissed = false
   let pasteArtifactNonce = 0
@@ -158,8 +214,9 @@
   $: terminalIsVisible = !artifactPaneOpen || splitMode !== 'artifacts' || phone
   $: artifactsIsVisible = artifactPaneOpen && splitMode !== 'terminal'
   // Takes the covered view out of reach of focus and taps. Not while a
-  // fullscreen viewer is open: it can belong to that view.
-  $: viewCovered = phone && artifactsIsVisible && !artifactViewerOpen
+  // fullscreen viewer is open: it can belong to that view. Nor before the panel
+  // has loaded: nothing covers the view yet.
+  $: viewCovered = phone && artifactsIsVisible && !!ArtifactPaneComp && !artifactViewerOpen
   $: terminalPaneCSS = !artifactsIsVisible || phone ? 'flex: 1 1 0;' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
   $: artifactPaneCSS = phone ? '' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
   $: filteredArtifactSearchItems = artifactSearchItems.filter(a => {
@@ -179,12 +236,7 @@
 
   // Reconstruct a File from a base64 payload bridged by the desktop host
   // (file drops and clipboard images). Exported so App.svelte shares one decoder.
-  export function fileFromBase64({ name, type, data }) {
-    const bin = atob(data)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    return new File([bytes], name || 'image.png', { type: type || 'image/png' })
-  }
+  export function fileFromBase64(payload) { return decodeFile(payload) }
 
   // --- Iframe keep-alive pool (plan 0C) ---------------------------------------
   // Recently used session iframes stay mounted (absolutely positioned, hidden
@@ -241,11 +293,12 @@
     piDiscoveryController?.abort()
     piDiscoveryGeneration++
     piChat = null
+    initialChatArtifacts = null
     piWindow = null
     restoreWindowOnDiscovery = true
     presentation = 'terminal'
     piDiscoveryPending = true
-    loadWindows()
+    loadWindows({ initial: true })
     promoteInPool(session.name)
     // Pop the viewer's history entry while the modal stack still records it;
     // the keyed ArtifactPane is destroyed after this reset, too late to do so.
@@ -261,13 +314,11 @@
     artifactQuery = ''
     artifactSearchItems = []
     focusedArtifactDismissed = false
-    keyboardProxyQueue = Promise.resolve()
+    keyboardProxyQueue.switchSession()
     keyboardProxyValue = ''
     keyboardProxyComposing = false
     keyboardProxyTextBuffer = ''
     keyboardProxyTextSession = ''
-    keyboardProxyFailureCount = 0
-    keyboardProxyGeneration += 1
     clearTimeout(keyboardProxyFlushTimer)
     // Restore incoming session's chrome (or defaults for first visit).
     const chrome = getSessionChrome(session.name)
@@ -344,16 +395,18 @@
   }
   $: if (artifactEvent?.nonce && artifactEvent.nonce !== lastArtifactEventNonce && artifactEvent.session === session.name) {
     lastArtifactEventNonce = artifactEvent.nonce
-    selectedArtifactID = artifactEvent.artifact_id
-    // Spelled out: using artifactsIsVisible here would be a reactive cycle.
-    if (phone && !(artifactPaneOpen && splitMode !== 'terminal') && !artifactEvent.open) {
-      // The panel would cover what is being read or typed. The header's
-      // artifacts button gets a dot instead, and opens on this artifact.
-      focusedArtifactDismissed = true
-    } else {
-      focusedArtifactDismissed = false
-      artifactPaneOpen = true
-      if (splitMode === 'terminal') splitMode = 'vertical'
+    if (artifactEvent.focus !== false) {
+      selectedArtifactID = artifactEvent.artifact_id
+      // Spelled out: using artifactsIsVisible here would be a reactive cycle.
+      if (phone && !(artifactPaneOpen && splitMode !== 'terminal') && !artifactEvent.open) {
+        // The panel would cover what is being read or typed. The header's
+        // artifacts button gets a dot instead, and opens on this artifact.
+        focusedArtifactDismissed = true
+      } else {
+        focusedArtifactDismissed = false
+        artifactPaneOpen = true
+        if (splitMode === 'terminal') splitMode = 'vertical'
+      }
     }
   }
 
@@ -378,7 +431,12 @@
     } catch { /* ignore cross-origin / not-yet-loaded */ }
   }
 
+  function handleWindowFocus() {
+    if (!document.hidden && session?.name) loadWindows({ poll: true })
+  }
+
   function handleVisibilityChange() {
+    if (!document.hidden && session?.name) loadWindows({ poll: true })
     if (chatActive || piDiscoveryPending) return
     if (document.hidden) {
       hiddenAt = Date.now()
@@ -520,7 +578,7 @@
       cycleSplitMode()
       return true
     }
-    if ((artifactTriggerKey === 'Ctrl+Space' && e.ctrlKey && !e.metaKey && !e.altKey && e.key === ' ') || (!e.ctrlKey && !e.metaKey && !e.altKey && artifactTriggerKey.length === 1 && e.key === artifactTriggerKey)) {
+    if ((effectiveArtifactTriggerKey === 'Ctrl+Space' && e.ctrlKey && !e.metaKey && !e.altKey && e.key === ' ') || (!e.ctrlKey && !e.metaKey && !e.altKey && effectiveArtifactTriggerKey.length === 1 && e.key === effectiveArtifactTriggerKey)) {
       e.preventDefault()
       e.stopPropagation()
       openArtifactSearch('insert')
@@ -552,13 +610,17 @@
       const comma = data.dataURL.indexOf(',')
       const base64 = comma >= 0 ? data.dataURL.slice(comma + 1) : ''
       if (!base64) return
-      processImageFile(fileFromBase64({
+      const image = {
         name: typeof data.name === 'string' ? data.name : 'clipboard.png',
         type: typeof data.mime === 'string' ? data.mime : 'image/png',
         data: base64,
-      }))
+      }
+      // The frame can keep focus after a dialog that takes files has opened.
+      if (filesClaimed()) window.dispatchEvent(new CustomEvent(DESKTOP_EVENTS.fileDrop, { detail: [image] }))
+      else processImageFile(fileFromBase64(image))
     } else if (data.type === 'devx:terminal-clipboard-image' && isDesktop()) {
-      handleDesktopClipboardPaste()
+      if (filesClaimed()) window.dispatchEvent(new CustomEvent('devx:pasteImage'))
+      else handleDesktopClipboardPaste()
     } else if (data.type === 'devx:openExternal' && typeof data.url === 'string') {
       // The ttyd page's injected window.open override forwards clicked terminal
       // URLs here so the desktop shell opens them in the user's real browser.
@@ -605,8 +667,7 @@
   // identical string would be a no-op under Svelte's value-equality check, so a
   // sustained burst would show one 3s toast and then go quiet while input kept
   // dropping.
-  function reportKeyboardProxyFailure(error) {
-    keyboardProxyFailureCount += 1
+  function reportKeyboardProxyFailure(error, keyboardProxyFailureCount) {
     const dropped = keyboardProxyFailureCount === 1
       ? 'some keystrokes were not delivered'
       : `${keyboardProxyFailureCount} batches of keystrokes were not delivered`
@@ -618,35 +679,14 @@
     console.warn('[devx] keyboard proxy write failed', error)
   }
 
-  function enqueueKeyboardProxyInput(sessionName, send) {
-    // The trailing catch both reports this link's failure and leaves the queue
-    // resolved, so the next keystroke still runs and no upstream guard is
-    // needed. Keep it last: without it a rejection here is unhandled and input
-    // stops silently, which is the bug this replaced.
-    //
-    // Both callbacks are ignored if the session changed while the request was in
-    // flight, so a late reply cannot clear the new session's failure count or
-    // raise a toast for a session the user already left.
-    const generation = keyboardProxyGeneration
-    keyboardProxyQueue = keyboardProxyQueue
-      .then(() => send(sessionName))
-      .then(() => {
-        if (generation === keyboardProxyGeneration) keyboardProxyFailureCount = 0
-      })
-      .catch(error => {
-        if (generation === keyboardProxyGeneration) reportKeyboardProxyFailure(error)
-      })
-    return keyboardProxyQueue
-  }
-
   function flushKeyboardProxyText() {
     clearTimeout(keyboardProxyFlushTimer)
     const text = keyboardProxyTextBuffer
     const sessionName = keyboardProxyTextSession
     keyboardProxyTextBuffer = ''
     keyboardProxyTextSession = ''
-    if (!text || !sessionName) return keyboardProxyQueue
-    return enqueueKeyboardProxyInput(sessionName, (name) => sendInput(name, text, { mode: 'literal' }))
+    if (!text || !sessionName) return keyboardProxyQueue.pending
+    return keyboardProxyQueue.enqueue(sessionName, (name) => sendInput(name, text, { mode: 'literal' }))
   }
 
   function bufferKeyboardProxyText(sessionName, text) {
@@ -671,7 +711,7 @@
     e.stopPropagation()
     const sessionName = session.name
     flushKeyboardProxyText()
-    enqueueKeyboardProxyInput(sessionName, (name) => sendKey(key, name))
+    keyboardProxyQueue.enqueue(sessionName, (name) => sendKey(key, name))
   }
 
   function handleKeyboardProxyInput(e) {
@@ -694,6 +734,7 @@
   }
 
   function handleKeyboardProxyPaste(e) {
+    if (filesClaimed()) return // a dialog that takes files gets it on window
     if (chatActive || piDiscoveryPending) return
     if (composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
     const items = e.clipboardData?.items || []
@@ -709,7 +750,7 @@
       e.preventDefault()
       const sessionName = session.name
       flushKeyboardProxyText()
-      enqueueKeyboardProxyInput(sessionName, (name) => sendInput(name, text))
+      keyboardProxyQueue.enqueue(sessionName, (name) => sendInput(name, text))
     }
   }
 
@@ -921,7 +962,7 @@
     try {
       const link = loadedFrame.contentDocument.createElement('link')
       link.rel = 'stylesheet'
-      link.href = '/nerd-font.css'
+      link.href = '/nerd-font.css?v=2'
       loadedFrame.contentDocument.head.appendChild(link)
 
       const touchStyle = loadedFrame.contentDocument.createElement('style')
@@ -1020,7 +1061,7 @@
   }
 
   // Rethrow so the desktop keyboard-proxy queue can report an undelivered key
-  // (enqueueKeyboardProxyInput catches and toasts). The soft keybar calls this
+  // (keyboardProxyQueue.enqueue catches and toasts). The soft keybar calls this
   // directly and has no handler, so swallow there to preserve current behaviour.
   async function sendKey(key, sessionName = session.name) {
     await apiSendKeys(sessionName, key)
@@ -1056,6 +1097,7 @@
     piDiscoveryController?.abort()
     piDiscoveryGeneration++
     piChat = null
+    initialChatArtifacts = null
     piWindow = null
     piDiscoveryPending = true
     presentation = 'terminal'
@@ -1089,7 +1131,23 @@
     } catch { /* ignore */ }
   }
 
-  async function loadWindows() {
+  let lastWindowPollAt = 0
+  let initialLoadInFlight = false
+  let pendingPollAfterInitial = false
+  async function loadWindows({ poll = false, initial = false } = {}) {
+    if (poll && initialLoadInFlight) {
+      pendingPollAfterInitial = true
+      return
+    }
+    if (initial) {
+      initialLoadInFlight = true
+      pendingPollAfterInitial = false
+    } else {
+      initialLoadInFlight = false
+      pendingPollAfterInitial = false
+    }
+    lastWindowPollAt = Date.now()
+    if (initial) ensureChatView()
     const name = session.name
     const generation = ++piDiscoveryGeneration
     piDiscoveryController?.abort()
@@ -1097,6 +1155,56 @@
     piDiscoveryController = controller
     const timer = setTimeout(() => controller.abort(), 1800)
     try {
+      if (initial && getServerProtocol() >= 1 && !isDesktop()) {
+        let preferredWindow = null
+        if (restoreWindowOnDiscovery) {
+          restoreWindowOnDiscovery = false
+          const stored = sessionStorage.getItem(windowStorageKey(name))
+          if (stored !== null && !Number.isNaN(Number(stored))) preferredWindow = Number(stored)
+        }
+        const opened = await openSession(name, {
+          preferredWindow,
+          maxMessages: 40,
+          ackAttention: !!session.attention_flag,
+          includeArtifacts: true,
+          includeCapabilities: true,
+          signal: controller.signal,
+        })
+        if (name !== session.name || generation !== piDiscoveryGeneration) return
+        if (opened) {
+          if (opened.attention_acknowledged) onAttentionAcknowledged()
+          if (opened.repair) {
+            repair = opened.repair
+            repairChecked = name
+            windows = []
+            piChat = null
+            initialChatArtifacts = null
+            piWindow = null
+            presentation = 'terminal'
+            return
+          }
+          repair = null
+          repairChecked = name
+          const wins = opened.windows || []
+          windows = wins
+          initialChatArtifacts = Array.isArray(opened.artifacts) ? opened.artifacts : null
+          const active = wins.find(w => w.active)
+          if (opened.pi_chat?.available && opened.pi_chat.binding && opened.pi_chat.snapshot && active) {
+            piWindow = active.index
+            piChat = { ...opened.pi_chat, ...(opened.capabilities ? { capabilities: opened.capabilities } : {}) }
+            let preferred
+            try { preferred = localStorage.getItem(piViewKey(name, opened.pi_chat.binding.pane_id)) } catch {}
+            presentation = preferred === 'terminal' ? 'terminal' : 'chat'
+          } else {
+            piChat = null
+            piWindow = null
+            presentation = 'terminal'
+          }
+          return
+        }
+        // Fallback if openSession returned null on an older server.
+        if (repairChecked !== name && session?.stale?.worktree_exists !== true) checkWorktree(name)
+      }
       let wins = await listWindows(name, { signal: controller.signal })
       if (name !== session.name || generation !== piDiscoveryGeneration) return
       if (restoreWindowOnDiscovery) {
@@ -1114,6 +1222,7 @@
       // while discovering the new pane, even if discovery fails or is delayed.
       if (piChat && active?.index !== piWindow) {
         piChat = null
+        initialChatArtifacts = null
         piWindow = null
         presentation = 'terminal'
         piDiscoveryPending = true
@@ -1121,11 +1230,25 @@
       windows = wins
       if (!active) {
         piChat = null
+        initialChatArtifacts = null
         piWindow = null
         presentation = 'terminal'
         return
       }
-      const capability = await getPiChat(name, active.index, { signal: controller.signal })
+      // During background window polls, an already-mounted ChatView streams
+      // updates via SSE; never re-fetch the full snapshot every 3 seconds.
+      if (poll && piChat && active.index === piWindow) {
+        return
+      }
+      let capability
+      if (poll && !piChat && getServerProtocol() >= 1 && !isDesktop()) {
+        const probe = await getPiChat(name, active.index, { signal: controller.signal, probe: true })
+        if (name !== session.name || generation !== piDiscoveryGeneration) return
+        if (!probe?.available) return
+        capability = await getPiChat(name, active.index, { signal: controller.signal })
+      } else {
+        capability = await getPiChat(name, active.index, { signal: controller.signal })
+      }
       if (name !== session.name || generation !== piDiscoveryGeneration) return
       if (capability.available && capability.binding && capability.snapshot) {
         const changed = piWindow !== active.index || piChat?.binding?.instance !== capability.binding.instance
@@ -1138,6 +1261,7 @@
         }
       } else if (!piChat || piWindow !== active.index) {
         piChat = null
+        initialChatArtifacts = null
         piWindow = null
         presentation = 'terminal'
       }
@@ -1146,7 +1270,16 @@
     } catch { /* ordinary TUIs do not need Pi capability to open */ }
     finally {
       clearTimeout(timer)
-      if (name === session.name && generation === piDiscoveryGeneration) piDiscoveryPending = false
+      if (name === session.name && generation === piDiscoveryGeneration) {
+        piDiscoveryPending = false
+        if (initial) {
+          initialLoadInFlight = false
+          if (pendingPollAfterInitial) {
+            pendingPollAfterInitial = false
+            loadWindows({ poll: true })
+          }
+        }
+      }
     }
   }
 
@@ -1176,8 +1309,9 @@
   async function processImageFiles(files) {
     if (chatActive) {
       const name=session.name
-      if(!chatComponent)await tick()
+      if(!chatComponent){await ensureChatView();await tick()}
       if(chatActive&&session.name===name&&chatComponent)await chatComponent.addFiles(files)
+      else if(chatActive&&session.name===name&&chatLoadError){setToastUpload(null);toastError='Chat view failed to load'}
       return
     }
     if (!files.length || uploading) return
@@ -1346,14 +1480,21 @@
   async function insertPathText(text) {
     if (chatActive) {
       const name=session.name
-      if(!chatComponent)await tick()
+      if(!chatComponent){await ensureChatView();await tick()}
       if(chatActive&&session.name===name)chatComponent?.insertText(text)
       return false
     }
-    if (composerOpen && !composerComponent) await tick()
-    if (composerOpen && composerComponent) {
-      composerComponent.insertText(text)
+    if (composerOpen && !composerComponent) {
+      await ensurePromptComposer()
+      await tick()
+    }
+    if (composerOpen) {
+      composerComponent?.insertText(text)
       return false
+    }
+    if (typeof window !== 'undefined' && window.innerWidth < 1024 && !dockedComposerComponent && !chatActive && !piDiscoveryPending && terminalIsVisible) {
+      await ensurePromptComposer()
+      await tick()
     }
     if (dockedComposerComponent?.isVisible()) {
       dockedComposerComponent.insertText(text)
@@ -1512,14 +1653,21 @@
     window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndeliveredPrompt)
     // Defer non-critical chrome/artifact settings so switching sessions prioritizes
     // the terminal iframe connection first.
-    loadWindows()
-    setTimeout(() => getSettings().then(settings => {
-      artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
-    }).catch(() => {}), 500)
-    windowPollTimer = setInterval(loadWindows, 3000)
+    loadWindows({ initial: true })
+    if (!artifactTriggerKey) {
+      setTimeout(() => getSettings().then(settings => {
+        localArtifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
+      }).catch(() => {}), 500)
+    }
+    windowPollTimer = setInterval(() => {
+      if (document.hidden) return
+      if (eventsConnected && Date.now() - lastWindowPollAt < 15_000) return
+      loadWindows({ poll: true })
+    }, 3000)
     // visualViewport fires on mobile when the address bar hides/shows or the
     // soft keyboard appears — more reliable than ResizeObserver alone.
     window.visualViewport?.addEventListener('resize', scheduleRefresh)
+    window.addEventListener('focus', handleWindowFocus)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     wideQuery?.addEventListener('change', handleWideChange)
     window.addEventListener('popstate', handlePopState)
@@ -1544,6 +1692,7 @@
     clearTimeout(keyboardProxyFlushTimer)
     resizeObserver?.disconnect()
     window.visualViewport?.removeEventListener('resize', scheduleRefresh)
+    window.removeEventListener('focus', handleWindowFocus)
     document.removeEventListener('visibilitychange', handleVisibilityChange)
     wideQuery?.removeEventListener('change', handleWideChange)
     window.removeEventListener('popstate', handlePopState)
@@ -1607,6 +1756,7 @@
 
   <MobileSessionHeader
     bind:this={mobileHeader}
+    {workerID}
     {session}
     {onBack}
     {onRenamed}
@@ -1640,6 +1790,7 @@
 
   <!-- Session header: crumbs + title + status pill + facts (desktop) + Status toggle -->
   <SessionTopbar
+    {workerID}
     {session}
     {usage}
     {usageEnabled}
@@ -1662,21 +1813,7 @@
        own toolbar takes this row's place. -->
   <div inert={viewCovered} class="{chatActive ? 'hidden lg:flex' : 'flex'} items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-11 lg:h-9">
     {#if windows.length > 0}
-      <div role="tablist" aria-label="tmux windows" class="flex items-center gap-1 px-2 overflow-x-auto max-lg:[scrollbar-width:none] flex-1 min-w-0">
-        {#each windows as win}
-          <button
-            role="tab"
-            aria-selected={win.active}
-            on:click={() => switchWindow(win.index)}
-            class="
-              {chatActive ? 'text-[13px] font-sans' : 'text-xs lg:text-[11px] font-mono'} h-full lg:h-auto py-1 px-2.5 shrink-0 whitespace-nowrap transition-colors
-              {win.active
-                ? 'text-cyan-300 lg:bg-cyan-950/50 border-b-2 border-cyan-500'
-                : 'text-[#8597b2] lg:text-gray-600 hover:text-gray-300 border-b-2 border-transparent'}
-            "
-          >{win.index}:{win.name}</button>
-        {/each}
-      </div>
+      <WindowTabs {windows} {chatActive} {switchWindow} />
     {:else}
       <button
         on:click={scheduleRefresh}
@@ -1753,9 +1890,18 @@
           steal clicks or keyboard focus.
         -->
         {#if chatActive}
-          {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-            <ChatView onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} onTerminal={() => choosePresentation('terminal')} />
-          {/key}
+          {#if ChatViewComp}
+            {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
+              <svelte:component this={ChatViewComp} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {dictationEnabled} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} {eventsConnected} onTerminal={() => choosePresentation('terminal')} />
+            {/key}
+          {:else if chatLoadError}
+            <div class="m-auto text-center text-sm text-gray-400" role="alert">
+              <p>Could not load chat.</p>
+              <button class="mt-2 px-3 py-1.5 rounded border border-gray-600 text-cyan-300 hover:bg-gray-800" on:click={ensureChatView}>Retry</button>
+            </div>
+          {:else}
+            <div class="m-auto text-sm text-gray-500" role="status">Loading chat…</div>
+          {/if}
         {:else if repair && repairChecked === session.name}
           <WorktreeRepair sessionName={session.name} diagnosis={repair} onRestored={handleRepairRestored} onRemoved={onSessionRemoved} />
         {:else if !piDiscoveryPending}
@@ -1784,26 +1930,26 @@
       </div>
     {/if}
 
-    {#if artifactsIsVisible && !artifactFullScreen}
+    {#if artifactsIsVisible && !artifactFullScreen && ArtifactPaneComp}
       <!-- On phones this is placed against the whole component, below the h-11 title row. -->
       <div class={phone ? 'absolute inset-x-0 top-11 bottom-0 z-30' : 'min-h-0 min-w-0'} style={artifactPaneCSS}>
         {#key session.name}
-          <ArtifactPane bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
+          <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
         {/key}
       </div>
     {/if}
   </div>
 
-  {#if artifactsIsVisible && artifactFullScreen}
+  {#if artifactsIsVisible && artifactFullScreen && ArtifactPaneComp}
     <div class="fixed inset-0 z-[1000] bg-[#0b1020] border border-[#1e2d4a] shadow-2xl">
       {#key session.name}
-        <ArtifactPane bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={true} onToggleFullScreen={() => closeArtifactFullScreen()} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
+        <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={true} onToggleFullScreen={() => closeArtifactFullScreen()} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
       {/key}
     </div>
   {/if}
 
-  {#if paneViewerOpen}
-    <PaneViewerModal {session} url={paneViewerURL} onClose={() => closePaneViewer()} />
+  {#if paneViewerOpen && PaneViewerModalComp}
+    <svelte:component this={PaneViewerModalComp} {session} url={paneViewerURL} onClose={() => closePaneViewer()} />
   {/if}
 
   {#if statusPanelOpen}
@@ -1811,15 +1957,17 @@
   {/if}
 
   <!-- Desktop: transient composer overlay (Cmd/Ctrl+K) -->
-  {#if composerOpen && !chatActive && !piDiscoveryPending}
-    <PromptComposer bind:this={composerComponent} variant="overlay" sessionName={session.name} {nextSession} on:sent={handleComposerSent} on:close={closeComposer} on:imagepaste={handleComposerImagePaste} on:desktopclipboardimage={handleDesktopClipboardPaste} />
+  {#if composerOpen && !chatActive && !piDiscoveryPending && PromptComposerComp}
+    <svelte:component this={PromptComposerComp} bind:this={composerComponent} variant="overlay" sessionName={session.name} {nextSession} on:sent={handleComposerSent} on:close={closeComposer} on:imagepaste={handleComposerImagePaste} on:desktopclipboardimage={handleDesktopClipboardPaste} />
   {/if}
 
   <!-- Mobile: docked composer is THE input; terminal is mostly a display surface.
        The soft keybar is collapsed behind the ⌨ toggle to save vertical space. -->
   {#if terminalIsVisible && !chatActive && !piDiscoveryPending}
     <div class="lg:hidden" inert={viewCovered}>
-      <PromptComposer
+      {#if PromptComposerComp}
+      <svelte:component
+        this={PromptComposerComp}
         bind:this={dockedComposerComponent}
         variant="docked"
         sessionName={session.name}
@@ -1831,6 +1979,7 @@
         on:desktopclipboardimage={handleDesktopClipboardPaste}
         on:togglekeys={() => { softKeysOpen = !softKeysOpen; scheduleRefresh() }}
       />
+      {/if}
       {#if softKeysOpen}
         <SoftKeybar onKey={sendKeyIgnoringErrors} />
       {/if}
@@ -1838,8 +1987,9 @@
   {/if}
 
 
-  {#if artifactSearchOpen}
-    <ArtifactSearchOverlay
+  {#if artifactSearchOpen && ArtifactSearchOverlayComp}
+    <svelte:component
+      this={ArtifactSearchOverlayComp}
       mode={artifactOverlayMode}
       query={artifactQuery}
       items={filteredArtifactSearchItems}

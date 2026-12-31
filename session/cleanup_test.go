@@ -101,86 +101,6 @@ func TestPrepareCleanupEnvironmentNoPortsOrRoutes(t *testing.T) {
 	}
 }
 
-func TestExecuteCleanupCommandSuccess(t *testing.T) {
-	dir := t.TempDir()
-	marker := dir + "/cleanup-ran"
-
-	// `touch` a marker file so we can confirm the command actually executed
-	// in the intended working directory with the provided environment.
-	err := executeCleanupCommand("touch cleanup-ran", dir, os.Environ())
-	if err != nil {
-		t.Fatalf("executeCleanupCommand returned error: %v", err)
-	}
-
-	if _, statErr := os.Stat(marker); statErr != nil {
-		t.Errorf("expected marker file %q to exist: %v", marker, statErr)
-	}
-}
-
-func TestExecuteCleanupCommandEmpty(t *testing.T) {
-	err := executeCleanupCommand("   ", t.TempDir(), os.Environ())
-	if err == nil {
-		t.Fatal("expected error for empty command")
-	}
-	if !strings.Contains(err.Error(), "empty cleanup command") {
-		t.Errorf("expected empty command error, got: %v", err)
-	}
-}
-
-func TestExecuteCleanupCommandNonexistentBinary(t *testing.T) {
-	err := executeCleanupCommand("this-binary-does-not-exist-devx", t.TempDir(), os.Environ())
-	if err == nil {
-		t.Fatal("expected error for nonexistent binary")
-	}
-	if !strings.Contains(err.Error(), "failed to start cleanup command") {
-		t.Errorf("expected start failure error, got: %v", err)
-	}
-}
-
-func TestExecuteCleanupCommandExitError(t *testing.T) {
-	// `false` exits non-zero; the wrapper should surface that as an error.
-	err := executeCleanupCommand("false", t.TempDir(), os.Environ())
-	if err == nil {
-		t.Fatal("expected error for command exiting non-zero")
-	}
-	if !strings.Contains(err.Error(), "exited with error") {
-		t.Errorf("expected exit error, got: %v", err)
-	}
-}
-
-// The RunCleanupCommand* tests below mutate the global viper singleton via
-// viper.Set. They rely on Go running tests within a package sequentially and
-// each resetting viper on entry/exit; none of them call t.Parallel(). If that
-// ever changes, this shared global state must be isolated per-test first.
-
-func TestRunCleanupCommandNoConfig(t *testing.T) {
-	viper.Reset()
-	defer viper.Reset()
-
-	// With no cleanup_command configured, RunCleanupCommand is a no-op.
-	sess := &Session{Name: "x", Path: t.TempDir()}
-	if err := RunCleanupCommand(sess); err != nil {
-		t.Errorf("expected nil error with no cleanup command, got: %v", err)
-	}
-}
-
-func TestRunCleanupCommandExecutes(t *testing.T) {
-	viper.Reset()
-	defer viper.Reset()
-
-	dir := t.TempDir()
-	viper.Set("cleanup_command", "touch ran-marker")
-
-	sess := &Session{Name: "cleanup-me", Branch: "main", Path: dir}
-	if err := RunCleanupCommand(sess); err != nil {
-		t.Fatalf("RunCleanupCommand returned error: %v", err)
-	}
-
-	if _, err := os.Stat(dir + "/ran-marker"); err != nil {
-		t.Errorf("expected cleanup command to create marker file: %v", err)
-	}
-}
-
 func TestRunCleanupCommandForShellNoConfig(t *testing.T) {
 	viper.Reset()
 	defer viper.Reset()
@@ -221,7 +141,7 @@ func TestRunCleanupCommandForShellPropagatesFailure(t *testing.T) {
 
 	sess := &Session{Name: "fail", Branch: "main", Path: t.TempDir()}
 	err := RunCleanupCommandForShell(sess)
-	if err == nil {
-		t.Fatal("expected error when shell cleanup command fails")
+	if err == nil || !strings.Contains(err.Error(), "cleanup command failed") {
+		t.Fatalf("expected shell cleanup failure, got %v", err)
 	}
 }

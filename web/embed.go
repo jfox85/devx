@@ -1,99 +1,55 @@
 package web
 
 import (
+	"crypto/sha256"
 	"embed"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"strings"
-
-	"github.com/spf13/viper"
 )
 
 //go:embed dist
 var embeddedFS embed.FS
 
-// The classic UI is the web app as it was before the session inbox, built
-// from that commit and kept so the owner can switch back. See uiCookie.
-//
-//go:embed dist-classic
-var embeddedClassicFS embed.FS
-
-// uiCookie picks the web UI for a browser: "new" or "classic". Without it,
-// the web_ui setting decides, and the new UI is the default.
-const uiCookie = "devx_ui"
-
-var newUI, classicUI = mustSub(embeddedFS, "dist"), mustSub(embeddedClassicFS, "dist-classic")
-
-func mustSub(fsys fs.FS, dir string) fs.FS {
-	sub, err := fs.Sub(fsys, dir)
-	if err != nil {
-		panic("embedded " + dir + " not found: " + err.Error())
-	}
-	return sub
-}
-
 func registerStaticRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /ui/{which}", handleUISwitch)
-	mux.Handle("/", uiHandler())
+	dist, err := fs.Sub(embeddedFS, "dist")
+	if err != nil {
+		panic(err)
+	}
+	// Keep old UI bookmarks working without storing a browser preference.
+	home := http.RedirectHandler("/", http.StatusSeeOther)
+	mux.Handle("GET /ui/classic", home)
+	mux.Handle("GET /ui/new", home)
+	mux.Handle("/", spaHandler(dist))
 }
 
-// chosenUI is "classic" or "new" for this request.
-func chosenUI(r *http.Request) string {
-	if c, err := r.Cookie(uiCookie); err == nil && (c.Value == "classic" || c.Value == "new") {
-		return c.Value
-	}
-	if strings.EqualFold(strings.TrimSpace(viper.GetString("web_ui")), "classic") {
-		return "classic"
-	}
-	return "new"
+func isNoStoreStaticPath(path string) bool {
+	return path == "sw.js" || path == "index.html" || strings.HasSuffix(path, ".webmanifest")
 }
 
-// handleUISwitch sets the UI cookie for this browser and goes home:
-// /ui/classic and /ui/new.
-func handleUISwitch(w http.ResponseWriter, r *http.Request) {
-	which := r.PathValue("which")
-	if which != "classic" && which != "new" {
-		http.NotFound(w, r)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     uiCookie,
-		Value:    which,
-		Path:     "/",
-		MaxAge:   400 * 24 * 60 * 60,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   requestIsHTTPS(r),
-	})
-	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
-
-// uiHandler serves the chosen UI. Hashed files under assets/ are looked up
-// in both builds, so a page loaded just before a switch still finds its
-// scripts; everything else comes from the chosen build.
-func uiHandler() http.Handler {
-	builds := map[string]http.Handler{"new": spaHandler(newUI), "classic": spaHandler(classicUI)}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		which := chosenUI(r)
-		if path := strings.TrimPrefix(r.URL.Path, "/"); strings.HasPrefix(path, "assets/") {
-			other := map[string]string{"new": "classic", "classic": "new"}[which]
-			fsys := map[string]fs.FS{"new": newUI, "classic": classicUI}
-			if _, err := fs.Stat(fsys[which], path); err != nil {
-				if _, err := fs.Stat(fsys[other], path); err == nil {
-					which = other
-				}
-			}
+func buildStaticETags(fsys fs.FS) map[string]string {
+	etags := make(map[string]string)
+	_ = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || isNoStoreStaticPath(path) {
+			return nil
 		}
-		w.Header().Add("Vary", "Cookie")
-		builds[which].ServeHTTP(w, r)
+		data, readErr := fs.ReadFile(fsys, path)
+		if readErr != nil {
+			return nil
+		}
+		sum := sha256.Sum256(data)
+		etags[path] = fmt.Sprintf(`"%x"`, sum[:8])
+		return nil
 	})
+	return etags
 }
 
 // spaHandler serves files from the embedded FS and falls back to index.html
-// for any path that doesn't map to a real file, enabling client-side routing.
+// for client-side routes. Missing assets should never return HTML.
 func spaHandler(fsys fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(fsys))
+	etags := buildStaticETags(fsys)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Derive the FS-relative path (strip leading slash).
 		path := strings.TrimPrefix(r.URL.Path, "/")
@@ -103,6 +59,10 @@ func spaHandler(fsys fs.FS) http.Handler {
 
 		f, err := fsys.Open(path)
 		if err != nil {
+			if strings.HasPrefix(path, "assets/") || strings.HasPrefix(path, "fonts/") {
+				http.NotFound(w, r)
+				return
+			}
 			// File not found — serve index.html for the SPA router.
 			w.Header().Set("Cache-Control", "no-store")
 			r2 := r.Clone(r.Context())
@@ -114,11 +74,20 @@ func spaHandler(fsys fs.FS) http.Handler {
 		if strings.HasSuffix(path, ".webmanifest") {
 			w.Header().Set("Content-Type", "application/manifest+json")
 			w.Header().Set("Cache-Control", "no-store")
-		}
-		if path == "sw.js" || path == "index.html" {
+		} else if isNoStoreStaticPath(path) {
 			// PWA shell files should update immediately, especially through Cloudflare.
-			// Hashed JS/CSS assets can still use the default static-file behaviour.
 			w.Header().Set("Cache-Control", "no-store")
+		} else if (strings.HasPrefix(path, "assets/") || strings.HasPrefix(path, "fonts/")) && !strings.HasSuffix(path, "/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		}
+		if etag := etags[path]; etag != "" {
+			w.Header().Set("ETag", etag)
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && etagMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 		}
 		fileServer.ServeHTTP(w, r)
 	})

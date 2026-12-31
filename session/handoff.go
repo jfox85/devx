@@ -46,13 +46,14 @@ func ResolveHandoffFlag(sessionName, next string) error {
 	})
 }
 
-// ClearStartModel records that the session's start model has been used.
-func ClearStartModel(sessionName string) error {
-	return updateSessionQuietlyIf(sessionName, func(s *Session) bool {
-		if s.StartModel == "" {
+// ClearStartModel records that used's start model and effort have been used. A session
+// made again under the same name since then keeps its own.
+func ClearStartModel(used *Session) error {
+	return updateSessionQuietlyIf(used.Name, func(s *Session) bool {
+		if s.StartModel == "" || s.InstanceID != used.InstanceID {
 			return false
 		}
-		s.StartModel = ""
+		s.StartModel, s.StartEffort = "", ""
 		return true
 	})
 }

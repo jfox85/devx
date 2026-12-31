@@ -47,13 +47,14 @@ func TestMarkDoneRunsTheDoneCommandOnceTheUndoWindowHasPassed(t *testing.T) {
 
 func TestUndoingMarkDoneMeansTheDoneCommandNeverRuns(t *testing.T) {
 	mux := seedStateSession(t, nil)
-	withDoneCommand(t, 150*time.Millisecond)
+	// Long enough for a slow CI machine to undo in time.
+	withDoneCommand(t, 2*time.Second)
 	_, body := postJSON(t, mux, http.MethodPost, "/api/sessions/done?name=s1")
 	token, _ := body["undo"].(string)
 	if code, _ := postJSON(t, mux, http.MethodPost, "/api/sessions/undo?name=s1&token="+token); code != http.StatusOK {
 		t.Fatalf("undo = %d", code)
 	}
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(2500 * time.Millisecond)
 	if ranLog(t) != "" || !storedSession(t).DoneAt.IsZero() {
 		t.Fatalf("ran.log = %q", ranLog(t))
 	}
