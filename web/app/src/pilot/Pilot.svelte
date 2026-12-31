@@ -68,14 +68,16 @@
   }
   $: active=id?'~'+id:null
   $: nextSession=nextWaiting(queue,answered,active)
+  // Returns whether it opened another session.
   function sendNext(from) {
-    if(location.hash!==hash)return
+    if(location.hash!==hash)return false
     const result=afterSend(queue,answered,active,from)
-    if(!result)return
+    if(!result)return false
     answered=result.answered
     notice=''
     tick().then(()=>notice=result.message)
     if(result.next)location.hash=result.next.href
+    return !!result.next
   }
   const route=()=>{hash=location.hash;if(hash!=='#boats')follow=''}
   const signedOut=()=>{loggedIn=false;bootstrapEventsSeq=null;idlePrefetched=false;queue=[];answered={};notice='';pilotEvents.stop();clearGrantCache()}

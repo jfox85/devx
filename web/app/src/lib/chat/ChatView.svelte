@@ -68,7 +68,9 @@
   export let onSendNext = () => {}
   /** The server has a key for voice dictation. */
   export let dictationEnabled = false
-  $: nextLabel = nextSession ? `Send, then open ${nextSession.display_name || nextSession.name}` : ''
+  // A slash command runs at once, even while Pi works.
+  $: nextVerb = !queueInsteadOfStop || slashName(s.draft) !== null ? 'Send' : s.delivery === 'steer' ? 'Redirect' : 'Queue'
+  $: nextLabel = nextSession ? `${nextVerb}, then open ${nextSession.display_name || nextSession.name}` : ''
   let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false
   let lastChatArtifactNonce = null
   let lastSnapState = null
@@ -493,8 +495,10 @@
     const accepted = next === true ? await chat.send({waitForAcceptance:true}) : await chat.send()
     if (accepted && key) store.sent(key, sending)
     // Move on only once Pi has taken the message; if it did not, stay here so
-    // the owner sees why.
-    if (next === true && accepted && !disposed) { onSendNext(from); return }
+    // the owner sees why. Stay too if they began another message or
+    // are adding a file to it.
+    // With nowhere to go, onSendNext says so and this chat stays open.
+    if (next === true && accepted && !disposed && !dictating && !preparing && !$chat.draft.trim() && onSendNext(from)) return
     await tick()
     autoGrow()
   }
@@ -649,11 +653,11 @@
     }
     if (e.key !== 'Enter' || e.isComposing) return
     // Alt+Enter = send, then open the next session that needs you.
-    // Only when the button would show: while Pi works a message queues or
-    // redirects it, and the owner should stay to see what happens.
+    // While Pi works the message queues or redirects it, as chosen above the
+    // composer. With nothing else waiting it just sends.
     if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
       e.preventDefault()
-      if (nextSession && !queueInsteadOfStop && !running) submit(true)
+      submit(true)
       return
     }
     const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
@@ -1553,10 +1557,10 @@
         <button type="button" on:click={() => undeliveredWarning = false} aria-label="dismiss may-already-have-been-sent warning" class="shrink-0 min-h-[44px] sm:min-h-0 px-2 text-amber-500 hover:text-amber-200">×</button>
       </div>
     {/if}
-    {#if nextSession && s.canSend && !preparing && !queueInsteadOfStop && !dictating}
-      <div class="max-w-[44rem] mx-auto flex justify-end pt-1.5">
+    {#if nextSession && s.canSend && !preparing && !dictating}
+      <div class="max-w-[44rem] mx-auto flex justify-end pt-2.5">
         <button type="button" on:click={() => submit(true)} aria-label={nextLabel} title={`${nextLabel} (Alt+Enter)`}
-          class="min-h-[44px] sm:min-h-0 max-w-full truncate px-3 sm:py-1 rounded-full border border-amber-500/30 text-[12px] text-amber-200 hover:text-amber-50 hover:border-amber-400/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">Send + next: {nextSession.display_name || nextSession.name}</button>
+          class="min-h-[44px] sm:min-h-0 max-w-full truncate px-3 sm:py-1 rounded-full border border-amber-400/60 bg-amber-400/10 text-[12px] text-amber-200 hover:text-amber-50 hover:border-amber-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{nextLabel}</button>
       </div>
     {/if}
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>

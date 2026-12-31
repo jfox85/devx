@@ -186,7 +186,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       pending,
       tooLong,
       busyReason,
-      canSend: !busyReason && live && !snap.waiting && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
+      canSend: !busyReason && live && !snap.waiting && snap.state !== 'waiting' && (snap.state === 'idle' || !!snap.capabilities?.queue) && (!!s.draft.trim() || s.attachments.length > 0) && !tooLong && !s.pending && !s.controlPending && !validateAttachments(s.attachments),
       canStop: live && snap.state !== 'idle' && typeof snap.run_id === 'string' && snap.run_id !== ''
         && !s.stopping && stopRequestedFor !== snap.run_id,
     }
@@ -771,6 +771,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   function dismissPending() {
     const record = state.pending
     if (!record || record.status !== 'unknown') return
+    // A late receipt must not move the owner on from a send they dismissed.
+    resolveCompletion(record, false)
     if (storedPendingMatches(record.command.request_id)) pendingStore.clear(sessionName, windowIndex)
     if (receiptTimer !== null) { clearTimeout(receiptTimer); receiptTimer = null }
     set({ pending: null, echo: null })
