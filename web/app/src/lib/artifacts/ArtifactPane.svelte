@@ -15,6 +15,7 @@
   export let fullScreen = false
   export let onToggleFullScreen = () => {}
   export let onInsert = () => {}
+  export let beginReview = null
   export let onStartHandoff = () => {}
   export let onClose = () => {}
   // The host (Terminal) owns browser history so mobile/browser Back closes the
@@ -624,7 +625,7 @@
   {/if}
 
   {#if viewerOpen}
-    <ArtifactViewer sessionName={session.name} items={sortedArtifacts.filter(isViewable)} startID={viewerStartID} onClose={closeViewerFromUI} />
+    <ArtifactViewer sessionName={session.name} {beginReview} items={sortedArtifacts.filter(isViewable)} startID={viewerStartID} onClose={closeViewerFromUI} />
   {/if}
 
   {#if textModalOpen || renameModalOpen}

@@ -25,7 +25,7 @@ import { createDraftStore, createPendingStore, createAttachmentStore } from './c
 
 import { piChatFetch, PiChatEventSource } from '../piChatTransport.js'
 import { classifySlash, slashName } from './chatCommands.js'
-import { attachmentPayload, validateAttachments } from './chatAttachments.js'
+import { attachmentPayload, validateAttachments, turnText } from './chatAttachments.js'
 import { createMessageImageCache } from './chatImages.js'
 import { applyPiChatDelta } from './chatDelta.js'
 
@@ -171,7 +171,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
 
   function derive(s) {
     const snap = s.snapshot
-    const tooLong = encoder.encode(s.draft).length > MAX_TEXT_BYTES
+    const tooLong = encoder.encode(turnText(s.draft, s.attachments)).length > MAX_TEXT_BYTES
     const live = s.connected && s.phase === 'live' && !!s.binding && !!snap && !snap.read_only
     const pending = s.pending
       ? { ...s.pending, instanceChanged: !!s.binding && s.pending.command.instance !== s.binding.instance }
@@ -235,7 +235,19 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   }
 
   // ---- drafts --------------------------------------------------------------
+  // Avoid serializing megabytes of marked images on every note keystroke.
+  let reviewTimer = null
+  function flushReviews() {
+    if (reviewTimer === null) return
+    clearTimeout(reviewTimer)
+    reviewTimer = null
+    if (!attachmentDrafts.set(state.binding?.session_id, state.attachments)) {
+      set({error:'Could not save this note. Free browser storage before sending.'})
+    }
+  }
+
   function switchDraftSession(nextSessionId) {
+    flushReviews()
     drafts.flush()
     return drafts.get(nextSessionId)
   }
@@ -486,6 +498,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       closeStream()
       const hadBinding = !!state.binding
       // Without a conversation, a late write could undo another chat's.
+      flushReviews()
       drafts.flush()
       set({ connected: false, phase: 'unavailable', binding: null })
       if (hadBinding && onBindingChange) onBindingChange(null)
@@ -648,9 +661,9 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
 
   async function send({waitForAcceptance = false} = {}) {
     if (destroyed || !state.canSend) return false
-    const text = state.draft
+    const text = turnText(state.draft, state.attachments)
     const binding = state.binding
-    const slash = classifySlash(text, state.catalog?.commands)
+    const slash = classifySlash(state.draft, state.catalog?.commands)
     if (slash === 'unknown' || slash === 'terminal') {
       set({ commandHandoff: text, error: slash === 'unknown' ? 'This command is not available in Chat. Use Terminal to run it.' : 'This command needs Terminal.' })
       return false
@@ -662,10 +675,12 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       ...(action==='send' ? attachmentPayload(state.attachments) : {}),
       ...(action==='send' && state.snapshot.state!=='idle' ? {delivery:state.delivery} : {}),
     }
-    const record = { command, origin:{instance:binding.instance,session_id:binding.session_id,pane_id:binding.pane_id,window_id:binding.window_id}, draft: text, attachment_ids: state.attachments.map(file=>file.id), createdAt: now() }
+    const record = { command, origin:{instance:binding.instance,session_id:binding.session_id,pane_id:binding.pane_id,window_id:binding.window_id}, draft: state.draft, attachment_ids: state.attachments.map(file=>file.id), createdAt: now() }
 
     // Persist before the request leaves the page: if the tab dies mid-POST,
     // the reload reconciles this request_id instead of offering a resend.
+    clearTimeout(reviewTimer)
+    reviewTimer = null
     if(state.attachments.length&&!attachmentDrafts.set(binding.session_id,state.attachments)) {
       set({error:'Could not save the attachments safely. Remove files or free browser storage before sending.'});return false
     }
@@ -991,6 +1006,13 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     removeQueued: (id,version,acknowledgeUnknown=false) => controlCommand({action:'queue_remove',queue_id:id,expected_version:version,...(acknowledgeUnknown?{acknowledge_unknown:true}:{})}),
     resumeQueue: () => controlCommand({action:'queue_resume'}),
     setDelivery: delivery => {if(['steer','followUp'].includes(delivery))set({delivery})},
+    editReview: (id,note) => {
+      if(state.pending || !state.binding)return
+      const files=state.attachments.map(file=>file.id===id && file.review ? {...file,review:{...file.review,note}} : file)
+      clearTimeout(reviewTimer)
+      reviewTimer = setTimeout(flushReviews, 300)
+      set({attachments:files})
+    },
     addAttachment: file => {
       if(state.pending){set({error:'Resolve the previous send before changing its attachments.'});return false}
       const files=[...state.attachments,file],error=validateAttachments(files)
@@ -1065,9 +1087,10 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       discover()
     },
 
-    flushDrafts() { drafts.flush() },
+    flushDrafts() { flushReviews(); drafts.flush() },
 
     destroy() {
+      flushReviews()
       if (destroyed) return
       drafts.flush()
       catalogAbort?.abort(); historyAbort?.abort()

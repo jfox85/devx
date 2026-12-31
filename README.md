@@ -353,6 +353,19 @@ agy's folder for the current conversation (plans, walkthroughs, screenshots),
 can be previewed. Hidden paths such as `.git`, `.env` and `.devx` never are, except
 DevX artifacts (`.artifacts`) and agy's generated output (`.system_generated`).
 
+### Review artifacts in Chat
+
+In web or desktop Chat, open a DevX artifact or Agent Library preview. Choose
+**Mark up & reply** on an image to draw with the pen, ellipse or arrow. Use Move
+and zoom for details. Other previews support **Reply about this** for notes.
+Drawing requires a chat that accepts image attachments.
+
+**Add to draft** collects a note and, if you drew, a marked copy. The original
+stays unchanged. Browse more files to collect feedback, then close the viewer
+to edit or remove notes and write a general message. Only Send (or Queue)
+submits the turn. References identify the DevX file or Agent Library revision;
+marked copies count toward Chat’s four-image, 2 MiB combined limit.
+
 ## Gatepost target
 
 DevX can launch a session behind Gatepost with:

@@ -232,6 +232,47 @@ describe('createPiChatController — commands', () => {
     return t
   }
 
+  it('keeps notes separate on rejection, renumbers marked images, and clears on acceptance', async () => {
+    const t = live({handler: req => json({request_id:req.body.request_id, state:req.body.request_id==='req-1'?'rejected':'accepted'})})
+    const image = {kind:'image', size:3, mimeType:'image/png', data:'YWJj'}
+    t.controller.setDraft('Overall')
+    t.controller.addAttachment({...image,id:'photo'})
+    t.controller.addAttachment({...image,id:'mark',review:{source:'shot',note:'move up'}})
+    t.controller.addAttachment({kind:'note',id:'note',review:{source:'report',note:'revise'}})
+    await t.controller.send()
+    expect(t.fetchFn.calls[0].body.text).toBe('Overall\n\nMarked image 2: shot\nmove up\n\nArtifact: report\nrevise')
+    expect(t.state.draft).toBe('Overall')
+    expect(t.state.attachments).toHaveLength(3)
+    t.controller.removeAttachment('photo')
+    t.controller.editReview('note','fix')
+    await t.controller.send()
+    expect(t.fetchFn.calls[1].body.text).toBe('Overall\n\nMarked image 1: shot\nmove up\n\nArtifact: report\nfix')
+    expect(t.fetchFn.calls[1].body.images).toEqual([{type:'image',mimeType:'image/png',data:'YWJj'}])
+    expect(t.state.attachments).toEqual([])
+  })
+
+  it('retries a quota-blocked review on send after space is freed', async () => {
+    const session = fakeStorage()
+    const write = session.setItem
+    const t = live({session, handler:req=>json({request_id:req.body.request_id,state:'accepted'})})
+    session.setItem = () => { throw new DOMException('full','QuotaExceededError') }
+    expect(t.controller.addAttachment({kind:'note',id:'note',review:{source:'report',note:'fix'}})).toBe(false)
+    expect(await t.controller.send()).toBe(false)
+    session.setItem = write
+    await t.controller.send()
+    expect(t.fetchFn.calls.map(r=>r.body.text)).toEqual(['Artifact: report\nfix'])
+    expect(t.state.attachments).toHaveLength(0)
+  })
+
+  it('counts artifact references and notes against the turn byte limit', () => {
+    const t = live()
+    t.controller.addAttachment({kind:'note',id:'note',review:{source:'report',note:'é'.repeat(MAX_TEXT_BYTES/2)}})
+    expect(t.state.tooLong).toBe(true)
+    expect(t.state.canSend).toBe(false)
+    t.controller.editReview('note','fix')
+    expect(t.state.canSend).toBe(true)
+  })
+
   it('refuses commands while disconnected', async () => {
     const t = setup({ initial: available() })
     t.controller.start()

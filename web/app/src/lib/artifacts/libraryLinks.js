@@ -17,5 +17,5 @@ export function libraryLinks(text){
 }
 export function libraryFile(item,meta){
  const ext=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/webm':'webm','application/pdf':'pdf','text/markdown':'md','text/html':'html','text/plain':'txt'}[meta.mime])||{markdown:'md',html:'html',pdf:'pdf',text:'txt'}[meta.kind]||'bin'
- return {id:item.id,title:meta.title||item.title,file:(meta.title||'File').toLowerCase().endsWith('.'+ext)?meta.title:(meta.title||'File')+'.'+ext,url:'/api/agent-library/file?url='+encodeURIComponent(item.href)+'&content=1&revision='+encodeURIComponent(meta.revision),originalURL:item.href,externalLibrary:true,type:ext==='md'?'markdown':'file'}
+ return {id:item.id,title:meta.title||item.title,file:(meta.title||'File').toLowerCase().endsWith('.'+ext)?meta.title:(meta.title||'File')+'.'+ext,url:'/api/agent-library/file?url='+encodeURIComponent(item.href)+'&content=1&revision='+encodeURIComponent(meta.revision),originalURL:item.href,revision:meta.revision,externalLibrary:true,type:ext==='md'?'markdown':'file'}
 }
