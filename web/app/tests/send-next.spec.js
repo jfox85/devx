@@ -181,19 +181,30 @@ test.describe('send and go to next — desktop', () => {
     expect(api.chatPosts.map(post => [post.action, post.text])).toEqual([['send', 'the second one']])
   })
 
-  test('in Pi chat, Alt+Enter does not leave while Pi is working', async ({ page }) => {
-    // Pi is mid-turn: the message would queue or redirect, so the owner stays.
+  test('in Pi chat with nothing else waiting, Alt+Enter sends and stays', async ({ page }) => {
+    const api = await mockAPI(page, [waiting('alpha', 'Alpha', '12'), quiet], { chatFor: 'alpha' })
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Alpha/ }).click()
+    const input = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+    await expect(input).toBeVisible()
+    await input.fill('go ahead')
+    await input.press('Alt+Enter')
+    await expect.poll(() => api.chatPosts.map(post => [post.action, post.text])).toEqual([['send', 'go ahead']])
+    await expect(page.locator('[aria-live="polite"]').filter({ hasText: 'Nothing else needs you' })).toHaveCount(1)
+    await expect(row(page, 'Alpha')).toHaveAttribute('aria-current', 'true')
+  })
+
+  test('in Pi chat, Alt+Enter queues the message and moves on while Pi is working', async ({ page }) => {
     const api = await mockAPI(page, [waiting('alpha', 'Alpha', '12'), waiting('beta', 'Beta', '11')], { chatFor: 'alpha', chatState: 'running' })
     await page.goto('/')
     await page.getByRole('button', { name: /^Alpha/ }).click()
     const input = page.getByRole('combobox', { name: 'Message Pi', exact: true })
     await expect(input).toBeVisible()
     await input.fill('also check the tests')
-    await expect(page.getByRole('button', { name: 'Send, then open Beta' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Queue, then open Beta' })).toBeVisible()
     await input.press('Alt+Enter')
-    await page.waitForTimeout(300)
-    await expect(row(page, 'Alpha')).toHaveAttribute('aria-current', 'true')
-    expect(api.chatPosts).toEqual([])
+    await expect(row(page, 'Beta')).toHaveAttribute('aria-current', 'true')
+    expect(api.chatPosts.map(post => [post.action, post.text, post.delivery])).toEqual([['send', 'also check the tests', 'followUp']])
   })
 })
 
@@ -216,6 +227,44 @@ test.describe('send and go to next — phone', () => {
     await expect(composer(page)).toHaveAttribute('placeholder', 'message beta…')
     await expect(composer(page)).toHaveValue('')
     await expect(page.getByRole('button', { name: /^Send, then open/ })).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+  })
+})
+
+test.describe('send and go to next in Pi chat — phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  const openChat = async page => {
+    await page.goto('/')
+    await page.getByRole('button', { name: /^Alpha/ }).tap()
+    const input = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+    await expect(input).toBeVisible()
+    return input
+  }
+
+  for (const [chatState, delivery, verb] of [['idle', undefined, 'Send'], ['running', 'followUp', 'Queue'], ['running', 'steer', 'Redirect']]) {
+    test(`tapping ${verb} + next delivers the message and opens the next session`, async ({ page }) => {
+      const api = await mockAPI(page, [waiting('alpha', 'Alpha', '12'), waiting('beta', 'Beta', '11')], { chatFor: 'alpha', chatState })
+      const input = await openChat(page)
+      await input.fill('the second one')
+      if (delivery === 'steer') await page.getByLabel('Message delivery').selectOption('steer')
+      await page.getByRole('button', { name: `${verb}, then open Beta` }).tap()
+      // Beta has no Pi chat here, so its docked terminal composer shows.
+      await expect(composer(page)).toHaveAttribute('placeholder', 'message beta…')
+      expect(api.chatPosts.map(post => [post.action, post.text, post.delivery])).toEqual([['send', 'the second one', delivery]])
+    })
+  }
+
+  test('the button is a 44px target that fits a narrow screen with a long session name', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await mockAPI(page, [waiting('alpha', 'Alpha', '12'), waiting('beta', 'Investigate the flaky checkout redirect on staging', '11')], { chatFor: 'alpha', chatState: 'running' })
+    const input = await openChat(page)
+    await input.fill('also check the tests')
+    const next = page.getByRole('button', { name: /^Queue, then open Investigate/ })
+    await expect(next).toBeInViewport({ ratio: 1 })
+    const box = await next.boundingBox()
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    expect(box.width).toBeGreaterThanOrEqual(44)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
   })
 })
