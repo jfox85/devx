@@ -97,7 +97,22 @@ it('writes shortcuts as people do', () => {
 })
 it('refuses keys that type, or that DevX and the browser use', () => {
   expect(shortcutFromKey(pressed('AltLeft', 'Alt', { altKey: true }))).toBeNull()
-  for (const event of [pressed('KeyD', 'd'), pressed('KeyD', 'D', { shiftKey: true }), pressed('KeyE', 'Dead', { altKey: true }), pressed('KeyC', 'c', { metaKey: true }), pressed('KeyK', 'k', { ctrlKey: true }), pressed('KeyS', 'S', { ctrlKey: true, shiftKey: true }), pressed('Digit1', '¡', { altKey: true }), pressed('Enter', 'Enter', { altKey: true })]) {
+  for (const event of [pressed('KeyD', 'd'), pressed('KeyD', 'D', { shiftKey: true }), pressed('KeyE', 'Dead', { altKey: true }), pressed('KeyM', 'Process', { altKey: true, ctrlKey: true, keyCode: 229 }), pressed('KeyM', 'm', { altKey: true, ctrlKey: true, isComposing: true }), pressed('KeyC', 'c', { metaKey: true }), pressed('KeyK', 'k', { ctrlKey: true }), pressed('KeyS', 'S', { ctrlKey: true, shiftKey: true }), pressed('Digit1', '¡', { altKey: true }), pressed('Enter', 'Enter', { altKey: true })]) {
     expect(shortcutFromKey(event, true).error, event.code).toBeTruthy()
   }
+})
+it('falls back to the default for a stored shortcut that makes no sense', () => {
+  let now
+  const stop = dictationShortcut.subscribe(value => { now = value })
+  const store = value => { localStorage.setItem('devx_dictation_shortcut', value); window.dispatchEvent(new Event('storage')) }
+  const good = { code: 'KeyM', label: 'M', alt: true, ctrl: true, meta: false, shift: false }
+  store(JSON.stringify(good))
+  expect(now).toEqual(good)
+  for (const bad of ['{', 'null', '{"code":"KeyM","label":"M"}', JSON.stringify({ ...good, alt: 1 }), JSON.stringify({ ...good, alt: false, ctrl: false }), JSON.stringify({ ...good, code: 'Enter' }), JSON.stringify({ ...good, code: 'toString' }), JSON.stringify({ ...good, label: '' })]) {
+    store(bad)
+    expect(shortcutText(now, true), bad).toBe('⌥D')
+  }
+  store('off')
+  expect(now).toBeNull()
+  stop()
 })

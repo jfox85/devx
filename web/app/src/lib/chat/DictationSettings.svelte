@@ -1,13 +1,27 @@
 <script>
   // The dictation choices in a + menu: clean up, and the shortcut.
+  import { tick } from 'svelte'
   import { CLEANUPS, loadCleanup, saveCleanup } from './dictation.js'
   import { dictationShortcut, shortcutFromKey, shortcutText } from './dictationHotkey.js'
 
   let choosing = false, message = '', button
 
-  function choose() {
-    choosing = !choosing
+  // Emptied first, so that the same message twice is also read out twice.
+  async function say(text) {
     message = ''
+    await tick()
+    message = text
+  }
+  function stop(text) {
+    choosing = false
+    say(text)
+  }
+  const current = value => value ? 'Dictation shortcut is ' + shortcutText(value) : 'Dictation shortcut is off'
+
+  function choose() {
+    if (choosing) return stop(current($dictationShortcut))
+    choosing = true
+    say('Press the new keys. Esc keeps the old ones, Delete turns it off.')
     button.focus() // Safari does not focus a clicked button
   }
   function keydown(event) {
@@ -17,24 +31,23 @@
     event.stopPropagation()
     if (event.repeat) return
     const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-    if (plain && event.key === 'Escape') { choosing = false; message = ''; return }
+    if (plain && event.key === 'Escape') return stop(current($dictationShortcut))
     if (plain && ['Backspace', 'Delete'].includes(event.key)) return save(null)
     const result = shortcutFromKey(event)
-    if (result?.error) message = result.error
+    if (result?.error) say(result.error)
     else if (result) save(result.shortcut)
   }
   function save(value) {
     dictationShortcut.set(value)
-    choosing = false
-    message = ''
+    stop(current(value))
   }
 </script>
 
 <div class="settings" role="group" aria-label="Dictation settings">
   <label>Dictation<select aria-label="Dictation clean up" value={loadCleanup()} on:change={event => saveCleanup(event.currentTarget.value)}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select></label>
-  <button bind:this={button} type="button" data-shortcut-input class:choosing aria-label={choosing ? 'Press the new dictation shortcut' : 'Dictation shortcut: ' + (shortcutText($dictationShortcut) || 'off') + '. Change'} title="Change the dictation shortcut in this browser"
-    on:click={choose} on:keydown={keydown} on:blur={() => { choosing = false; message = '' }}>{choosing ? 'Press keys…' : 'Shortcut ' + (shortcutText($dictationShortcut) || 'off')}</button>
-  {#if choosing}<span role="status">{message || 'Esc keeps it, Delete turns it off'}</span>{/if}
+  <button bind:this={button} type="button" data-shortcut-input={choosing ? '' : undefined} class:choosing aria-label={choosing ? 'Press the new dictation shortcut' : 'Dictation shortcut: ' + (shortcutText($dictationShortcut) || 'off') + '. Change'} title="Change the dictation shortcut in this browser"
+    on:click={choose} on:keydown={keydown} on:blur={() => { if (choosing) stop('') }}>{choosing ? 'Press keys…' : 'Shortcut ' + (shortcutText($dictationShortcut) || 'off')}</button>
+  <span role="status" class:sr-only={!choosing}>{message}</span>
 </div>
 
 <style>

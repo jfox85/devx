@@ -9,12 +9,21 @@ const SHORTCUT_KEY = 'devx_dictation_shortcut'
 const DEFAULT_SHORTCUT = { code: 'KeyD', label: 'D', alt: true, ctrl: false, meta: false, shift: false }
 const MODIFIERS = ['ctrl', 'alt', 'shift', 'meta']
 
+const KEY_NAMES = { Space: 'Space', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' }
+const isFunctionKey = code => /^F([1-9]|1[0-9]|2[0-4])$/.test(code)
+/** What the key at a place is called on a US keyboard, or undefined for keys that cannot be used. */
+const keyLabel = code => isFunctionKey(code) ? code : /^Key[A-Z]$/.test(code) ? code.slice(3) : /^Digit[0-9]$/.test(code) ? code.slice(5) : Object.hasOwn(KEY_NAMES, code) ? KEY_NAMES[code] : undefined
+const isUsable = value => !!keyLabel(value.code) && (isFunctionKey(value.code) || value.alt || value.ctrl || value.meta)
+
 function readShortcut() {
   try {
     const saved = localStorage.getItem(SHORTCUT_KEY)
     if (saved === 'off') return null
     const value = JSON.parse(saved)
-    if (value && typeof value.code === 'string' && typeof value.label === 'string') return value
+    if (value && typeof value.code === 'string' && value.label && typeof value.label === 'string' && value.label.length <= 5 && MODIFIERS.every(name => typeof value[name] === 'boolean') && isUsable(value)) {
+      const { code, label, alt, ctrl, meta, shift } = value
+      return { code, label, alt, ctrl, meta, shift }
+    }
   } catch { /* the default */ }
   return DEFAULT_SHORTCUT
 }
@@ -49,7 +58,6 @@ export function shortcutAria(value) {
   return [...MODIFIERS.filter(name => value[name]).map(name => names[name]), value.label].join('+')
 }
 
-const KEY_NAMES = { Space: 'Space', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' }
 /**
  * What a pressed key makes of a shortcut: { shortcut }, { error } to show, or
  * null while only modifiers are down.
@@ -57,15 +65,14 @@ const KEY_NAMES = { Space: 'Space', Backquote: '`', Minus: '-', Equal: '=', Brac
 export function shortcutFromKey(event, mac = isMac) {
   if (['Alt', 'AltGraph', 'Control', 'Meta', 'Shift', 'CapsLock', 'Fn'].includes(event.key)) return null
   const { code } = event
-  const functionKey = /^F([1-9]|1[0-9]|2[0-4])$/.test(code)
-  const label = functionKey ? code : /^Key[A-Z]$/.test(code) ? code.slice(3) : /^Digit[0-9]$/.test(code) ? code.slice(5) : KEY_NAMES[code]
+  const label = keyLabel(code)
   if (!label) return { error: 'That key cannot be used.' }
   // The letter this keyboard types, which code does not say.
   const typed = /^[a-z]$/i.test(event.key) && !event.altKey ? event.key.toUpperCase() : label
   const value = { code, label: typed, alt: event.altKey, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey }
   const text = shortcutText(value, mac)
-  if (!functionKey && !value.alt && !value.ctrl && !value.meta) return { error: 'Add ' + (mac ? '⌃, ⌥ or ⌘' : 'Ctrl or Alt') + ', or use a function key.' }
-  if (event.key === 'Dead' || (!mac && event.getModifierState?.('AltGraph'))) return { error: text + ' types an accent or a letter.' }
+  if (!isUsable(value)) return { error: 'Add ' + (mac ? '⌃, ⌥ or ⌘' : 'Ctrl or Alt') + ', or use a function key.' }
+  if (event.key === 'Dead' || event.isComposing || event.keyCode === 229 || (!mac && event.getModifierState?.('AltGraph'))) return { error: text + ' types an accent or a letter.' }
   const only = (...names) => MODIFIERS.every(name => !!value[name] === names.includes(name))
   const command = only('meta') || only('ctrl')
   const used = (command && 'ACVXZYKPRTWNQLF'.includes(typed)) || (only('ctrl', 'shift') && 'SCAO'.includes(typed)) || ((only('meta', 'shift') || only('ctrl', 'shift')) && 'ZTNRV'.includes(typed)) ||

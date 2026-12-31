@@ -177,6 +177,10 @@ test('the shortcut can be changed, is remembered, and can be turned off', async 
   await change()
   await page.keyboard.press('Control+Alt+KeyM')
   await expect(page.getByRole('button', { name: /^Dictation shortcut: .*M/ })).toBeVisible()
+  await expect(page.getByText(/^Dictation shortcut is .*M$/)).toHaveCount(1)
+  await page.keyboard.press('Control+Alt+KeyM') // works at once, from the button
+  await expect(bar).toBeVisible()
+  await page.keyboard.press('Escape')
   await editor.click()
   await page.keyboard.press('Alt+KeyD')
   await expect(bar).toHaveCount(0)
