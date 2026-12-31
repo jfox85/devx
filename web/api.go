@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/jfox85/devx/ask"
 	"github.com/jfox85/devx/caddy"
 	"github.com/jfox85/devx/config"
+	"github.com/jfox85/devx/internal/directory"
 	"github.com/jfox85/devx/internal/reporter"
 	"github.com/jfox85/devx/session"
 	"github.com/jfox85/devx/web/imagepolicy"
@@ -256,14 +258,62 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSONWithETag(w, r, http.StatusOK, s.settingsPayload())
 }
 
+// directoryPage reads one page of the directory without the offline sessions
+// the owner removed from this machine's list.
+func (s *Server) directoryPage(ctx context.Context, cursor string) (directory.Page, error) {
+	page, err := s.Worker.Page(ctx, cursor)
+	if err != nil {
+		return page, err
+	}
+	removed, err := config.LoadRemovedRemote()
+	if err != nil {
+		// Showing too much is better than losing the directory.
+		log.Printf("removed sessions: %v", err)
+	}
+	kept := page.Sessions[:0]
+	for _, row := range page.Sessions {
+		// A worker that reported again after the removal is back in use.
+		if seen, ok := removed[row.ID]; ok && !row.Online && !row.LastSeen.After(seen) {
+			continue
+		}
+		kept = append(kept, row)
+	}
+	page.Sessions = kept
+	return page, nil
+}
+
 func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	page, err := s.Worker.Page(r.Context(), r.URL.Query().Get("cursor"))
+	page, err := s.directoryPage(r.Context(), r.URL.Query().Get("cursor"))
 	if err != nil {
 		http.Error(w, "directory unavailable", http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, 200, page)
+}
+
+// handleDirectoryRemove drops offline sessions of other workers from this
+// machine's list. The worker, its VM and any snapshot are left alone.
+func (s *Server) handleDirectoryRemove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Sessions map[string]time.Time `json:"sessions"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body) != nil || len(body.Sessions) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sessions"})
+		return
+	}
+	for id, seen := range body.Sessions {
+		worker, sid, ok := strings.Cut(id, "~")
+		if !ok || seen.IsZero() || !directory.ValidID.MatchString(worker) || !directory.ValidID.MatchString(sid) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sessions"})
+			return
+		}
+	}
+	if err := config.RemoveRemote(body.Sessions); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func pendingAsksPayload() ([]*ask.Request, error) {
