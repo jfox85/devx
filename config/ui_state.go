@@ -48,6 +48,68 @@ func SetTUISessionView(view string) error {
 	if view != "recent" && view != "projects" {
 		return fmt.Errorf("invalid TUI session view %q", view)
 	}
+	return updateUIState(func(state uiState) error {
+		raw, err := json.Marshal(view)
+		if err != nil {
+			return fmt.Errorf("encode TUI session view: %w", err)
+		}
+		state["tui_session_view"] = raw
+		return nil
+	})
+}
+
+const removedRemoteKey = "removed_remote_sessions"
+
+// LoadRemovedRemote returns the directory sessions the owner removed from this
+// machine's list, with the last contact each had at that time.
+func LoadRemovedRemote() (map[string]time.Time, error) {
+	uiStateMu.Lock()
+	defer uiStateMu.Unlock()
+	state, err := loadUIState()
+	if err != nil {
+		return nil, err
+	}
+	return removedRemote(state)
+}
+
+// RemoveRemote adds directory sessions to the removed list. It only changes
+// this machine's list, never the worker or its VM.
+func RemoveRemote(rows map[string]time.Time) error {
+	return updateUIState(func(state uiState) error {
+		removed, err := removedRemote(state)
+		if err != nil {
+			// Only a list of hidden rows is lost, so start it again.
+			removed = map[string]time.Time{}
+		}
+		for id, seen := range rows {
+			// A tab with an old list must not undo a later removal.
+			if seen.After(removed[id]) {
+				removed[id] = seen
+			}
+		}
+		raw, err := json.Marshal(removed)
+		if err != nil {
+			return fmt.Errorf("encode removed sessions: %w", err)
+		}
+		state[removedRemoteKey] = raw
+		return nil
+	})
+}
+
+func removedRemote(state uiState) (map[string]time.Time, error) {
+	removed := map[string]time.Time{}
+	if raw := state[removedRemoteKey]; raw != nil {
+		if err := json.Unmarshal(raw, &removed); err != nil {
+			return nil, fmt.Errorf("decode removed sessions: %w", err)
+		}
+	}
+	if removed == nil {
+		removed = map[string]time.Time{}
+	}
+	return removed, nil
+}
+
+func updateUIState(change func(uiState) error) error {
 	uiStateMu.Lock()
 	defer uiStateMu.Unlock()
 	return withUIStateFileLock(func(path string) error {
@@ -61,11 +123,9 @@ func SetTUISessionView(view string) error {
 		} else if err != nil {
 			return err
 		}
-		raw, err := json.Marshal(view)
-		if err != nil {
-			return fmt.Errorf("encode TUI session view: %w", err)
+		if err := change(state); err != nil {
+			return err
 		}
-		state["tui_session_view"] = raw
 		return writeUIStateAt(path, state)
 	})
 }

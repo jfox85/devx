@@ -4,7 +4,7 @@
   import { pilotEventsConnected } from '../pilot/events.js'
   import { onMount, onDestroy, tick } from 'svelte'
   import { allRoutes } from './sessionRoutes.js'
-  import { listSessionsWithSummary, getStaleSummary, deleteSession, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, setAutoResume, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
+  import { listSessionsWithSummary, getStaleSummary, deleteSession, removeRemoteSessions, renameSession, prewarmTerminal, pruneStaleCleanSessions, markSessionReviewed, pinSession, unpinSession, markSessionDone, reopenSession, keepSession, dismissSession, listArtifacts, getArtifactText, undoSessionAction, setAutoResume, snoozeSession, wakeSession, waitForSessionCreate, getStartStatus } from '../api.js'
   import { markPrewarmed, markSwitchStart, pruneComposerSessions } from './stores/sessionUiState.js'
   import NewSessionModal from './NewSessionModal.svelte'
   import { handoffWaiting, startFromHandoff, waitingHandoff } from './handoff.js'
@@ -36,16 +36,73 @@
   export let managedStart = null
   export let sidebarActions = null
   const editable = row => !row.remote || (sidebarActions && row.online && row.editable)
+  // Offline rows of other workers can only be taken off this machine's list.
+  // During a directory outage every row looks offline, so none qualify.
+  $: canRemove = row => row.remote && !row.online && !pilot && !directoryOnly && !directoryFailed
+  $: offlineBoats = searchQuery.trim() ? [] : remote.filter(row => canRemove(row) && (row.worker === 'Boat' || managedBoat(row.worker)) && locationMatches(locationFilter, row.worker))
+  // The first click fixes which rows the second one removes, so a poll in
+  // between cannot add any. key is a row name, or 'boats' for the whole group.
+  let removal = null // { key, rows, busy }
+  let removalTimer
+  function disarmRemoval() {
+    if (removal?.busy) return
+    clearTimeout(removalTimer)
+    removal = null
+  }
+  $: disarmRemoval(locationFilter, searchQuery, directoryFailed)
+  // Ask again if a chosen row came back or went away between the clicks.
+  $: checkRemoval(remote, canRemove)
+  function checkRemoval(current, removable) {
+    if (removal?.rows.some(row => !current.some(item => item.name === row.name && item.last_seen === row.last_seen && removable(item)))) disarmRemoval()
+  }
+  onDestroy(() => clearTimeout(removalTimer))
+  // Holding Enter clicks again and again, which would skip the confirmation.
+  const ignoreRepeat = event => { if (event.key === 'Enter' && event.repeat) event.preventDefault() }
+  const removeButton = row => [...document.querySelectorAll('[data-remove-remote]')].find(el => el.dataset.removeRemote === row?.name)
+  async function removeRemote(key, rows, event) {
+    if (removal?.busy) return
+    if (removal?.key === key) rows = removal.rows
+    const what = rows.length === 1 ? rows[0].display_name || rows[0].name : rows.length + ' offline Boat sessions'
+    if (removal?.key !== key) {
+      disarmRemoval()
+      removal = { key, rows }
+      removalTimer = setTimeout(disarmRemoval, 4000)
+      announce('Press again to remove ' + what + ' from this list. Nothing is deleted on the worker.')
+      return
+    }
+    clearTimeout(removalTimer)
+    removal = { key, rows, busy: true }
+    const button = event.currentTarget
+    const index = displayOrdered.findIndex(item => item.name === rows[0].name)
+    try {
+      await removeRemoteSessions(rows)
+      const hadFocus = document.activeElement === button
+      const wasSelected = rows.some(row => row.name === selectedSessionName)
+      for (const row of rows) applyChange({detail:{key:row.name, deleted:true, seen:row.last_seen}})
+      refreshDirectory?.()
+      await tick()
+      const at = Math.min(Math.max(index, 0), displayOrdered.length - 1)
+      if (wasSelected) selectedSessionName = displayOrdered[at]?.name || null
+      const near = [...displayOrdered.slice(Math.max(at, 0)), ...displayOrdered.slice(0, Math.max(at, 0)).reverse()]
+      if (hadFocus && !button.isConnected) (removeButton(near.find(removeButton)) || document.querySelector('[aria-label="Session view"] button[aria-pressed=true]'))?.focus()
+      announce('Removed ' + what + ' from this list')
+    } catch (e) { actionError(e.message || 'Failed to remove') }
+    finally { removal = null }
+  }
   const recentChanges = new Map()
   function applyChange({detail}) {
-    const {key, session, deleted} = detail
+    const {key, session, deleted, seen} = detail
     const previousFlag = remote.find(row => row.name === key)?.attention_at || recentChanges.get(key)?.previousFlag
-    recentChanges.set(key, {session, deleted, previousFlag, until:Date.now()+35000})
+    recentChanges.set(key, {session, deleted, seen, previousFlag, until:Date.now()+35000})
     remote = mergeChanges(remote)
   }
   function mergeChanges(rows) {
     for (const [key,patch] of recentChanges) if (patch.until < Date.now()) recentChanges.delete(key)
-    return rows.filter(row => !recentChanges.get(row.name)?.deleted).map(row => {
+    return rows.filter(row => {
+      const patch = recentChanges.get(row.name)
+      // A row taken off the list returns as soon as its worker reports again.
+      return !patch?.deleted || (patch.seen && (row.online || row.last_seen !== patch.seen))
+    }).map(row => {
       const patch = recentChanges.get(row.name)
       if (!patch) return row
       const merged = {...row,...patch.session}
@@ -1287,6 +1344,20 @@
     <span class="ml-auto text-[10px] font-mono text-[#8597b2]">{sessionView === 'recent' ? 'by who acts next' : 'grouped'}</span>
     {/if}
   </div>
+  {#if offlineBoats.length}
+    {@const armed = removal?.key === 'boats'}
+    <div class="flex items-center gap-2 px-3 min-h-11 lg:min-h-8 border-b border-[#233044] text-[11px] font-mono text-[#8597b2] shrink-0">
+      <span class="flex-1 min-w-0 truncate">{offlineBoats.length} offline on Boat</span>
+      <button
+        type="button"
+        on:click={event => removeRemote('boats', offlineBoats, event)}
+        on:keydown={ignoreRepeat}
+        aria-disabled={!!removal?.busy}
+        title="take them off this list (VMs and snapshots are not touched)"
+        class="shrink-0 whitespace-nowrap min-h-11 lg:min-h-6 px-2 rounded {armed ? 'text-red-300 bg-red-950/70' : 'text-cyan-300 hover:text-white'} focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+      >{armed ? (removal.busy ? 'Removing…' : 'Confirm remove ' + removal.rows.length) : 'Remove from list'}</button>
+    </div>
+  {/if}
   {#if directoryFailed}
     <p role="status" class="px-3 py-2 text-xs text-amber-300">Directory unavailable. {remote.length ? 'Showing last known sessions.' : ''}</p>
   {/if}
@@ -1828,6 +1899,20 @@
       >{#if deletingSessions[session.name]}<span aria-hidden="true">…</span>{:else}<SidebarIcon name="trash" size={14} />{/if}</button>
       {/if}
     </div>
+    {:else if canRemove(session)}
+      {@const armed = removal?.key === session.name}
+      <!-- Confirms in place: a banner above the list would move this button. -->
+      <button
+        type="button"
+        data-remove-remote={session.name}
+        on:click={event => removeRemote(session.name, [session], event)}
+        on:keydown={ignoreRepeat}
+        aria-disabled={!!removal?.busy}
+        class="grid place-items-center self-center shrink-0 min-w-11 min-h-11 lg:min-w-6 lg:min-h-6 mr-1 rounded text-[11px] font-mono focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500
+          {armed ? 'px-1.5 text-red-300 bg-red-950/70' : 'text-[#8597b2] hover:text-red-400'}"
+        title={armed ? 'click again to remove' : `remove from this list (nothing is deleted on ${host})`}
+        aria-label={`${armed ? 'confirm remove' : 'remove'} ${actionLabel}`}
+      >{#if armed}{removal.busy ? '…' : 'Confirm'}{:else}<SidebarIcon name="trash" size={14} />{/if}</button>
     {/if}
   </div>
 
