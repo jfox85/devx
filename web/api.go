@@ -258,12 +258,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSONWithETag(w, r, http.StatusOK, s.settingsPayload())
 }
 
-func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	page, err := s.Worker.Page(r.Context(), r.URL.Query().Get("cursor"))
+// directoryPage reads one page of the directory without the offline sessions
+// the owner removed from this machine's list.
+func (s *Server) directoryPage(ctx context.Context, cursor string) (directory.Page, error) {
+	page, err := s.Worker.Page(ctx, cursor)
 	if err != nil {
-		http.Error(w, "directory unavailable", http.StatusBadGateway)
-		return
+		return page, err
 	}
 	removed, err := config.LoadRemovedRemote()
 	if err != nil {
@@ -279,6 +279,16 @@ func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
 		kept = append(kept, row)
 	}
 	page.Sessions = kept
+	return page, nil
+}
+
+func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	page, err := s.directoryPage(r.Context(), r.URL.Query().Get("cursor"))
+	if err != nil {
+		http.Error(w, "directory unavailable", http.StatusBadGateway)
+		return
+	}
 	writeJSON(w, 200, page)
 }
 

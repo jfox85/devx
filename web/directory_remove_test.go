@@ -51,6 +51,11 @@ func TestDirectoryRemove(t *testing.T) {
 		for _, row := range page.Sessions {
 			ids = append(ids, row.ID)
 		}
+		// A page load reads the same list through bootstrap.
+		boot, ok := s.composeBootstrap(t.Context(), map[string]any{}, nil)["directory"].(directory.Page)
+		if !ok || len(boot.Sessions) != len(ids) {
+			t.Fatalf("bootstrap lists %+v, directory %v", boot.Sessions, ids)
+		}
 		return strings.Join(ids, ",")
 	}
 	remove := func(body string) int {
