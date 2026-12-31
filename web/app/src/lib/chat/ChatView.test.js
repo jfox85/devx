@@ -209,6 +209,17 @@ describe('expanded ChatView', () => {
     type(byLabel(m.target,'Message Pi'),'second thought');accept();await flush()
     expect(m.onSendNext).not.toHaveBeenCalled()
   })
+  it('stays while a file for the next message is still being prepared',async()=>{
+    let accept
+    const m=await busyChat({},()=>new Promise(resolve=>{accept=()=>resolve(json({request_id:'req-1',state:'accepted'}))}))
+    type(byLabel(m.target,'Message Pi'),'first');altEnter(byLabel(m.target,'Message Pi'));await flush()
+    const file=new File(['notes'],'notes.md',{type:'text/markdown'})
+    file.text=file.arrayBuffer=()=>new Promise(()=>{})
+    m.component.addFiles([file]);await flush()
+    expect(m.target.textContent).toContain('Preparing attachments')
+    accept();await flush()
+    expect(m.onSendNext).not.toHaveBeenCalled()
+  })
   it('names a slash command Send, not Queue, while Pi works',async()=>{
     const m=await busyChat({},()=>json({request_id:'req-1',state:'accepted'}))
     type(byLabel(m.target,'Message Pi'),'later')

@@ -495,9 +495,10 @@
     const accepted = next === true ? await chat.send({waitForAcceptance:true}) : await chat.send()
     if (accepted && key) store.sent(key, sending)
     // Move on only once Pi has taken the message; if it did not, stay here so
-    // the owner sees why. Stay too if they began another message meanwhile.
+    // the owner sees why. Stay too if they began another message or
+    // are adding a file to it.
     // With nowhere to go, onSendNext says so and this chat stays open.
-    if (next === true && accepted && !disposed && !dictating && !$chat.draft.trim() && onSendNext(from)) return
+    if (next === true && accepted && !disposed && !dictating && !preparing && !$chat.draft.trim() && onSendNext(from)) return
     await tick()
     autoGrow()
   }
