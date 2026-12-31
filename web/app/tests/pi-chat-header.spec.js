@@ -199,6 +199,35 @@ test('leaving the session with the panel open leaves no Back entry', async ({ pa
   await expect.poll(() => historyEntry(page)).toBeNull()
 })
 
+test('taps faster than the browser changes history stay in step', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { toggle, panel } = await startWithArtifacts(page)
+  const depth = () => page.evaluate(() => history.state?.devxDepth ?? 0)
+  // Close the viewer, then Back before that step has landed: the panel closes.
+  await toggle.click()
+  await panel.getByRole('button', { name: '[view]' }).click()
+  await expect.poll(depth).toBe(2)
+  await page.evaluate(async () => {
+    document.querySelector('[role="dialog"][aria-label="artifact viewer"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    for (let i = 0; i < 10; i++) await null
+    history.back()
+  })
+  await expect(page.getByRole('dialog', { name: 'artifact viewer' })).toHaveCount(0)
+  await expect(panel).toHaveCount(0)
+  await expect.poll(depth).toBe(0)
+  // Close the panel and leave the session at once: still in DevX.
+  await toggle.click()
+  await expect.poll(depth).toBe(1)
+  await page.evaluate(async () => {
+    document.querySelector('button[aria-label="Artifacts"]').click()
+    for (let i = 0; i < 10; i++) await null
+    document.querySelector('button[aria-label="Back to session list"]').click()
+  })
+  await page.waitForTimeout(500)
+  await expect(page.getByRole('button', { name: /^Chat test/ })).toBeVisible()
+  expect(await depth()).toBe(0)
+})
+
 test('a session opened with a focused artifact shows it on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const { panel } = await startWithArtifacts(page)

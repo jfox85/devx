@@ -771,19 +771,26 @@
   const FITADDON_SETTLE_MS     = 200   // time for FitAddon → ioctl to propagate
 
   // Back closes the top layer: modalStack lists the open ones, bottom first, and
-  // syncHistory gives browser history one entry for each. history.go() finishes
+  // applyHistory gives browser history one entry for each. history.go() finishes
   // later (popstate), so changes made meanwhile are applied when it has.
   let historyBase = window.history.state?.devxDepth || 0
   let historyDepth = 0 // our entries above historyBase
-  let traversing = false
+  let historyTarget = null // the depth our own history.go() is heading for
+  let historyQueued = false
   let destroyed = false
 
+  // After the tick, so that layers closing together are one step back.
   function syncHistory() {
-    if (traversing || destroyed) return
-    const extra = modalStack.length - historyDepth
-    if (extra < 0) {
-      traversing = true
-      history.go(extra)
+    if (historyQueued) return
+    historyQueued = true
+    tick().then(() => { historyQueued = false; applyHistory() })
+  }
+
+  function applyHistory() {
+    if (historyTarget !== null || destroyed) return
+    if (modalStack.length < historyDepth) {
+      historyTarget = modalStack.length
+      history.go(historyTarget - historyDepth)
       return
     }
     const entry = depth => ({ devxModal: modalStack[depth - 1], devxDepth: historyBase + depth })
@@ -913,15 +920,15 @@
     const depth = history.state?.devxDepth || 0
     historyBase = Math.min(historyBase, depth)
     historyDepth = depth - historyBase
-    if (traversing) {
-      traversing = false
-    } else {
-      actionsMenuOpen = false
-      while (modalStack.length > historyDepth) {
-        const type = modalStack[modalStack.length - 1]
-        modalStack = modalStack.slice(0, -1)
-        closeLayer(type)
-      }
+    // Our own step has closed its layers already. Landing below its target means
+    // the owner pressed Back as well.
+    let closing = historyTarget === null ? modalStack.length - historyDepth : historyTarget - historyDepth
+    if (historyTarget === null) actionsMenuOpen = false
+    historyTarget = null
+    for (; closing > 0 && modalStack.length; closing--) {
+      const type = modalStack[modalStack.length - 1]
+      modalStack = modalStack.slice(0, -1)
+      closeLayer(type)
     }
     syncHistory()
   }
@@ -1728,7 +1735,9 @@
   onDestroy(() => {
     destroyed = true
     // Leaving with layers open: do not leave Back presses that do nothing.
-    if (historyDepth) history.go(-historyDepth)
+    // A step already under way counts.
+    const left = historyTarget ?? historyDepth
+    if (left) history.go(-left)
     window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndeliveredPrompt)
     clearInterval(windowPollTimer)
     piDiscoveryController?.abort()
