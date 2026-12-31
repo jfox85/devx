@@ -171,6 +171,20 @@ func TestDictationFixesNamesThatOnlyStartSentences(t *testing.T) {
 	}
 }
 
+func TestDictationKeywordsFindNamesAtTheStartOfSentences(t *testing.T) {
+	names := dictationKeywords(nil, "Caddy serves it. When it restarts, the page reloads. Page two. Gatepost is off. Should I go on?", 100)
+	for _, want := range []string{"Caddy", "Gatepost"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("no %s in %v", want, names)
+		}
+	}
+	for _, word := range []string{"When", "Page", "Should"} {
+		if slices.Contains(names, word) {
+			t.Errorf("%s counts as a name in %v", word, names)
+		}
+	}
+}
+
 func TestDictationWithoutCleanUpSendsOnlyAudio(t *testing.T) {
 	t.Setenv("DEVX_DICTATION_API_KEY", "sk-test")
 	upstream, _ := fakeOpenAI(t, "Test the DivX mic")
