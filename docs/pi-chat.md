@@ -146,23 +146,59 @@ dictation_api_key: "sk-..."
 or set `DEVX_DICTATION_API_KEY` in the environment of `devx web`. A key in a
 project's `.devx/config.yaml` is ignored. Without a key there is no microphone.
 
-Tap the microphone and allow access. A live waveform and the words so far
-replace the composer. Then:
+Tap the microphone and allow access. A live waveform and the words so far appear.
+Text already in the box stays above them, and dictation only adds to it: at the
+caret, or after selected text. Then:
 
 - **↑** finishes and sends straight away (or queues / redirects while the agent works).
 - **■** finishes and puts the text in the draft at the caret, for review.
-- **×** or Esc discards the recording.
+- **×** or Esc discards the recording. If words were heard, **Restore text** under the
+  box puts them in the draft, until you edit it or dictate again.
 
-Recording stops by itself after two minutes, when the page is hidden, or when
-you open another session, and the text goes to that conversation's draft. If a
-message cannot be sent when the transcript arrives, it also stays in the draft.
+With a keyboard, **⌥D** (Alt+D) does the same. Tap it to start and again to
+finish, or hold it to talk and let go to finish. The text goes to the draft, never
+straight to the agent. To use other keys, open the **+** menu, click **Shortcut** and
+press them; Delete turns it off. Each browser remembers its own.
+
+Recording stops by itself after ten minutes, with a countdown for the last 30
+seconds. It also stops when the page is hidden or a dialog covers it. Each plays a
+short sound. Opening
+another session finishes the recording too. The text goes to that conversation's
+draft. If a message cannot be sent when the transcript arrives, or the connection
+breaks, the words heard so far stay in the draft.
+
+Choose how to clean up in the recording bar, or before you start in the **+** menu.
+Each browser remembers the choice:
+
+- **As spoken** (the default) keeps the words as they were heard.
+- **Fix names** corrects names that sound like something else ("Div X" for DevX).
+  A model lists misheard names, and DevX replaces only words that look like a name
+  in the conversation or one of your projects, never a "not" or a number.
+- **Tidy** also takes out fillers, stutters and taken-back words ("five, no wait,
+  ten"), and fixes punctuation. It is told to leave your wording and sentences
+  alone otherwise. It reads the text around the cursor, so that new words can carry
+  on a sentence without a stray capital or full stop. That text itself never changes.
+
+A model can get something wrong, so cleaned up text always goes to the draft for
+you to read and send. **↑** is there only for words as spoken. A note says when a
+"no" or "not" was added or dropped. **Use my exact words** under the box puts the
+spoken text back until you edit it or what is before it, or dictate again.
+
+Both send OpenAI a list of names as soon as recording starts: your project names, and
+up to 100 names and file names found in the last 12,000 bytes of messages and your
+draft. The messages themselves are not sent. **Tidy** also sends up to 600 characters
+of your draft before the cursor and 200 after it. Tool output and subagent reports are not
+searched. Credentials in common forms are removed first, but no filter finds them
+all: use **As spoken** in a conversation that shows secrets, chosen before you start.
+**Fix names** uses `gpt-6-luna` and **Tidy** uses `gpt-6.1-terra`. If cleaning up fails,
+or you choose **Use as spoken** while waiting, you get the plain transcript.
 
 The new session box has the same microphone. There **↑** finishes and starts the
 session, **■** puts the text in the prompt, and Esc discards only the recording.
 
 Audio streams through DevX to OpenAI's `gpt-live-transcribe` as you speak and is
 billed to that key. DevX keeps it in memory only and never gives the key to the
-browser. Cancelling cannot recall audio already sent. At most 12 recordings can
+browser. Cancelling cannot recall audio already sent. At most 30 recordings can
 start per minute.
 
 Browsers allow the microphone only on HTTPS or localhost. A reverse proxy must

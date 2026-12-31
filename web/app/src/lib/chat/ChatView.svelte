@@ -35,7 +35,9 @@
   import { isDesktop } from '../desktopBridge.js'
   import { createInlineComposer } from './inlineComposer.js'
   import DictationBar from './DictationBar.svelte'
-  import { dictationSupported, insertDictation, startDictation } from './dictation.js'
+  import DictationSettings from './DictationSettings.svelte'
+  import { cleanupContext, dictatedElsewhere, dictationNotice, dictationSupported, placeDictation, restoreSpoken, startDictation } from './dictation.js'
+  import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './dictationHotkey.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
   import ModelPicker from './ModelPicker.svelte'
@@ -238,7 +240,7 @@
   function endComposerComposition(){composerComposing=false;tick().then(autoGrow)}
   let composerHistoryRevision=0
   let composerApi,composerBox,composerLink=null,composerLinkElement,loadedLinkIcons=new Set(),failedLinkIcons=new Set()
-  $: composerOptions={value:s.draft,historyRevision:composerHistoryRevision,historyKey:JSON.stringify([sessionName,windowIndex,s.binding?.session_id]),readOnly:!!snap?.read_only,placeholder:snap?.read_only?'Read-only agent conversation':s.connected?'Message '+agentLabel+'…':agentLabel+' chat is not connected',attributes:{'aria-label':'Message '+agentLabel,'aria-autocomplete':'list','aria-expanded':String(paletteVisible),'aria-controls':paletteVisible?commandListId:undefined,'aria-activedescendant':activeCommandId,'aria-describedby':selectedHelp&&!paletteVisible?commandListId+'-docs pichat-hint':'pichat-hint',enterkeyhint:'enter',class:'inline-composer'},onChange:handleEditorInput,onKeydown:handleKeydown,onPaste:handlePaste,onSelectLink:selectComposerLink}
+  $: composerOptions={value:s.draft,historyRevision:composerHistoryRevision,historyKey:JSON.stringify([sessionName,windowIndex,s.binding?.session_id]),readOnly:!!snap?.read_only||dictating,placeholder:snap?.read_only?'Read-only agent conversation':s.connected?'Message '+agentLabel+'…':agentLabel+' chat is not connected',attributes:{'aria-label':'Message '+agentLabel,'aria-autocomplete':'list','aria-expanded':String(paletteVisible),'aria-controls':paletteVisible?commandListId:undefined,'aria-activedescendant':activeCommandId,'aria-describedby':selectedHelp&&!paletteVisible?commandListId+'-docs pichat-hint':'pichat-hint',enterkeyhint:'enter',class:'inline-composer'},onChange:handleEditorInput,onKeydown:handleKeydown,onPaste:handlePaste,onSelectLink:selectComposerLink}
   function inlineEditor(node,options){
     const api=createInlineComposer(node,options);composerApi=api
     return {update:next=>api.update(next),destroy(){if(composerApi===api)composerApi=null;api.destroy()}}
@@ -248,7 +250,7 @@
   function editComposerLink(){composerApi?.editSelectedLink();composerApi?.focus();composerLink=null}
   function removeComposerLink(){composerApi?.removeSelectedLink();composerApi?.focus();composerLink=null}
   function composerLinkKeydown(event){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeComposerLink();return}trapTab(event,composerLinkElement)}
-  function handleEditorInput(value){chat.setDraft(value);paletteHidden=false;selectedCommand=0;autoGrow()}
+  function handleEditorInput(value){chat.setDraft(value);if(cleaned&&restoreSpoken(value,cleaned)===null)cleaned=null;discarded=null;paletteHidden=false;selectedCommand=0;autoGrow()}
   function markLinkIcon(url,failed=false){
     if(!url)return
     const next=new Set(failed ? failedLinkIcons : loadedLinkIcons);next.add(url)
@@ -460,7 +462,7 @@
   }
   function promptHistoryKeydown(event){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closePromptHistory();return}trapTab(event,promptHistoryElement)}
   async function recallPrompt(direction,index){
-    if(snap?.read_only)return false
+    if(snap?.read_only||dictating)return false
     const element=inputEl
     if(s.promptHistoryIndex<0)historyCaret={start:element?.selectionStart||0,end:element?.selectionEnd||0}
     let changed
@@ -468,6 +470,7 @@
     else if(direction==='restore')changed=chat.restorePromptDraft()
     else changed=chat.recallPrompt(direction)
     if(!changed)return false
+    cleaned=null
     composerHistoryRevision++
     paletteHidden=true;commandsOpen=false
     if(index!==undefined)promptHistoryOpen=false
@@ -479,7 +482,9 @@
   }
 
   async function submit(next = false) {
-    if (!$chat.canSend || preparing) return
+    if (!$chat.canSend || preparing || dictating) return
+    cleaned = discarded = null
+    voiceNotice = null
     stickToBottom = true
     const sending = $chat.draft
     const from = sessionName
@@ -497,45 +502,121 @@
   // ---- voice dictation ----
   const canDictate = !!deps.startDictation || dictationSupported()
   let dictating = false, dictationSession = '', composerVisited = false
+  let dictationBar, dictationHeld = false
+  // What the owner should know about the last dictation. Not the chat's error,
+  // which a reconnect clears.
+  let voiceNotice = null
+  function note(text) { voiceNotice = text ? { text, sessionId: $chat.binding?.session_id } : null }
+  $: shownNotice = voiceNotice && (!voiceNotice.sessionId || !s.binding || voiceNotice.sessionId === s.binding.session_id) ? voiceNotice.text : ''
+  // The last cleaned up words, for going back to those spoken.
+  let cleaned = null
+  $: spokenDraft = cleaned && !dictating && s.binding?.session_id === cleaned.sessionId ? restoreSpoken(s.draft, cleaned) : null
+  function useSpoken() {
+    if (spokenDraft === null) return
+    chat.setDraft(spokenDraft)
+    cleaned = null
+    voiceNotice = null
+    tick().then(() => { autoGrow(); focusReview() })
+  }
+  // On a phone, focusing would raise the keyboard over the text to review.
+  function focusReview() {
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    if (!coarse && !isCovered(composerBox)) inputEl?.focus()
+  }
+  // What a discarded recording had heard, until the draft changes.
+  let discarded = null
+  $: if (discarded && (s.binding?.session_id !== discarded.sessionId || s.draft !== discarded.draft)) discarded = null
+  $: canRestore = !!discarded && !dictating
+  async function restoreDiscarded() {
+    if (!canRestore) return
+    const result = { text: discarded.text }, next = place($chat.draft, result)
+    discarded = null
+    addDictation(result, next)
+    await tick()
+    autoGrow()
+    inputEl?.setSelectionRange(next.caret, next.caret)
+    focusReview()
+  }
   $: showMic = dictationEnabled && canDictate && !!snap && !snap.read_only && !!s.binding?.session_id
   // What the controller's canSend asks, except for a draft: that is coming.
   $: dictationCanSend = s.connected && !waiting && !!snap && !snap.read_only && (snap.state === 'idle' || !!flags.queue) && !s.busyReason && !s.tooLong && !s.pending && !s.controlPending && !preparing
   function dictate() {
     actionsOpen = false; commandsOpen = false; paletteHidden = true
-    if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null }
+    if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null; composerVisited = true }
     if (s.error) chat.dismissError()
+    voiceNotice = null
+    cleaned = discarded = null
     dictationSession = s.binding.session_id
+    dictationPlace = { messages: s.messages, draft: s.draft, at: composerVisited && inputEl ? inputEl.selectionEnd : s.draft.length }
     dictating = true
+    // The draft stays in view; show the end of it, where the words will go.
+    tick().then(() => { const element = inputEl; if (element && (!composerVisited || element.selectionEnd === s.draft.length)) element.scrollTop = element.scrollHeight })
   }
+  const dictationHotkey = createDictationHotkey({
+    available: event => {
+      if (disposed || !(dictating || showMic) || isCovered(composerBox)) return false
+      // Another text field, such as the search, is not this draft.
+      const field = event.target?.closest?.('input, textarea, [contenteditable="true"]')
+      return dictating || !field || composerBox.contains(field)
+    },
+    recording: () => dictating,
+    start: dictate,
+    end: held => { if (dictationBar) dictationBar.end(held); else dictating = false },
+    onHold: held => { dictationHeld = held },
+  })
   // The owner opened another session before the transcript came. Never send it
   // unseen: put it in its own conversation's draft, through the chat that has
   // that conversation open by now, if any.
+  // Where the words go, which clean up also fits them to: after a selection,
+  // never over it, since dictating only ever adds. An editor nobody has opened
+  // has its caret at the start: append. So too when the draft has changed.
+  let dictationPlace = { messages: [], draft: '', at: 0 }
+  const place = (draft, result, from = dictationPlace) => placeDictation(draft, result, draft === from.draft ? from.at : draft.length)
   const DICTATED_EVENT = 'devx:dictated'
-  function keepDictation(text) {
-    const detail = { sessionId: dictationSession, text }
+  function keepDictation(result) {
+    const detail = { sessionId: dictationSession, result, place: dictationPlace }
     if (!window.dispatchEvent(new CustomEvent(DICTATED_EVENT, { detail, cancelable: true }))) return
     const drafts = createDraftStore({ storage: deps.localStorage ?? browserStorage('localStorage') })
-    drafts.set(dictationSession, insertDictation(drafts.get(dictationSession), text).value)
+    const next = place(drafts.get(dictationSession), result)
+    drafts.set(dictationSession, next.value)
     drafts.flush()
+    dictatedElsewhere.set(dictationSession, { result, next })
+  }
+  // Back in a conversation that got words while it was not open.
+  $: if (s.connected && dictatedElsewhere.has(s.binding?.session_id)) takeDictatedElsewhere(s.binding.session_id)
+  function takeDictatedElsewhere(id) {
+    const { result, next } = dictatedElsewhere.get(id)
+    dictatedElsewhere.delete(id)
+    tick().then(() => { if (!disposed && $chat.draft === next.value) noteDictation(result, next) })
   }
   function handleDictated(event) {
     if (disposed || event.defaultPrevented || $chat.binding?.session_id !== event.detail?.sessionId) return
     event.preventDefault()
-    chat.setDraft(insertDictation($chat.draft, event.detail.text).value)
+    addDictation(event.detail.result, place($chat.draft, event.detail.result, event.detail.place))
     tick().then(autoGrow)
   }
+  function addDictation(result, next) {
+    chat.setDraft(next.value)
+    noteDictation(result, next)
+  }
+  function noteDictation(result, next) {
+    cleaned = next.cleaned && { ...next.cleaned, original: result.original, sessionId: $chat.binding?.session_id }
+    note(dictationNotice(result))
+  }
   async function finishDictation(result, send) {
-    if (disposed) { if (result?.text) keepDictation(result.text); return }
+    dictationHotkey.reset()
+    if (disposed) { if (result?.text) keepDictation(result); return }
     dictating = false
-    if (result?.error) chat.showError(result.error)
+    if (result?.error && !result.text) note(result.error)
+    if (result?.discarded && $chat.binding?.session_id === dictationSession) discarded = { text: result.discarded, draft: $chat.draft, sessionId: dictationSession }
     if (result?.text && $chat.binding?.session_id !== dictationSession) {
       // Never put it in, or send it to, another conversation; never lose it.
-      chat.showError('The conversation changed while you were dictating, so this was not added: ' + result.text)
+      // Its draft has it when it comes back, also after a lost connection.
+      keepDictation(result)
+      note('This conversation went away while you were dictating. Your words are in its draft: ' + result.text)
     } else if (result?.text) {
-      // An editor nobody has opened has its caret at the start: append there.
-      const draft = $chat.draft
-      const next = composerVisited ? insertDictation(draft, result.text, inputEl.selectionStart, inputEl.selectionEnd) : insertDictation(draft, result.text)
-      chat.setDraft(next.value)
+      const next = place($chat.draft, result)
+      addDictation(result, next)
       await tick()
       autoGrow()
       inputEl?.setSelectionRange(next.caret, next.caret)
@@ -543,14 +624,13 @@
       if (send && $chat.canSend && !preparing) submit()
     }
     await tick()
-    // On a phone, focusing would raise the keyboard over the text to review.
-    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
-    if (!coarse) inputEl?.focus()
+    focusReview()
   }
 
   function atPromptHistoryEdge(element,older){return !!element.isAtVisualEdge?.(older?'older':'newer')}
 
   function handleKeydown(e) {
+    if(dictating)return // the draft is only shown
     if(e.isComposing || e.keyCode===229)return
     if(e.key==='Escape'){if(paletteVisible){e.preventDefault();e.stopPropagation()}else if(s.promptHistoryIndex>=0){e.preventDefault();recallPrompt('restore')}commandsOpen=false;paletteHidden=true;return}
     if(paletteVisible && suggestions.length && !e.metaKey && !e.ctrlKey && !e.altKey){
@@ -874,6 +954,7 @@
 
   onDestroy(() => {
     disposed = true
+    dictationHotkey.reset()
     clearTimeout(hiddenSuspendTimer)
     clearTimeout(unloadResumeTimer)
     if (artifactViewerID || localViewer) onViewerClosed()
@@ -894,7 +975,7 @@
   })
 </script>
 
-<svelte:window on:devx:dictated={handleDictated} on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
+<svelte:window on:devx:dictated={handleDictated} on:keydown|capture={dictationHotkey.keydown} on:keyup|capture={dictationHotkey.keyup} on:blur={dictationHotkey.blur} on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
 {#snippet artifactCard(artifact)}
   <button type="button" class="chat-artifact-card" title={artifactHref(artifact.linkURL || artifact.url)} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
@@ -1095,6 +1176,13 @@
       {#if s.phase === 'live'}
         <button type="button" class="shrink-0 min-w-[36px] min-h-[36px] text-current opacity-70 hover:opacity-100" aria-label="Dismiss error" on:click={() => chat.dismissError()}>×</button>
       {/if}
+    </div>
+  {/if}
+
+  {#if shownNotice}
+    <div class="flex items-start gap-2 px-4 py-2.5 text-[14px] leading-[1.45] border-b shrink-0 bg-amber-950/20 border-amber-900/40 text-amber-200" role="alert">
+      <span class="flex-1 min-w-0 break-words max-h-40 overflow-y-auto">{shownNotice}</span>
+      <button type="button" class="shrink-0 min-w-[36px] min-h-[36px] text-current opacity-70 hover:opacity-100" aria-label="Dismiss dictation notice" on:click={() => { voiceNotice = null }}>×</button>
     </div>
   {/if}
 
@@ -1417,7 +1505,7 @@
       {#if !selectedHelp.native}<p class="text-amber-200 mt-1">This command opens in Terminal.</p>{/if}
     </div>
   {/if}
-  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={openPromptHistory}>Prompt history</button><button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
+  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={openPromptHistory}>Prompt history</button>{#if showMic}<DictationSettings />{/if}<button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
@@ -1429,7 +1517,7 @@
     on:submit|preventDefault={() => submit()}
   >
     <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing} class:composer-voice={showMic} class:composer-dictating={dictating}>
-      {#if dictating}<DictationBar keepOnClose start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
+      {#if dictating}<DictationBar bind:this={dictationBar} keepOnClose held={dictationHeld} addingTo={s.draft.trim() ? 'your draft' : ''} context={() => cleanupContext(dictationPlace.messages, dictationPlace.draft, dictationPlace.at)} start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
       <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
       <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} on:focusin={()=>composerVisited=true} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}
@@ -1439,7 +1527,7 @@
         </section>
       {/if}
       {#if showMic}
-        <button type="button" aria-label="Dictate message" title="Dictate message (audio is sent to OpenAI)" class="composer-mic composer-control" on:click={dictate}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg></span></button>
+        <button type="button" aria-label="Dictate message" aria-keyshortcuts={shortcutAria($dictationShortcut)} title={'Dictate message' + ($dictationShortcut ? ': tap ' + shortcutText($dictationShortcut) + ', or hold it to talk' : '') + ' (audio is sent to OpenAI)'} class="composer-mic composer-control" on:click={dictate}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg></span></button>
       {/if}
       {#if showStop && !queueInsteadOfStop}
         <button type="button" on:click={() => chat.stop()} disabled={!s.canStop} aria-label={s.stopping?'Stopping…':'Stop'} title={s.stopping?'Stopping…':'Stop'} class="composer-action composer-control composer-stop">
@@ -1449,6 +1537,14 @@
         <button type="submit" disabled={!s.canSend || preparing>0} aria-label={queueInsteadOfStop?(s.delivery==='steer'?'Redirect':'Queue'):'Send'} title={queueInsteadOfStop?(s.delivery==='steer'?'Redirect now':'Queue follow-up'):'Send message'} class="composer-action composer-control composer-send">
           <span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{#if queueInsteadOfStop && s.delivery==='steer'}<path d="M5 18v-7a4 4 0 0 1 4-4h10m-4-4 4 4-4 4" />{:else if queueInsteadOfStop}<path d="M12 3v11m-4-7 4-4 4 4M5 16v4h14v-4" />{:else}<path d="M12 19V5m-6 6 6-6 6 6" />{/if}</svg></span><span class="sr-only">{queueInsteadOfStop?(s.delivery==='steer'?'Redirect':'Queue'):'Send'}</span>
         </button>
+      {/if}
+    </div>
+    <!-- Always there, so that screen readers read out what appears in it. -->
+    <div role="status" aria-label="Last dictation" class="max-w-[44rem] mx-auto flex items-center gap-1 px-1 text-[12px] text-gray-400">
+      {#if canRestore}
+        <span class="mt-1.5">Recording discarded.</span><button type="button" on:click={restoreDiscarded} title={discarded.text} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Restore text</button>
+      {:else if spokenDraft !== null}
+        <span class="mt-1.5">Your dictation was cleaned up.</span><button type="button" on:click={useSpoken} title={cleaned.original} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button>
       {/if}
     </div>
     {#if undeliveredWarning && s.draft}
@@ -1466,7 +1562,7 @@
     <p id="pichat-hint" class="px-1 pt-1.5 text-[12px] text-gray-500 text-center min-h-[20px] {s.tooLong ? 'text-red-400' : ''}">{sendHint}</p>
   </form>
   {#if promptHistoryOpen}
-    <div class="absolute inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-2 sm:p-4">
+    <div data-overlay class="absolute inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-2 sm:p-4">
       <button type="button" tabindex="-1" class="absolute inset-0" aria-label="Dismiss prompt history" on:click={closePromptHistory}></button>
       <section bind:this={promptHistoryElement} role="dialog" aria-modal="true" aria-label="Prompt history" tabindex="-1" on:keydown={promptHistoryKeydown} class="relative w-full max-w-[480px] max-h-[85%] min-h-0 flex flex-col rounded-2xl border border-white/10 bg-[#141b2b] shadow-2xl overflow-hidden">
         <header class="flex items-center gap-2 pl-4 pr-2 py-2 border-b border-white/10 shrink-0"><div class="flex-1 min-w-0"><h2 class="text-[16px] font-medium">Prompt history</h2><p class="text-[12px] text-gray-400">This conversation · Text only</p></div><button type="button" aria-label="Close prompt history" class="w-11 h-11 shrink-0 rounded-lg hover:bg-white/5" on:click={closePromptHistory}>×</button></header>
@@ -1531,7 +1627,7 @@
     </div>
   {/if}
   {#if settingsOpen}
-    <div class="absolute inset-0 z-50 flex items-start justify-start p-3 pt-16 sm:p-4 sm:pt-16 bg-black/30">
+    <div data-overlay class="absolute inset-0 z-50 flex items-start justify-start p-3 pt-16 sm:p-4 sm:pt-16 bg-black/30">
       <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeSettings}></button>
       <ModelPicker
         bind:chosen={chosenModel}
@@ -1590,9 +1686,11 @@
   .composer-shell.composer-filled { grid-template-areas:"editor editor editor" "add . action"; }
   .composer-shell.composer-voice { grid-template-columns:44px minmax(0,1fr) 44px 44px; grid-template-areas:"add editor mic action"; }
   .composer-shell.composer-voice.composer-filled { grid-template-areas:"editor editor editor editor" "add . mic action"; }
-  .composer-shell.composer-dictating { display:block; }
-  /* The editor stays mounted, so its caret and undo history survive. */
-  .composer-dictating > .composer-control, .composer-dictating > :global(.inline-composer) { display:none; }
+  .composer-shell.composer-dictating { display:flex; flex-direction:column; align-items:stretch; }
+  /* The editor stays mounted, so its caret survives, and in view when it
+     holds a draft: dictating adds to that. */
+  .composer-dictating > .composer-control, .composer-dictating:not(.composer-filled) > :global(.inline-composer) { display:none; }
+  .composer-dictating > :global(.dictation) { order:1; flex:none; }
   .composer-mic { grid-area:mic; color:#d1d5db; }
   .composer-mic:hover .composer-control-face { background:rgb(255 255 255 / .06); }
   .composer-filled :global(.inline-composer) { min-height:32px; padding:6px 8px 2px; max-height:min(200px,32dvh); }

@@ -11,7 +11,9 @@
   import EffortSelect from './chat/EffortSelect.svelte'
   import { effortLabel, fitEffort } from './chat/effort.js'
   import DictationBar from './chat/DictationBar.svelte'
-  import { dictationSupported, insertDictation } from './chat/dictation.js'
+  import DictationSettings from './chat/DictationSettings.svelte'
+  import { cleanupContext, dictationNotice, dictationSupported, placeDictation, restoreSpoken } from './chat/dictation.js'
+  import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './chat/dictationHotkey.js'
   import { modelFromRef } from './chat/modelDisplayName.js'
   import { providerLabel } from './chat/providerNames.js'
   import { providerLogo } from './chat/providerLogos.js'
@@ -336,6 +338,7 @@
   window.addEventListener(DESKTOP_EVENTS.fileDrop, handleDesktopDrop)
   window.addEventListener(DESKTOP_EVENTS.fileDropRejected, handleDesktopDropRejected)
   onDestroy(() => {
+    dictationHotkey.reset()
     releaseFiles()
     window.removeEventListener('devx:pasteImage', handleDesktopPasteImage)
     window.removeEventListener(DESKTOP_EVENTS.fileDrop, handleDesktopDrop)
@@ -440,29 +443,72 @@
   let dictationEnabled = false
   let dictating = false
   let dictationHeight = 0
+  let dictationBar, dictationHeld = false
+  // The last cleaned up words, for going back to those spoken.
+  let cleaned = null
+  $: spokenPrompt = cleaned && !dictating ? restoreSpoken(prompt, cleaned) : null
+  function useSpoken() {
+    if (spokenPrompt === null) return
+    prompt = spokenPrompt
+    cleaned = null
+    if (error === cleanupNotice) error = ''
+    focusReview()
+  }
+  let cleanupNotice = ''
+  // On a phone, focusing would raise the keyboard over the text to review.
+  function focusReview() {
+    if (!window.matchMedia?.('(pointer: coarse)').matches && !tidyOpen && !modelPickerOpen && !isCovered(promptBox)) promptEl?.focus()
+  }
+  // What a discarded recording had heard, until the prompt changes.
+  let discarded = null
+  $: if (discarded && prompt !== discarded.prompt) discarded = null
+  $: canRestore = !!discarded && !dictating
+  async function restoreDiscarded() {
+    if (!canRestore) return
+    const next = placeDictation(prompt, { text: discarded.text }, dictationAt)
+    discarded = null
+    cleaned = null
+    prompt = next.value
+    await tick()
+    promptEl?.setSelectionRange(next.caret, next.caret)
+    focusReview()
+  }
+  let dictationAt = 0 // after a selection, never over it
   let promptBox
   $: showMic = dictationEnabled && dictationSupported()
   function dictate() {
     error = ''
+    cleaned = discarded = null
     addOpen = false
     dictationHeight = promptBox.offsetHeight
+    dictationAt = promptEl.selectionEnd
     dictating = true
   }
+  const dictationHotkey = createDictationHotkey({
+    available: () => (dictating || (showMic && !loading)) && !tidyOpen && !modelPickerOpen && !isCovered(promptBox),
+    recording: () => dictating,
+    start: dictate,
+    end: held => { if (dictationBar) dictationBar.end(held); else dictating = false },
+    onHold: held => { dictationHeld = held },
+  })
   async function finishDictation(result, start) {
+    dictationHotkey.reset()
     dictating = false
     if (!promptEl) return
-    if (result?.error) error = result.error
+    cleanupNotice = dictationNotice(result)
+    error = cleanupNotice || error
+    if (result?.discarded) discarded = { text: result.discarded, prompt }
     if (result?.text) {
-      const next = insertDictation(prompt, result.text, promptEl.selectionStart, promptEl.selectionEnd)
+      const next = placeDictation(prompt, result, dictationAt)
       prompt = next.value
+      cleaned = next.cleaned && { ...next.cleaned, original: result.original }
       // The project can follow from the new words, so let that settle first.
       await tick()
       promptEl?.setSelectionRange(next.caret, next.caret)
-      if (start && !loading && !preparing) handleSubmit(true)
+      if (start && !loading && !preparing && !tidyOpen && !modelPickerOpen) handleSubmit(true)
     }
     await tick()
-    // On a phone, focusing would raise the keyboard over the text to review.
-    if (!window.matchMedia?.('(pointer: coarse)').matches) promptEl?.focus()
+    focusReview()
   }
 
   onMount(async () => {
@@ -618,6 +664,7 @@
     }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault()
+      e.stopPropagation() // the list behind also opens a session on Enter
       if (!loading) handleSubmit(!hasPrompt)
       return
     }
@@ -629,6 +676,7 @@
     }
     if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && e.target?.tagName !== 'SELECT' && e.target?.tagName !== 'TEXTAREA' && !e.target?.closest?.('button')) {
       e.preventDefault()
+      e.stopPropagation()
       if (!loading) handleSubmit()
       return
     }
@@ -636,7 +684,7 @@
   }
 </script>
 
-<svelte:window on:paste={handlePaste} />
+<svelte:window on:paste={handlePaste} on:keydown|capture={dictationHotkey.keydown} on:keyup|capture={dictationHotkey.keyup} on:blur={dictationHotkey.blur} />
 <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
 <div
   bind:this={modalEl}
@@ -676,6 +724,7 @@
             bind:this={promptEl}
             bind:value={prompt}
             on:keydown={onPromptKeydown}
+            on:input={() => { if (cleaned && restoreSpoken(promptEl.value, cleaned) === null) cleaned = null; discarded = null }}
             rows={initial.handoff ? 12 : 5}
             readonly={dictating}
             class:hidden={dictating && !hasPrompt}
@@ -688,9 +737,9 @@
             "
           ></textarea>
           {#if dictating}
-          <div class="flex-1 flex px-1.5 pt-1.5 pb-1 font-sans"><DictationBar onDone={finishDictation} sendLabel="start" canSend={!preparing && !loading} /></div>
+          <div class="flex-1 flex px-1.5 pt-1.5 pb-1 font-sans"><DictationBar bind:this={dictationBar} held={dictationHeld} addingTo={hasPrompt ? 'your prompt' : ''} context={() => cleanupContext([], prompt, dictationAt)} onDone={finishDictation} sendLabel="start" canSend={!preparing && !loading} /></div>
           {:else if !managedStart}
-          <div class="flex items-center gap-1 px-1 pb-1">
+          <div class="flex flex-wrap lg:flex-nowrap items-center gap-1 px-1 pb-1">
             <button
               type="button"
               id="session-attach"
@@ -702,10 +751,13 @@
               class="shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
             ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="w-5 h-5"><path d="M12 4v16M4 12h16" /></svg></button>
             {#if addOpen}
-              <div role="group" aria-label="Add to prompt" class="flex flex-wrap gap-1.5">
+              <div role="group" aria-label="Add to prompt" class="order-last basis-full lg:order-none lg:basis-auto min-w-0 flex flex-wrap gap-1.5">
                 {#each [['Photo library', () => photoInput], ['Take photo', () => cameraInput], ['Choose file', () => fileInput]] as [label, input]}
                   <button type="button" on:click={() => pickFrom(input())} class="min-h-11 lg:min-h-8 px-2.5 rounded-lg border border-white/10 text-[12px] font-sans text-gray-300 hover:text-white hover:bg-white/5">{label}</button>
                 {/each}
+                {#if showMic}
+                  <DictationSettings />
+                {/if}
               </div>
             {/if}
             <span role="status" class="text-gray-500 text-[11px] font-sans">{preparing ? 'Reading files…' : ''}</span>
@@ -714,7 +766,8 @@
                 type="button"
                 id="session-dictate"
                 aria-label="Dictate prompt"
-                title="Dictate prompt (audio is sent to OpenAI)"
+                aria-keyshortcuts={shortcutAria($dictationShortcut)}
+                title={'Dictate prompt' + ($dictationShortcut ? ': tap ' + shortcutText($dictationShortcut) + ', or hold it to talk' : '') + ' (audio is sent to OpenAI)'}
                 disabled={loading}
                 on:click={dictate}
                 class="ml-auto shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
@@ -726,6 +779,14 @@
         <input id="session-photos" bind:this={photoInput} type="file" multiple class="hidden" aria-label="Choose images" accept="image/png,image/jpeg,image/gif,image/webp" on:change={chooseFiles} />
         <input id="session-camera" bind:this={cameraInput} type="file" capture="environment" class="hidden" aria-label="Take a photo" accept="image/*" on:change={chooseFiles} />
         <input id="session-files" bind:this={fileInput} type="file" multiple class="hidden" aria-label="Choose files" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.csv,.log,.yaml,.yml" on:change={chooseFiles} />
+        <!-- Always there, so that screen readers read out what appears in it. -->
+        <div role="status" aria-label="Last dictation" class="text-[12px] font-sans text-gray-400">
+          {#if canRestore}
+            <p class="mt-1">Recording discarded. <button type="button" on:click={restoreDiscarded} title={discarded.text} class="min-h-11 lg:min-h-0 px-1 text-gray-200 underline underline-offset-2 hover:text-white">Restore text</button></p>
+          {:else if spokenPrompt !== null}
+            <p class="mt-1">Your dictation was cleaned up. <button type="button" on:click={useSpoken} title={cleaned.original} class="min-h-11 lg:min-h-0 px-1 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button></p>
+          {/if}
+        </div>
         <p id="session-prompt-hint" class="mt-1 text-gray-500 text-[11px] font-sans">
           The agent starts on this.{initial.handoff ? '' : ' The session is named from it.'} <span class="hidden lg:inline">Shift+Enter adds a line.</span>
         </p>
@@ -1044,7 +1105,7 @@
   {#if modelPickerOpen}
     <!-- Its keys stay its own: Escape closes the picker, not the start box. -->
     <!-- svelte-ignore a11y-no-static-element-interactions -->
-    <div class="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-6 bg-black/50" on:keydown|stopPropagation>
+    <div data-overlay class="fixed inset-0 z-10 flex items-center justify-center p-3 sm:p-6 bg-black/50" on:keydown|stopPropagation>
       <button type="button" tabindex="-1" class="absolute inset-0 cursor-default" aria-label="Dismiss model picker" on:click={closeModelPicker}></button>
       <ModelPicker bind:chosen={pickedModel} models={models.map(ref => namedModel(ref, modelList.names))} current={defaultModel} currentLabel="Default" label="Choose a model" detail="For this session's first launch" isPi={modelAgent === 'pi'} busy={!!(modelList.loading || modelList.error)} onClose={closeModelPicker}>
         <svelte:fragment slot="status">{#if modelList.loading}<p role="status" class="px-3 py-4 text-[13px] text-gray-400">Loading models…</p>{:else if modelList.error}<p role="alert" class="px-3 py-2 text-[13px] text-amber-200">{modelList.error}</p><button type="button" class="min-h-[44px] px-3 underline text-[13px]" on:click={() => loadModels(modelAgent)}>Try again</button>{/if}</svelte:fragment>

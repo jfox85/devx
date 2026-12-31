@@ -65,7 +65,7 @@
   onMount(load)
 </script>
 
-<div class="fixed inset-0 z-[1200] bg-[#0a0e1a] text-gray-200 flex items-center justify-center p-4">
+<div data-overlay class="fixed inset-0 z-[1200] bg-[#0a0e1a] text-gray-200 flex items-center justify-center p-4">
   <div class="w-full max-w-2xl bg-[#0b1020] border border-[#1e2d4a] rounded-xl shadow-2xl overflow-hidden">
     <div class="flex items-center justify-between border-b border-[#1e2d4a] px-4 py-3">
       <div>

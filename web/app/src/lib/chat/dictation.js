@@ -4,7 +4,9 @@
 
 import { isDesktop } from '../desktopBridge.js'
 
-export const DICTATION_MAX_SECONDS = 120
+export const DICTATION_MAX_SECONDS = 600
+/** The countdown to the limit is shown for this long. */
+export const DICTATION_WARN_SECONDS = 30
 const MAX_BUFFERED = 1024 * 1024
 // 15 seconds of audio, which is also what the server holds while connecting.
 const MAX_QUEUED = 24000 * 2 * 15
@@ -19,6 +21,83 @@ export const DICTATION_ERRORS = {
   silence: 'No speech detected. Try again.',
   busy: 'Too many recordings in the last minute. Try again shortly.',
   failed: 'Couldn’t transcribe. Check your connection and try again.',
+  partial: 'Dictation was cut off. The words heard so far were kept, but the end may be missing.',
+}
+
+// Cleaning up is a choice kept in this browser. It sends names from the recent
+// conversation to OpenAI, so it is off until the owner chooses one.
+const CLEANUP_KEY = 'devx_dictation_cleanup'
+export const CLEANUPS = [
+  { mode: '', label: 'As spoken', title: 'Keep the words as they were heard', sends: '' },
+  { mode: 'names', label: 'Fix names', title: 'Correct misheard names only.', sends: 'Sends OpenAI names from your messages, draft and projects.' },
+  { mode: 'rewrite', label: 'Tidy', title: 'Take out fillers and fix punctuation and names, in your own words, to fit the text at the cursor.', sends: 'Sends OpenAI your draft near the cursor, and names from your messages, draft and projects.' },
+]
+const knownCleanup = mode => (CLEANUPS.some(choice => choice.mode === mode) ? mode : '')
+export function loadCleanup() {
+  try { return knownCleanup(localStorage.getItem(CLEANUP_KEY)) } catch { return '' }
+}
+export function saveCleanup(mode) {
+  try { localStorage.setItem(CLEANUP_KEY, mode) } catch { /* applies to this recording only */ }
+  for (const listener of cleanupListeners) listener(mode)
+}
+const cleanupListeners = new Set()
+/** A Svelte store of the choice, for menus that stay open while it changes. */
+export const dictationCleanup = {
+  subscribe(listener) { cleanupListeners.add(listener); listener(loadCleanup()); return () => cleanupListeners.delete(listener) },
+  set: saveCleanup,
+}
+// Chosen in another tab.
+if (typeof window !== 'undefined') window.addEventListener('storage', event => { if (!event.key || event.key === CLEANUP_KEY) for (const listener of cleanupListeners) listener(loadCleanup()) })
+
+/**
+ * What a draft becomes when its cleaned up words go back to those spoken, or
+ * null when they, or the text before them, have changed since.
+ */
+export function restoreSpoken(draft, { head, spoken }) {
+  return draft.startsWith(head) ? spoken + draft.slice(head.length) : null
+}
+
+/**
+ * Results that came when their conversation was not open, by its id. The words
+ * are in its draft; this is for the notice and the way back.
+ */
+export const dictatedElsewhere = new Map()
+
+/** What to tell the owner about a result, if anything. */
+export function dictationNotice(result) {
+  if (result?.error) return result.error
+  if (result?.unchanged) return 'Couldn’t clean up the text. These are the words as spoken.'
+  if (result?.check) return 'Tidying added or dropped a “no” or “not”. Check the text before you send it.'
+  return ''
+}
+
+/**
+ * What clean up is told: the conversation, for the names in it, and the text on
+ * each side of the cursor, so that the words fit there.
+ */
+export function cleanupContext(messages, draft, at = draft.length) {
+  return { context: dictationContext(messages, draft), before: draft.slice(0, at).slice(-4000), after: draft.slice(at, at + 1000) }
+}
+
+/**
+ * Recent conversation text, oldest first, for the names in it. DevX removes
+ * credentials and then shortens it, so messages go whole: a cut could hide what
+ * a secret is.
+ */
+export function dictationContext(messages, draft = '') {
+  let left = 36_000 // with the text at the cursor, within the server's message limit, however it is encoded
+  const parts = []
+  const add = text => { if (text && text.length <= left) { parts.unshift(text); left -= text.length + 1; return true } }
+  add(draft)
+  for (const message of [...(messages || [])].reverse()) {
+    if (!['user', 'assistant'].includes(message?.role) || message.subagent_notice || !message.text) continue
+    if (add(message.role + ': ' + message.text)) continue
+    // The end of a long one, in whole lines.
+    const end = message.text.slice(-Math.max(0, left - 100)), line = end.indexOf('\n')
+    if (left > 1000 && line >= 0) add(message.role + ': ' + end.slice(line + 1))
+    break
+  }
+  return parts.join('\n')
 }
 
 // Resamples to 24 kHz, since a browser may refuse to run the audio graph at
@@ -72,11 +151,28 @@ export function levelFromRMS(rms) {
 }
 
 /** Puts dictated text at the selection, spaced from the words around it. */
-export function insertDictation(value, text, start = value.length, end = start) {
-  const before = value.slice(0, start), after = value.slice(end)
-  const lead = before && !/\s$/.test(before) ? ' ' : ''
-  const trail = after && !/^[\s.,;:!?)]/.test(after) ? ' ' : ''
-  return { value: before + lead + text + trail + after, caret: (before + lead + text).length }
+export function insertDictation(value, text, at = value.length) {
+  let before = value.slice(0, at)
+  const after = value.slice(at)
+  // Tidied words can start with the punctuation that the text before them lacks.
+  // That goes right after the last word; .env and :8080 do not.
+  const joins = /^[.,;:!?]+(\s|$)/.test(text)
+  if (joins) before = before.replace(/[^\S\n]+$/, '')
+  const lead = before && !joins && !/[\s([{]$/.test(before) ? ' ' : ''
+  const trail = after && !/^[\s.,;:!?)\]}]/.test(after) ? ' ' : ''
+  const head = before + lead + text
+  return { value: head + trail + after, caret: head.length }
+}
+
+/**
+ * A result put into a draft: { value, caret, cleaned }. cleaned is for
+ * restoreSpoken, or null when the words are as spoken.
+ */
+export function placeDictation(draft, result, at) {
+  const next = insertDictation(draft, result.text, at)
+  if (!result.original) return { ...next, cleaned: null }
+  const spoken = insertDictation(draft, result.original, at)
+  return { ...next, cleaned: { head: next.value.slice(0, next.caret), spoken: spoken.value.slice(0, spoken.caret) } }
 }
 
 /** The desktop shell has no route for the audio stream, so it has no mic. */
@@ -97,21 +193,46 @@ function within(promise, ms) {
   return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), ms) })]).finally(() => clearTimeout(timer))
 }
 
+// Settles when the microphone in use, if any, is let go. Opening a second one
+// meanwhile can end the first, or fail, on phones and Bluetooth headsets.
+let microphoneFree = null
+
 /**
  * Opens the microphone; call it from a click. Resolves to { flush, close }.
+ * close(true) plays a short falling tone: the recording ended by itself. It uses
+ * the audio that the click allowed, since a new one may stay silent.
  * Aborting the signal releases the microphone however far this has got.
  */
 export async function openMicrophone(onAudio, onLost, signal) {
   let stream, context, closed = false
-  const close = () => {
-    closed = true
+  const close = sound => {
+    // Every time: the stream can arrive after the first call.
     stream?.getTracks().forEach(track => track.stop())
-    if (context && context.state !== 'closed') context.close().catch(() => {})
+    if (closed) return
+    closed = true
+    if (!context || context.state === 'closed') return
+    const end = () => { context.close().catch(() => {}) }
+    if (sound !== true) return end()
+    try {
+      const at = context.currentTime, tone = context.createOscillator(), volume = context.createGain()
+      tone.frequency.setValueAtTime(660, at)
+      tone.frequency.setValueAtTime(440, at + 0.12)
+      volume.gain.setValueAtTime(0.12, at)
+      volume.gain.exponentialRampToValueAtTime(0.001, at + 0.3)
+      tone.connect(volume).connect(context.destination)
+      tone.start(at)
+      tone.stop(at + 0.3)
+    } catch { /* the screen says so too */ }
+    setTimeout(end, 500)
   }
   const stillWanted = () => { if (closed) throw new Error('cancelled') }
-  signal?.addEventListener('abort', close)
+  signal?.addEventListener('abort', () => close())
   try {
     try { context = newContext({ sampleRate: 24000 }) } catch { context = newContext() }
+    if (microphoneFree) {
+      await within(microphoneFree, 1000).catch(() => {})
+      stillWanted()
+    }
     stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
     stillWanted()
     let source
@@ -145,31 +266,51 @@ export async function openMicrophone(onAudio, onLost, signal) {
 }
 
 /**
- * Records one dictation. Returns { stop, cancel }.
- * onPhase('recording' | 'transcribing'), onLevel(0–1), onPartial(text), and
- * onDone once: { text }, { error } or null when cancelled.
+ * Records one dictation. Returns { stop, cancel, skipCleanup, setCleanup }.
+ * onPhase('recording' | 'transcribing' | 'fixing'), onLevel(0–1),
+ * onPartial(text), and onDone once: { text }, { error }, both when only some
+ * of the words arrived, { discarded } with the words heard when cancelled, or
+ * null when there were none.
+ * With a cleanup, context() (see cleanupContext) is sent along, and text that
+ * was changed comes with the original. unchanged says that cleaning up failed,
+ * and check that a "not" came or went. stop(true) says that the owner did not
+ * end the recording.
  */
-export function startDictation({ onPhase, onLevel, onPartial, onDone }, deps = {}) {
+export function startDictation({ onPhase, onLevel, onPartial, onDone, cleanup = '', context = () => ({ context: '' }) }, deps = {}) {
   const open = deps.openMicrophone ?? openMicrophone
   const Socket = deps.WebSocket ?? WebSocket
   const opening = new AbortController()
+  let released = () => {}
   let phase = 'starting', socket, microphone, limit, queued = [], queuedBytes = 0, stopSent = false
+  let heard = '', transcript = '', contextSent = false
 
-  function releaseMicrophone() {
+  function releaseMicrophone(sound) {
     clearTimeout(limit)
-    opening.abort()
-    microphone?.close()
+    if (microphone) microphone.close(sound)
+    else opening.abort()
     microphone = null
+    released()
   }
   function finish(result) {
     if (phase === 'done') return
+    const cutOff = phase === 'recording' && !!result && !result.discarded
     phase = 'done'
     queued = []
-    releaseMicrophone()
+    releaseMicrophone(cutOff)
     socket?.close()
     onDone(result)
   }
-  const fail = kind => finish({ error: DICTATION_ERRORS[kind] || DICTATION_ERRORS.failed })
+  // Never lose words that already arrived.
+  function fail(kind) {
+    if (transcript) finish({ text: transcript, unchanged: true })
+    else if (heard.trim()) finish({ text: heard.trim(), error: DICTATION_ERRORS.partial })
+    else finish({ error: DICTATION_ERRORS[kind] || DICTATION_ERRORS.failed })
+  }
+  function sendContext() {
+    if (!cleanup || contextSent || stopSent || !socket) return
+    contextSent = true
+    send(JSON.stringify(context()))
+  }
   function send(data) {
     if (phase === 'done') return
     if (socket?.readyState === 1) {
@@ -181,28 +322,37 @@ export function startDictation({ onPhase, onLevel, onPartial, onDone }, deps = {
       queued.push(data)
     }
   }
-  async function stop() {
+  async function stop(byItself) {
     if (phase === 'starting') return finish(null)
     if (phase !== 'recording') return
     phase = 'transcribing'
     onPhase(phase)
     await microphone.flush()
     if (phase !== 'transcribing') return
-    releaseMicrophone()
+    releaseMicrophone(byItself === true)
     limit = setTimeout(() => fail('failed'), TRANSCRIBE_TIMEOUT)
     stopSent = true
-    send('stop')
+    send(cleanup ? 'stop+' + cleanup : 'stop')
   }
   function connect() {
     socket = new Socket(location.origin.replace(/^http/, 'ws') + '/api/dictation/live')
     socket.onopen = () => { const waiting = queued; queued = []; waiting.forEach(send) }
+    sendContext() // before any audio, so its names are listened for
     socket.onclose = () => fail('failed')
     socket.onmessage = event => {
       if (phase === 'done') return
       let message
       try { message = JSON.parse(event.data) } catch { return fail('failed') }
-      if (typeof message.partial === 'string') onPartial(message.partial)
-      else if (typeof message.text === 'string') finish({ text: message.text })
+      if (typeof message.partial === 'string') onPartial(heard = message.partial)
+      else if (typeof message.transcript === 'string') {
+        clearTimeout(limit)
+        limit = setTimeout(() => fail('failed'), TRANSCRIBE_TIMEOUT)
+        onPartial(transcript = message.transcript)
+        onPhase('fixing')
+      }
+      else if (typeof message.text === 'string') {
+        finish({ text: message.text, ...(transcript && transcript !== message.text && { original: transcript }), ...(message.cleanup === 'failed' && { unchanged: true }), ...(message.cleanup === 'check' && { check: true }) })
+      }
       else fail(message.error)
     }
   }
@@ -211,15 +361,27 @@ export function startDictation({ onPhase, onLevel, onPartial, onDone }, deps = {
     if (stopSent || !['recording', 'transcribing'].includes(phase)) return
     send(audio)
     if (phase === 'recording') onLevel(levelFromRMS(rms))
-  }, () => fail('capture'), opening.signal).then(opened => {
+    // Once it is stopping, a lost microphone changes nothing: what it heard counts.
+  }, () => { if (phase === 'recording') fail('capture') }, opening.signal).then(opened => {
     // Permission can arrive after the owner has cancelled.
     if (phase !== 'starting') return opened.close()
     microphone = opened
+    const free = microphoneFree = new Promise(resolve => { released = resolve })
+    free.then(() => { if (microphoneFree === free) microphoneFree = null })
     phase = 'recording'
-    limit = setTimeout(stop, DICTATION_MAX_SECONDS * 1000)
+    limit = setTimeout(() => stop(true), DICTATION_MAX_SECONDS * 1000)
     connect()
     onPhase(phase)
   }).catch(error => fail(['NotAllowedError', 'SecurityError'].includes(error?.name) ? 'permission' : 'capture'))
 
-  return { stop, cancel: () => finish(null) }
+  return {
+    stop,
+    cancel() {
+      const words = transcript || heard.trim()
+      finish(words ? { discarded: words } : null)
+    },
+    /** Take the words as spoken instead of waiting. */
+    skipCleanup() { if (transcript) finish({ text: transcript }) },
+    setCleanup(mode) { cleanup = mode; sendContext() },
+  }
 }

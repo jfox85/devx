@@ -154,7 +154,7 @@
 </script>
 
 <div
-  class="absolute inset-0 z-50 bg-black/60 flex items-start justify-center pt-[12vh] px-6"
+  data-overlay class="absolute inset-0 z-50 bg-black/60 flex items-start justify-center pt-[12vh] px-6"
   on:pointerdown|self={onClose}
 >
   <!-- role="dialog" also tells Terminal's deferred focusTerminal() retries

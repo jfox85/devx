@@ -55,7 +55,7 @@
 </script>
 
 <!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
-<div class="fixed inset-0 z-[60] lg:bg-transparent bg-black/50" on:click={onClose}>
+<div data-overlay class="fixed inset-0 z-[60] lg:bg-transparent bg-black/50" on:click={onClose}>
   <div
     bind:this={panelEl}
     role="dialog"
