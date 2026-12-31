@@ -65,6 +65,15 @@ describe('startDictation', () => {
     expect(mic.closed).toBe(1)
     expect(calls.done).toEqual([null])
   })
+  it('gives back the words heard when cancelled', async () => {
+    const { session, mic, calls } = record()
+    mic.allow(); await settle()
+    FakeSocket.last.open()
+    FakeSocket.last.reply({ partial: ' Run the tests ' })
+    session.cancel()
+    expect(FakeSocket.last.sent).toEqual([])
+    expect(calls.done).toEqual([{ discarded: 'Run the tests' }])
+  })
   it('releases a microphone allowed after cancelling', async () => {
     const { session, mic, calls } = record()
     session.cancel()

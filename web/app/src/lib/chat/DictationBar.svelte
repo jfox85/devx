@@ -4,7 +4,7 @@
   import { CLEANUPS, DICTATION_MAX_SECONDS, DICTATION_WARN_SECONDS, loadCleanup, saveCleanup, startDictation } from './dictation.js'
   import { isCovered } from './dictationHotkey.js'
 
-  /** Called once with ({ text?, original?, unchanged?, check?, error? } | null, send). */
+  /** Called once with ({ text?, original?, unchanged?, check?, error?, discarded? } | null, send). */
   export let onDone
   export let sendLabel = 'send'
   export let canSend = true
@@ -26,6 +26,7 @@
   const group = 'dictation-cleanup-' + Math.random().toString(36).slice(2)
   let sendAfter = false, tooEarly = false, session, timer, root, stopButton, cancelButton, statusElement, preview
 
+  $: sends = CLEANUPS.find(choice => choice.mode === cleanup)?.sends
   $: bars = Math.min(HISTORY, Math.floor(width / PITCH))
   $: left = Math.max(0, DICTATION_MAX_SECONDS - seconds)
   $: ending = phase === 'recording' && left <= DICTATION_WARN_SECONDS
@@ -124,11 +125,13 @@
     <span class="dictation-adding">{[addingTo && 'Adding to ' + addingTo, held && phase === 'recording' && 'Let go to finish'].filter(Boolean).join(' · ')}</span>
     <div class="dictation-cleanup" role="radiogroup" aria-label="Clean up">
       {#each CLEANUPS as choice (choice.mode)}
-        <label class:on={cleanup === choice.mode} title={choice.title}><input type="radio" class="sr-only" name={group} value={choice.mode} checked={cleanup === choice.mode} disabled={!['starting', 'recording'].includes(phase)} on:change={() => chooseCleanup(choice.mode)} />{choice.label}</label>
+        <label class:on={cleanup === choice.mode} title={choice.title}><span hidden id={group + choice.mode}>{choice.title} {choice.sends}</span><input type="radio" aria-describedby={group + choice.mode} class="sr-only" name={group} value={choice.mode} checked={cleanup === choice.mode} disabled={!['starting', 'recording'].includes(phase)} on:change={() => chooseCleanup(choice.mode)} />{choice.label}</label>
       {/each}
     </div>
   </div>
-  {#if partial}<div bind:this={preview} class="dictation-text" class:added={!!addingTo} role="status" aria-label="Live transcript">{partial}</div>{/if}
+  {#if sends}<p class="dictation-sends">{sends}</p>{/if}
+  <!-- Not a live region: it would be read out, into the microphone, as it grows. -->
+  {#if partial}<div bind:this={preview} class="dictation-text" class:added={!!addingTo} role="group" aria-label="Live transcript">{partial}</div>{/if}
   <div class="dictation-row">
     <button bind:this={cancelButton} type="button" class="dictation-button" aria-label="Cancel dictation" title={phase === 'recording' ? 'Discard this recording (Esc)' : 'Discard this recording'} on:click={cancel}>
       <span class="face"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></svg></span>
@@ -169,10 +172,11 @@
   .dictation-adding { min-width:0; color:#67e8f9; font-size:12px; }
   .dictation-cleanup { display:flex; margin-left:auto; border-radius:14px; background:rgb(255 255 255 / .05); }
   .dictation-cleanup label { position:relative; display:flex; align-items:center; min-height:28px; padding:0 10px; border-radius:14px; color:#9ca3af; font-size:12px; white-space:nowrap; cursor:pointer; }
+  .dictation-sends { padding:4px 8px 0; color:#9ca3af; font-size:12px; line-height:16px; }
   .dictation-cleanup label:hover { color:#f3f4f6; }
   .dictation-cleanup label.on { color:#67e8f9; background:rgb(103 232 249 / .12); }
   .dictation-cleanup label:has(:focus-visible) { outline:2px solid rgb(34 211 238 / .55); outline-offset:1px; }
-  .dictation-cleanup label:has(:disabled) { cursor:default; }
+  .dictation-cleanup label:has(:disabled) { cursor:default; opacity:.5; }
   .dictation-skip { flex-shrink:0; min-height:44px; padding:0 12px; border-radius:22px; color:#d1d5db; font-size:13px; text-decoration:underline; text-underline-offset:3px; }
   .dictation-skip:hover { color:#f3f4f6; }
   .dictation-skip:focus-visible { outline:2px solid rgb(34 211 238 / .55); outline-offset:1px; }

@@ -152,7 +152,8 @@ caret, or after selected text. Then:
 
 - **↑** finishes and sends straight away (or queues / redirects while the agent works).
 - **■** finishes and puts the text in the draft at the caret, for review.
-- **×** or Esc discards the recording.
+- **×** or Esc discards the recording. If words were heard, **Restore text** under the
+  box puts them in the draft, until you edit it or dictate again.
 
 With a keyboard, **⌥D** (Alt+D) does the same. Tap it to start and again to
 finish, or hold it to talk and let go to finish. The text goes to the draft, never

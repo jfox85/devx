@@ -492,6 +492,24 @@ describe('voice dictation', () => {
     expect(byLabel(m.target, 'Finish and send').disabled).toBe(true)
     expect(byLabel(m.target, 'Finish dictation').disabled).toBe(false)
   })
+  it('can put back what a discarded recording heard, until the draft is edited', async () => {
+    const m = voice()
+    const editor = byLabel(m.target, 'Message Pi')
+    const discard = async () => {
+      byLabel(m.target, 'Dictate message').click(); await flush()
+      m.session().onDone({ discarded: 'Run the tests' }); await flush()
+    }
+    type(editor, 'Please'); await discard()
+    expect(editor.value).toBe('Please')
+    expect(byLabel(m.target, 'Last dictation').textContent).toContain('Recording discarded.')
+    buttonByText(m.target, 'Restore text').click(); await flush()
+    expect(editor.value).toBe('Please Run the tests')
+    expect(buttonByText(m.target, 'Restore text')).toBeFalsy()
+    await discard()
+    type(editor, 'Something else'); await flush()
+    expect(buttonByText(m.target, 'Restore text')).toBeFalsy()
+    expect(m.posts()).toHaveLength(0)
+  })
   it('cancels on Escape and shows errors', async () => {
     const m = voice()
     byLabel(m.target, 'Dictate message').click(); await flush()

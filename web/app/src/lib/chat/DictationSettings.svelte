@@ -4,6 +4,8 @@
   import { CLEANUPS, loadCleanup, saveCleanup } from './dictation.js'
   import { dictationShortcut, shortcutFromKey, shortcutText } from './dictationHotkey.js'
 
+  let cleanup = loadCleanup()
+  $: sends = CLEANUPS.find(choice => choice.mode === cleanup)?.sends
   let choosing = false, message = '', button
 
   // Emptied first, so that the same message twice is also read out twice.
@@ -44,10 +46,11 @@
 </script>
 
 <div class="settings" role="group" aria-label="Dictation settings">
-  <label>Dictation<select aria-label="Dictation clean up" value={loadCleanup()} on:change={event => saveCleanup(event.currentTarget.value)}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select></label>
-  <button bind:this={button} type="button" data-shortcut-input={choosing ? '' : undefined} class:choosing aria-label={choosing ? 'Press the new dictation shortcut' : 'Dictation shortcut: ' + (shortcutText($dictationShortcut) || 'off') + '. Change'} title="Change the dictation shortcut in this browser"
+  <label>Dictation<select aria-label="Dictation clean up" aria-describedby="dictation-sends" bind:value={cleanup} on:change={() => saveCleanup(cleanup)}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select></label>
+  <button bind:this={button} type="button" data-shortcut-input={choosing ? '' : undefined} class:choosing title="Change the dictation shortcut in this browser"
     on:click={choose} on:keydown={keydown} on:blur={() => { if (choosing) stop('') }}>{choosing ? 'Press keys…' : 'Shortcut ' + (shortcutText($dictationShortcut) || 'off')}</button>
   <span role="status" class:sr-only={!choosing}>{message}</span>
+  <p id="dictation-sends" class:none={!sends}>{sends}</p>
 </div>
 
 <style>
@@ -58,6 +61,8 @@
   button:hover { color:#fff; background:rgb(255 255 255 / .05); }
   button:focus-visible { outline:2px solid rgb(34 211 238 / .55); outline-offset:1px; }
   button.choosing { color:#67e8f9; border-color:#0891b2; }
-  span { color:#9ca3af; font-size:12px; }
+  span, p { color:#9ca3af; font-size:12px; }
+  p { flex-basis:100%; }
+  p.none { display:none; }
   @media (min-width:1024px) and (pointer:fine) { label, button { min-height:32px; } select { min-height:30px; } }
 </style>

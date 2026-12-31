@@ -28,9 +28,9 @@ export const DICTATION_ERRORS = {
 // conversation to OpenAI, so it is off until the owner chooses one.
 const CLEANUP_KEY = 'devx_dictation_cleanup'
 export const CLEANUPS = [
-  { mode: '', label: 'As spoken', title: 'Keep the words as they were heard' },
-  { mode: 'names', label: 'Fix names', title: 'Correct misheard names only. Sends names from recent messages to OpenAI.' },
-  { mode: 'rewrite', label: 'Tidy', title: 'Take out fillers and fix punctuation and names, in your own words, to fit the text at the cursor. Sends that text and names from recent messages to OpenAI.' },
+  { mode: '', label: 'As spoken', title: 'Keep the words as they were heard', sends: '' },
+  { mode: 'names', label: 'Fix names', title: 'Correct misheard names only.', sends: 'Sends OpenAI names from your messages, draft and projects.' },
+  { mode: 'rewrite', label: 'Tidy', title: 'Take out fillers and fix punctuation and names, in your own words, to fit the text at the cursor.', sends: 'Sends OpenAI your draft near the cursor, and names from your messages, draft and projects.' },
 ]
 const knownCleanup = mode => (CLEANUPS.some(choice => choice.mode === mode) ? mode : '')
 export function loadCleanup() {
@@ -260,7 +260,8 @@ export async function openMicrophone(onAudio, onLost, signal) {
  * Records one dictation. Returns { stop, cancel, skipCleanup, setCleanup }.
  * onPhase('recording' | 'transcribing' | 'fixing'), onLevel(0–1),
  * onPartial(text), and onDone once: { text }, { error }, both when only some
- * of the words arrived, or null when cancelled.
+ * of the words arrived, { discarded } with the words heard when cancelled, or
+ * null when there were none.
  * With a cleanup, context() (see cleanupContext) is sent along, and text that
  * was changed comes with the original. unchanged says that cleaning up failed,
  * and check that a "not" came or went. stop(true) says that the owner did not
@@ -283,7 +284,7 @@ export function startDictation({ onPhase, onLevel, onPartial, onDone, cleanup = 
   }
   function finish(result) {
     if (phase === 'done') return
-    const cutOff = phase === 'recording' && !!result
+    const cutOff = phase === 'recording' && !!result && !result.discarded
     phase = 'done'
     queued = []
     releaseMicrophone(cutOff)
@@ -366,7 +367,10 @@ export function startDictation({ onPhase, onLevel, onPartial, onDone, cleanup = 
 
   return {
     stop,
-    cancel: () => finish(null),
+    cancel() {
+      const words = transcript || heard.trim()
+      finish(words ? { discarded: words } : null)
+    },
     /** Take the words as spoken instead of waiting. */
     skipCleanup() { if (transcript) finish({ text: transcript }) },
     setCleanup(mode) { cleanup = mode; sendContext() },

@@ -250,7 +250,7 @@
   function editComposerLink(){composerApi?.editSelectedLink();composerApi?.focus();composerLink=null}
   function removeComposerLink(){composerApi?.removeSelectedLink();composerApi?.focus();composerLink=null}
   function composerLinkKeydown(event){if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeComposerLink();return}trapTab(event,composerLinkElement)}
-  function handleEditorInput(value){chat.setDraft(value);if(cleaned&&restoreSpoken(value,cleaned)===null)cleaned=null;paletteHidden=false;selectedCommand=0;autoGrow()}
+  function handleEditorInput(value){chat.setDraft(value);if(cleaned&&restoreSpoken(value,cleaned)===null)cleaned=null;discarded=null;paletteHidden=false;selectedCommand=0;autoGrow()}
   function markLinkIcon(url,failed=false){
     if(!url)return
     const next=new Set(failed ? failedLinkIcons : loadedLinkIcons);next.add(url)
@@ -515,7 +515,26 @@
     if (spokenDraft === null) return
     chat.setDraft(spokenDraft)
     cleaned = null
-    tick().then(() => { autoGrow(); inputEl?.focus() })
+    voiceNotice = null
+    tick().then(() => { autoGrow(); focusReview() })
+  }
+  // On a phone, focusing would raise the keyboard over the text to review.
+  function focusReview() {
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    if (!coarse && !isCovered(composerBox)) inputEl?.focus()
+  }
+  // What a discarded recording had heard, until the draft changes.
+  let discarded = null
+  $: canRestore = !!discarded && !dictating && s.binding?.session_id === discarded.sessionId && s.draft === discarded.draft
+  async function restoreDiscarded() {
+    if (!canRestore) return
+    const result = { text: discarded.text }, next = place($chat.draft, result)
+    discarded = null
+    addDictation(result, next)
+    await tick()
+    autoGrow()
+    inputEl?.setSelectionRange(next.caret, next.caret)
+    focusReview()
   }
   $: showMic = dictationEnabled && canDictate && !!snap && !snap.read_only && !!s.binding?.session_id
   // What the controller's canSend asks, except for a draft: that is coming.
@@ -525,6 +544,7 @@
     if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null; composerVisited = true }
     if (s.error) chat.dismissError()
     voiceNotice = null
+    discarded = null
     dictationSession = s.binding.session_id
     dictationPlace = { draft: s.draft, at: composerVisited && inputEl ? inputEl.selectionEnd : s.draft.length }
     dictating = true
@@ -587,6 +607,7 @@
     if (disposed) { if (result?.text) keepDictation(result); return }
     dictating = false
     if (result?.error && !result.text) note(result.error)
+    if (result?.discarded) discarded = { text: result.discarded, draft: $chat.draft, sessionId: dictationSession }
     if (result?.text && $chat.binding?.session_id !== dictationSession) {
       // Never put it in, or send it to, another conversation; never lose it.
       // Its draft has it when it comes back, also after a lost connection.
@@ -602,9 +623,7 @@
       if (send && $chat.canSend && !preparing) submit()
     }
     await tick()
-    // On a phone, focusing would raise the keyboard over the text to review.
-    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
-    if (!coarse && !isCovered(composerBox)) inputEl?.focus()
+    focusReview()
   }
 
   function atPromptHistoryEdge(element,older){return !!element.isAtVisualEdge?.(older?'older':'newer')}
@@ -1519,9 +1538,14 @@
         </button>
       {/if}
     </div>
-    {#if spokenDraft !== null}
-      <div class="max-w-[44rem] mx-auto flex items-center gap-1 pt-1.5 px-1 text-[12px] text-gray-400"><span>Your dictation was cleaned up.</span><button type="button" on:click={useSpoken} title={cleaned.original} class="min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button></div>
-    {/if}
+    <!-- Always there, so that screen readers read out what appears in it. -->
+    <div role="status" aria-label="Last dictation" class="max-w-[44rem] mx-auto flex items-center gap-1 px-1 text-[12px] text-gray-400">
+      {#if canRestore}
+        <span>Recording discarded.</span><button type="button" on:click={restoreDiscarded} title={discarded.text} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Restore text</button>
+      {:else if spokenDraft !== null}
+        <span>Your dictation was cleaned up.</span><button type="button" on:click={useSpoken} title={cleaned.original} class="mt-1.5 min-h-[44px] sm:min-h-[28px] px-1.5 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button>
+      {/if}
+    </div>
     {#if undeliveredWarning && s.draft}
       <div class="max-w-[44rem] mx-auto flex items-center justify-between gap-2 pt-1.5 text-[12px] text-amber-300/90">
         <span>This may already have been sent. Check the conversation before sending it again.</span>

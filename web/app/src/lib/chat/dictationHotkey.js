@@ -75,7 +75,7 @@ export function shortcutFromKey(event, mac = isMac) {
   if (event.key === 'Dead' || event.isComposing || event.keyCode === 229 || (!mac && event.getModifierState?.('AltGraph'))) return { error: text + ' types an accent or a letter.' }
   const only = (...names) => MODIFIERS.every(name => !!value[name] === names.includes(name))
   const command = only('meta') || only('ctrl')
-  const used = (command && 'ACVXZYKPRTWNQLF'.includes(typed)) || (only('ctrl', 'shift') && 'SCAO'.includes(typed)) || ((only('meta', 'shift') || only('ctrl', 'shift')) && 'ZTNRV'.includes(typed)) ||
+  const used = (command && 'ACVXZYKPRTWNQLF0-='.includes(typed)) || (only('ctrl', 'shift') && 'SCAO'.includes(typed)) || ((only('meta', 'shift') || only('ctrl', 'shift')) && 'ZTNRV='.includes(typed)) ||
     (only('ctrl') && code === 'Space') || (only('alt') && /^(Digit[1-9]|Arrow)/.test(code)) || (command && /^Arrow/.test(code))
   return used ? { error: text + ' is already used by DevX or the browser.' } : { shortcut: value }
 }

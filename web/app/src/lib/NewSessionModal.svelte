@@ -451,13 +451,33 @@
     if (spokenPrompt === null) return
     prompt = spokenPrompt
     cleaned = null
-    promptEl?.focus()
+    if (error === cleanupNotice) error = ''
+    focusReview()
+  }
+  let cleanupNotice = ''
+  // On a phone, focusing would raise the keyboard over the text to review.
+  function focusReview() {
+    if (!window.matchMedia?.('(pointer: coarse)').matches && !tidyOpen && !modelPickerOpen && !isCovered(promptBox)) promptEl?.focus()
+  }
+  // What a discarded recording had heard, until the prompt changes.
+  let discarded = null
+  $: canRestore = !!discarded && !dictating && prompt === discarded.prompt
+  async function restoreDiscarded() {
+    if (!canRestore) return
+    const next = placeDictation(prompt, { text: discarded.text }, dictationAt)
+    discarded = null
+    cleaned = null
+    prompt = next.value
+    await tick()
+    promptEl?.setSelectionRange(next.caret, next.caret)
+    focusReview()
   }
   let dictationAt = 0 // after a selection, never over it
   let promptBox
   $: showMic = dictationEnabled && dictationSupported()
   function dictate() {
     error = ''
+    discarded = null
     addOpen = false
     dictationHeight = promptBox.offsetHeight
     dictationAt = promptEl.selectionEnd
@@ -474,7 +494,9 @@
     dictationHotkey.reset()
     dictating = false
     if (!promptEl) return
-    error = dictationNotice(result) || error
+    cleanupNotice = dictationNotice(result)
+    error = cleanupNotice || error
+    if (result?.discarded) discarded = { text: result.discarded, prompt }
     if (result?.text) {
       const next = placeDictation(prompt, result, dictationAt)
       prompt = next.value
@@ -485,8 +507,7 @@
       if (start && !loading && !preparing && !tidyOpen && !modelPickerOpen) handleSubmit(true)
     }
     await tick()
-    // On a phone, focusing would raise the keyboard over the text to review.
-    if (!window.matchMedia?.('(pointer: coarse)').matches && !tidyOpen && !modelPickerOpen && !isCovered(promptBox)) promptEl?.focus()
+    focusReview()
   }
 
   onMount(async () => {
@@ -702,7 +723,7 @@
             bind:this={promptEl}
             bind:value={prompt}
             on:keydown={onPromptKeydown}
-            on:input={() => { if (cleaned && restoreSpoken(promptEl.value, cleaned) === null) cleaned = null }}
+            on:input={() => { if (cleaned && restoreSpoken(promptEl.value, cleaned) === null) cleaned = null; discarded = null }}
             rows={initial.handoff ? 12 : 5}
             readonly={dictating}
             class:hidden={dictating && !hasPrompt}
@@ -717,7 +738,7 @@
           {#if dictating}
           <div class="flex-1 flex px-1.5 pt-1.5 pb-1 font-sans"><DictationBar bind:this={dictationBar} held={dictationHeld} addingTo={hasPrompt ? 'your prompt' : ''} context={() => cleanupContext([], prompt, dictationAt)} onDone={finishDictation} sendLabel="start" canSend={!preparing && !loading} /></div>
           {:else if !managedStart}
-          <div class="flex items-center gap-1 px-1 pb-1">
+          <div class="flex flex-wrap lg:flex-nowrap items-center gap-1 px-1 pb-1">
             <button
               type="button"
               id="session-attach"
@@ -729,7 +750,7 @@
               class="shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
             ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="w-5 h-5"><path d="M12 4v16M4 12h16" /></svg></button>
             {#if addOpen}
-              <div role="group" aria-label="Add to prompt" class="flex flex-wrap gap-1.5">
+              <div role="group" aria-label="Add to prompt" class="order-last basis-full lg:order-none lg:basis-auto min-w-0 flex flex-wrap gap-1.5">
                 {#each [['Photo library', () => photoInput], ['Take photo', () => cameraInput], ['Choose file', () => fileInput]] as [label, input]}
                   <button type="button" on:click={() => pickFrom(input())} class="min-h-11 lg:min-h-8 px-2.5 rounded-lg border border-white/10 text-[12px] font-sans text-gray-300 hover:text-white hover:bg-white/5">{label}</button>
                 {/each}
@@ -757,7 +778,14 @@
         <input id="session-photos" bind:this={photoInput} type="file" multiple class="hidden" aria-label="Choose images" accept="image/png,image/jpeg,image/gif,image/webp" on:change={chooseFiles} />
         <input id="session-camera" bind:this={cameraInput} type="file" capture="environment" class="hidden" aria-label="Take a photo" accept="image/*" on:change={chooseFiles} />
         <input id="session-files" bind:this={fileInput} type="file" multiple class="hidden" aria-label="Choose files" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.csv,.log,.yaml,.yml" on:change={chooseFiles} />
-        {#if spokenPrompt !== null}<p class="mt-1 text-[12px] font-sans text-gray-400">Your dictation was cleaned up. <button type="button" on:click={useSpoken} title={cleaned.original} class="min-h-11 lg:min-h-0 px-1 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button></p>{/if}
+        <!-- Always there, so that screen readers read out what appears in it. -->
+        <div role="status" aria-label="Last dictation" class="text-[12px] font-sans text-gray-400">
+          {#if canRestore}
+            <p class="mt-1">Recording discarded. <button type="button" on:click={restoreDiscarded} title={discarded.text} class="min-h-11 lg:min-h-0 px-1 text-gray-200 underline underline-offset-2 hover:text-white">Restore text</button></p>
+          {:else if spokenPrompt !== null}
+            <p class="mt-1">Your dictation was cleaned up. <button type="button" on:click={useSpoken} title={cleaned.original} class="min-h-11 lg:min-h-0 px-1 text-gray-200 underline underline-offset-2 hover:text-white">Use my exact words</button></p>
+          {/if}
+        </div>
         <p id="session-prompt-hint" class="mt-1 text-gray-500 text-[11px] font-sans">
           The agent starts on this.{initial.handoff ? '' : ' The session is named from it.'} <span class="hidden lg:inline">Shift+Enter adds a line.</span>
         </p>
