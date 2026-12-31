@@ -43,6 +43,10 @@ var addedToOwnSession = regexp.MustCompile(`(?m)^\s*File ".*", line \d+, in (new
 
 var ansiSequence = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
+// tmuxpProgress matches the line tmuxp prints before it loads a file. It is
+// never the reason, and can come after the traceback.
+var tmuxpProgress = regexp.MustCompile(`(?m)^\[Loading\].*$`)
+
 // maxTmuxpReason caps, in characters, how much of tmuxp's output an error shows.
 const maxTmuxpReason = 300
 
@@ -53,7 +57,7 @@ func tmuxpReason(text string) string {
 	// The first error is the cause. tmuxp can hit a second one by asking what
 	// to do about it with nobody there to answer.
 	text, _, _ = strings.Cut(text, "\nDuring handling of the above exception")
-	lines := strings.Split(strings.TrimSpace(text), "\n")
+	lines := strings.Split(strings.TrimSpace(tmuxpProgress.ReplaceAllString(text, "")), "\n")
 	start := len(lines) - 1
 	for i := len(lines) - 1; i >= 0; i-- {
 		if !strings.Contains(lines[i], "Traceback (most recent call last)") {

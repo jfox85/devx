@@ -702,7 +702,7 @@
       || document.activeElement?.tagName === 'TEXTAREA'
       || !!document.activeElement?.closest?.('[contenteditable]'))
       && document.activeElement !== searchInputEl
-    const inOtherControl = !!e.target?.closest?.('button, a, select, [contenteditable="true"]')
+    const inOtherControl = !!e.target?.closest?.('button, a, select, [contenteditable="true"], [data-banner-scroll]')
 
     // Arrow keys and Enter work even while search is focused (combobox pattern),
     // but never override a focused row/view/action control.
@@ -975,6 +975,18 @@
     const label = session.display_name || session.name
     announce(on ? `${label} will continue when its quota is back` : `${label} will stay stopped`)
     await load({ background: true })
+  }
+
+  // bannerScroll lets the keyboard reach and scroll a banner whose text (the
+  // argument) does not fit. One that fits is not a Tab stop.
+  function bannerScroll(node, _text) {
+    const sync = () => {
+      if (node.scrollHeight > node.clientHeight) node.setAttribute('tabindex', '0')
+      else node.removeAttribute('tabindex')
+    }
+    const observer = new ResizeObserver(sync)
+    observer.observe(node)
+    return { update: () => tick().then(sync), destroy: () => observer.disconnect() }
   }
 
   // showNotice puts up a passing message and reads it to a screen reader.
@@ -1284,7 +1296,7 @@
   <!-- Error banner (shown above list, doesn't replace it) -->
   {#if error}
     <div role="alert" class="px-3 py-1.5 bg-red-950/40 border-b border-red-900/50 text-red-400 text-[11px] font-mono flex items-center justify-between shrink-0">
-      <span class="min-w-0 max-h-32 overflow-y-auto [overflow-wrap:anywhere]">{error}</span>
+      <span use:bannerScroll={error} data-banner-scroll class="min-w-0 max-h-32 overflow-y-auto [overflow-wrap:anywhere]">{error}</span>
       <span class="flex items-center gap-2 ml-2">
         {#if loadFailed}<button on:click={() => load()} class="text-red-300 hover:text-white underline">Retry</button>{/if}
         <button on:click={() => error = ''} class="text-red-600 hover:text-red-400">×</button>
@@ -1293,7 +1305,7 @@
   {/if}
 
   {#if cleanupMessage}
-    <div data-testid="sidebar-notice" class="px-3 py-1.5 bg-cyan-950/20 border-b border-cyan-900/40 text-cyan-400 text-[11px] font-mono shrink-0 max-h-32 overflow-y-auto [overflow-wrap:anywhere]">
+    <div use:bannerScroll={cleanupMessage} data-banner-scroll data-testid="sidebar-notice" class="px-3 py-1.5 bg-cyan-950/20 border-b border-cyan-900/40 text-cyan-400 text-[11px] font-mono shrink-0 max-h-32 overflow-y-auto [overflow-wrap:anywhere]">
       <span class="inline-block animate-pulse mr-1">●</span>{cleanupMessage}
     </div>
   {/if}

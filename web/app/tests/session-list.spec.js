@@ -1987,6 +1987,26 @@ test('a long error stays inside the sidebar and keeps its buttons in reach', asy
   await expect(banner.getByRole('button', { name: 'Retry' })).toBeInViewport()
 })
 
+test('the keyboard scrolls a long error instead of moving through the sessions', async ({ page }) => {
+  await mockSessionAPI(page)
+  await page.route('**/api/sessions', route => route.fulfill({ status: 500, json: { error: longError } }))
+  await page.goto('/')
+  const text = page.getByRole('alert').locator('[data-banner-scroll]')
+  await expect(text).toHaveAttribute('tabindex', '0')
+  await text.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(() => text.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+})
+
+test('an error that fits is not a stop for the Tab key', async ({ page }) => {
+  await mockSessionAPI(page)
+  await page.route('**/api/sessions', route => route.fulfill({ status: 500, json: { error: 'could not read sessions' } }))
+  await page.goto('/')
+  const text = page.getByRole('alert').locator('[data-banner-scroll]')
+  await expect(text).toHaveText('could not read sessions')
+  await expect(text).not.toHaveAttribute('tabindex')
+})
+
 test('a prompt handed back and then confirmed late leaves the composer again', async ({ page }) => {
   await page.clock.install()
   const dialog = await openNewSession(page)

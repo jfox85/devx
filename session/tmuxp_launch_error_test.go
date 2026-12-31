@@ -149,6 +149,8 @@ func TestEnsureTmuxSessionGivesTheWholeReasonForAFailedLoad(t *testing.T) {
 		// tmuxp asks what to do about the first error, and nobody is there to answer.
 		{"a second error while asking about the first", "Error loading workspace. (k)ill, (a)ttach, (d)etach? [k]: " + frames + "tmuxp.exc.TmuxpException: the cause\n\nDuring handling of the above exception, another exception occurred:\n\n" + frames + "EOFError: EOF when reading a line\n",
 			"tmuxp.exc.TmuxpException: the cause"},
+		// Python can hold back stdout, so the progress line may come last.
+		{"progress after the traceback", frames + "ValueError: bad size\n\x1b[32m[Loading] \x1b[0m\x1b[34m/w/.tmuxp.yaml\x1b[0m\n", "ValueError: bad size"},
 		{"very long", strings.Repeat("é", 5000) + "\n", strings.Repeat("é", 300) + "…"},
 	}
 	for _, tt := range tests {
