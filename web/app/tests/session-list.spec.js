@@ -1960,6 +1960,53 @@ test('Enter on a button in the start box presses that button, and confirming a p
   await expect(dialog.locator('#session-project')).toHaveValue('nibit')
 })
 
+const longError = `The agent could not be started: ${'/Users/someone/Library/Python/3.11/lib/python/site-packages/tmuxp/workspace/builder.py '.repeat(40)}`
+const expectToFitTheSidebar = async banner => {
+  const size = await banner.evaluate(el => ({ scroll: el.scrollWidth, client: el.clientWidth, height: el.offsetHeight }))
+  expect(size.scroll).toBeLessThanOrEqual(size.client)
+  expect(size.height).toBeLessThanOrEqual(160)
+}
+
+test('a long notice stays inside the sidebar and does not fill it', async ({ page }) => {
+  const dialog = await openNewSession(page)
+  await mockStartAPI(page, { firstPrompt: 'failed', message: longError })
+  await dialog.locator('#session-prompt').fill('Fix the login redirect')
+  await dialog.getByRole('button', { name: 'start in background' }).click()
+  const notice = page.getByTestId('sidebar-notice')
+  await expect(notice).toContainText('The agent could not be started')
+  await expectToFitTheSidebar(notice)
+})
+
+test('a long error stays inside the sidebar and keeps its buttons in reach', async ({ page }) => {
+  await mockSessionAPI(page)
+  await page.route('**/api/sessions', route => route.fulfill({ status: 500, json: { error: longError } }))
+  await page.goto('/')
+  const banner = page.getByRole('alert').filter({ hasText: 'The agent could not be started' })
+  await expect(banner).toBeVisible()
+  await expectToFitTheSidebar(banner)
+  await expect(banner.getByRole('button', { name: 'Retry' })).toBeInViewport()
+})
+
+test('the keyboard scrolls a long error instead of moving through the sessions', async ({ page }) => {
+  await mockSessionAPI(page)
+  await page.route('**/api/sessions', route => route.fulfill({ status: 500, json: { error: longError } }))
+  await page.goto('/')
+  const text = page.getByRole('alert').locator('[data-banner-scroll]')
+  await expect(text).toHaveAttribute('tabindex', '0')
+  await text.focus()
+  await page.keyboard.press('ArrowDown')
+  await expect.poll(() => text.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+})
+
+test('an error that fits is not a stop for the Tab key', async ({ page }) => {
+  await mockSessionAPI(page)
+  await page.route('**/api/sessions', route => route.fulfill({ status: 500, json: { error: 'could not read sessions' } }))
+  await page.goto('/')
+  const text = page.getByRole('alert').locator('[data-banner-scroll]')
+  await expect(text).toHaveText('could not read sessions')
+  await expect(text).not.toHaveAttribute('tabindex')
+})
+
 test('a prompt handed back and then confirmed late leaves the composer again', async ({ page }) => {
   await page.clock.install()
   const dialog = await openNewSession(page)

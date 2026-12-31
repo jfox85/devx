@@ -136,3 +136,30 @@ func TestEnsureTmuxSessionExplainsRunningOutOfTerminals(t *testing.T) {
 		}
 	}
 }
+
+// Some exceptions say what is wrong on their first line and end in a caret or
+// a heading, so the last line alone is no reason.
+func TestEnsureTmuxSessionGivesTheWholeReasonForAFailedLoad(t *testing.T) {
+	const frames = "Traceback (most recent call last):\n  File \"/lib/tmuxp/cli/load.py\", line 308, in load_workspace\n    raw = read(\n          ^^^^^\n"
+	tests := []struct{ name, output, want string }{
+		{"bad YAML", frames + "yaml.scanner.ScannerError: mapping values are not allowed here\n  in \"<unicode string>\", line 3, column 7:\n      a: b: c\n          ^\n",
+			`yaml.scanner.ScannerError: mapping values are not allowed here in "<unicode string>", line 3, column 7: a: b: c ^`},
+		{"failed before_script", frames + "tmuxp.exc.BeforeLoadScriptError: before_script failed with returncode 1.\ncommand: /usr/bin/false\nError output:\n\n",
+			"tmuxp.exc.BeforeLoadScriptError: before_script failed with returncode 1. command: /usr/bin/false Error output:"},
+		// tmuxp asks what to do about the first error, and nobody is there to answer.
+		{"a second error while asking about the first", "Error loading workspace. (k)ill, (a)ttach, (d)etach? [k]: " + frames + "tmuxp.exc.TmuxpException: the cause\n\nDuring handling of the above exception, another exception occurred:\n\n" + frames + "EOFError: EOF when reading a line\n",
+			"tmuxp.exc.TmuxpException: the cause"},
+		// Python can hold back stdout, so the progress line may come last.
+		{"progress after the traceback", frames + "ValueError: bad size\n\x1b[32m[Loading] \x1b[0m\x1b[34m/w/.tmuxp.yaml\x1b[0m\n", "ValueError: bad size"},
+		{"very long", strings.Repeat("é", 5000) + "\n", strings.Repeat("é", 300) + "…"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			worktree, _ := stubTmux(t, "cat <<'EOF'\n"+tt.output+"EOF\nexit 1")
+			err := EnsureTmuxSession("demo", worktree)
+			if want := "failed to load tmuxp session: exit status 1: " + tt.want; err == nil || err.Error() != want {
+				t.Errorf("err  = %v\nwant = %s", err, want)
+			}
+		})
+	}
+}

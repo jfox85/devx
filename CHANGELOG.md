@@ -72,6 +72,9 @@ breaking changes, which are always called out).
 - When the computer has no free terminals (ptys) left for tmux, DevX says so and
   how to fix it, instead of showing a Python traceback or raw JSON. A session
   that got only some of its windows is stopped, so the next open starts it whole.
+- When a session's tmux layout cannot be loaded, the error gives the whole
+  reason, such as where the YAML is wrong, not only its last line. Long messages
+  no longer push the session list out of the web sidebar.
 
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated
