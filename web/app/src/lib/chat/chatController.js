@@ -42,7 +42,7 @@ function defaultUnauthorized() {
   try { window.location.reload() } catch { /* ignore */ }
 }
 
-function browserStorage(name) {
+export function browserStorage(name) {
   try { return globalThis[name] ?? null } catch { return null }
 }
 
@@ -485,6 +485,8 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     if (!data || data.available !== true || !data.binding || !isSnapshot(data.snapshot)) {
       closeStream()
       const hadBinding = !!state.binding
+      // Without a conversation, a late write could undo another chat's.
+      drafts.flush()
       set({ connected: false, phase: 'unavailable', binding: null })
       if (hadBinding && onBindingChange) onBindingChange(null)
       scheduleReconnect()

@@ -64,6 +64,7 @@
   export let windowEvent = null
   export let eventsConnected = false
   export let artifactTriggerKey = ''
+  export let dictationEnabled = false
   export let onAttentionAcknowledged = () => {}
   export let onBack
   export let onTogglePin = () => {}
@@ -1847,7 +1848,7 @@
         {#if chatActive}
           {#if ChatViewComp}
             {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-              <svelte:component this={ChatViewComp} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} {eventsConnected} onTerminal={() => choosePresentation('terminal')} />
+              <svelte:component this={ChatViewComp} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {dictationEnabled} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} {eventsConnected} onTerminal={() => choosePresentation('terminal')} />
             {/key}
           {:else if chatLoadError}
             <div class="m-auto text-center text-sm text-gray-400" role="alert">

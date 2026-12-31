@@ -83,6 +83,7 @@
   let usageDashboardURL = ''
   let usageModalOpen = false
   let artifactTriggerKey = ''
+  let dictationEnabled = false
   let bootstrapPending = loggedIn
   let bootstrapSessions = null
   let bootstrapPendingAsks = null
@@ -156,6 +157,7 @@
           usageEnabled = !!settings.usage_enabled
           usageDashboardURL = settings.usage_dashboard_url || ''
           artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
+          dictationEnabled = !!settings.dictation_enabled
           if (usageEnabled && boot.usage) usage = boot.usage
           bootstrapSessions = {
             sessions: boot.sessions,
@@ -173,6 +175,7 @@
           usageEnabled = !!settings.usage_enabled
           usageDashboardURL = settings.usage_dashboard_url || ''
           artifactTriggerKey = settings.artifact_trigger_key || 'Ctrl+Space'
+          dictationEnabled = !!settings.dictation_enabled
           if (usageEnabled) loadUsage()
         }).catch(() => { usageEnabled = false })
       }).catch(() => {
@@ -530,7 +533,7 @@
 {:else}
   <Workspace detailOpen={view === 'terminal' && !!activeSession}>
     <SessionList slot="sidebar" {workerID} {directoryEnabled} {bootstrapPending} initialLoad={bootstrapSessions} initialDirectory={bootstrapSessions?.directory || null} onOpenTerminal={openTerminal} activeSessionName={activeSession?.name} onDeleteSession={goHome} refreshTrigger={sessionRefreshTrigger} {flashSession} {handoffRequest} onSessionsLoaded={handleSessionsLoaded} />
-    <Terminal slot="detail" {workerID} {artifactTriggerKey} {eventsConnected} {windowEvent} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession?.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onAttentionAcknowledged={() => { sessionRefreshTrigger++ }} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
+    <Terminal slot="detail" {workerID} {artifactTriggerKey} {dictationEnabled} {eventsConnected} {windowEvent} bind:this={terminalComponent} session={activeSession} {artifactEvent} onBack={goHome} onTogglePin={toggleActivePin} pinPending={pinPendingFor === activeSession?.name} onRenamed={handleRenamed} {usage} usageEnabled={!!usageEnabled} {nextSession} onSendNext={openNextSession} onAttentionAcknowledged={() => { sessionRefreshTrigger++ }} onStartHandoff={(session, artifact) => { handoffRequest = { session, artifact } }} onSessionRemoved={(name) => { sessionRefreshTrigger++; if (activeSession?.name === name) goHome() }} />
 
     <!-- Remote show toast: triggered by devx show <path> from the CLI -->
     {#if remoteShow}

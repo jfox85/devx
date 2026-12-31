@@ -204,6 +204,105 @@ describe('expanded ChatView', () => {
   })
 })
 
+describe('voice dictation', () => {
+  function voice(props = {}, first = {}) {
+    let session
+    const startDictation = vi.fn(callbacks => (session = { ...callbacks, stop: vi.fn(), cancel: vi.fn(() => callbacks.onDone(null)) }))
+    const m = render({ dictationEnabled: true, deps: { startDictation }, ...props })
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 2, ...first })); flushSync()
+    return { ...m, startDictation, session: () => session, posts: () => m.fetchFn.calls.filter(call => call.method === 'POST') }
+  }
+  const agents = [['Pi', {}], ['Antigravity', { agent: 'agy', capabilities: { queue: false } }]]
+  it.each(agents)('finishes and sends directly to %s', async (label, first) => {
+    const m = voice({}, first)
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); m.session().onLevel(0.5); m.session().onPartial('Run the'); await flush()
+    expect(byLabel(m.target, 'Microphone level')).toBeTruthy()
+    expect(byLabel(m.target, 'Live transcript').textContent).toBe('Run the')
+    byLabel(m.target, 'Finish and send').click()
+    expect(m.session().stop).toHaveBeenCalled()
+    m.session().onDone({ text: 'Run the tests' }); await flush()
+    expect(m.posts()).toHaveLength(1)
+    expect(m.posts()[0].body).toMatchObject({ action: 'send', text: 'Run the tests' })
+    expect(byLabel(m.target, 'Voice dictation')).toBeNull()
+    expect(document.activeElement).toBe(byLabel(m.target, 'Message ' + label))
+  })
+  it('keeps words still being transcribed when another session is opened', async () => {
+    const localStorage = fakeStorage()
+    const leave = async text => {
+      const m = voice()
+      unmount(m.component); mounted = mounted.filter(item => item.component !== m.component)
+      const old = render({ dictationEnabled: true, deps: { localStorage, startDictation: callbacks => (old.session = { ...callbacks, stop: vi.fn(), cancel: vi.fn() }) } })
+      byLabel(old.target, 'Dictate message').click(); await flush()
+      old.session.onPhase('recording'); await flush()
+      byLabel(old.target, 'Finish and send').click()
+      unmount(old.component); mounted = mounted.filter(item => item.component !== old.component)
+      expect(old.session.cancel).not.toHaveBeenCalled()
+      return () => { old.session.onDone({ text }); return old.fetchFn.calls.filter(call => call.method === 'POST') }
+    }
+    // Nothing has the conversation open: the words wait in its draft.
+    const first = await leave('first words')
+    expect(first()).toHaveLength(0)
+    // It is open again by the time they come: they join its draft.
+    const second = await leave('second words')
+    const back = render({ deps: { localStorage } })
+    expect(byLabel(back.target, 'Message Pi').value).toBe('first words')
+    expect(second()).toHaveLength(0); await flush()
+    expect(byLabel(back.target, 'Message Pi').value).toBe('first words second words')
+  })
+  it('leaves Escape to a dialog opened over the recording', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    const dialog = document.createElement('div')
+    dialog.setAttribute('aria-modal', 'true'); document.body.append(dialog)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    expect(m.session().cancel).not.toHaveBeenCalled()
+  })
+  it('puts finished text in the draft without sending it', async () => {
+    const m = voice()
+    type(byLabel(m.target, 'Message Pi'), 'Please')
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    byLabel(m.target, 'Finish dictation').click()
+    m.session().onDone({ text: 'run the tests' }); await flush()
+    expect(byLabel(m.target, 'Message Pi').value).toBe('Please run the tests')
+    expect(m.posts()).toHaveLength(0)
+  })
+  it('neither sends nor adds text to a conversation that changed while recording', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    byLabel(m.target, 'Finish and send').click()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 3, session_id: 'pi-s2' })); await flush()
+    m.session().onDone({ text: 'for the old one' }); await flush()
+    expect(m.posts()).toHaveLength(0)
+    expect(byLabel(m.target, 'Message Pi').value).toBe('')
+    // The words are shown, not lost.
+    expect(m.target.querySelector('[role=alert]').textContent).toContain('for the old one')
+  })
+  it('cannot send directly to a busy Antigravity, but can still dictate', async () => {
+    const m = voice({}, { agent: 'agy', state: 'running', run_id: 'r1', capabilities: { queue: false } })
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    expect(byLabel(m.target, 'Finish and send').disabled).toBe(true)
+    expect(byLabel(m.target, 'Finish dictation').disabled).toBe(false)
+  })
+  it('cancels on Escape and shows errors', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })); await flush()
+    expect(m.session().cancel).toHaveBeenCalled()
+    expect(byLabel(m.target, 'Voice dictation')).toBeNull()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onDone({ error: 'No speech detected. Try again.' }); await flush()
+    expect(m.target.querySelector('[role=alert]').textContent).toContain('No speech detected')
+  })
+  it('offers no microphone when dictation is off or the chat is read-only', () => {
+    expect(byLabel(voice({ dictationEnabled: false }).target, 'Dictate message')).toBeNull()
+    expect(byLabel(voice({}, { read_only: true }).target, 'Dictate message')).toBeNull()
+  })
+})
+
 describe('Antigravity ChatView', () => {
   const capabilities={commands:true,questions:true,queue:true,queue_edit:true,models:true,thinking:false,history:true,images:true,text_attachments:true,runtime_updates:false}
   const catalog={...BINDING,agent_version:'Antigravity 1.6.0',commands:[{name:'mode',description:'Switch agent mode',native:true,source:'devx'}],models:[{provider:'agy',id:'gemini-4-neon-high',name:'Gemini 4 Neon (High)'}],thinking_levels:[]}

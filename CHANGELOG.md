@@ -76,6 +76,12 @@ breaking changes, which are always called out).
   reason, such as where the YAML is wrong, not only its last line. Long messages
   no longer push the session list out of the web sidebar.
 
+### Chat
+- Voice dictation in web Chat for Pi and Antigravity, and in the new session
+  box: a microphone, a live waveform and transcript, then send (or start)
+  directly or review the text first. Set `dictation_api_key` (an OpenAI key) to turn it on; see
+  [docs/pi-chat.md](docs/pi-chat.md#voice-dictation).
+
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated
   against Pi's available models before anything starts or is queued, and an

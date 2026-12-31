@@ -23,7 +23,8 @@ export default defineConfig({
     host: '0.0.0.0',
     allowedHosts: ['localhost', '127.0.0.1', '.localhost', ...extraAllowedHosts],
     proxy: {
-      '/api': backendOrigin,
+      // WebSocket support for voice dictation.
+      '/api': { target: backendOrigin, ws: true },
       // Proxy /terminal/* to the backend, with WebSocket support for ttyd.
       '/terminal': {
         target: backendOrigin,

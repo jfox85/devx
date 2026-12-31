@@ -26,13 +26,16 @@
   import TableScroll from './TableScroll.svelte'
   import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
-  import { createPiChatController } from './chatController.js'
+  import { browserStorage, createPiChatController } from './chatController.js'
+  import { createDraftStore } from './chatStorage.js'
   import { parseMarkdown, groupMessages, safeHref } from './chatMarkdown.js'
   import { prepareAttachment } from './chatAttachments.js'
   import { commandMatches, slashName, isCommandPrefix, commandDocumentation } from './chatCommands.js'
   import { formatMessageTime } from './chatTime.js'
   import { isDesktop } from '../desktopBridge.js'
   import { createInlineComposer } from './inlineComposer.js'
+  import DictationBar from './DictationBar.svelte'
+  import { dictationSupported, insertDictation, startDictation } from './dictation.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
   import ModelPicker from './ModelPicker.svelte'
@@ -61,6 +64,8 @@
   // (null when none), and the callback that opens it.
   export let nextSession = null
   export let onSendNext = () => {}
+  /** The server has a key for voice dictation. */
+  export let dictationEnabled = false
   $: nextLabel = nextSession ? `Send, then open ${nextSession.display_name || nextSession.name}` : ''
   let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false, libraryCloseNonce = 0
   let lastChatArtifactNonce = null
@@ -450,6 +455,60 @@
     autoGrow()
   }
 
+  // ---- voice dictation ----
+  const canDictate = !!deps.startDictation || dictationSupported()
+  let dictating = false, dictationSession = '', composerVisited = false
+  $: showMic = dictationEnabled && canDictate && !!snap && !snap.read_only && !!s.binding?.session_id
+  // What the controller's canSend asks, except for a draft: that is coming.
+  $: dictationCanSend = s.connected && !waiting && !!snap && !snap.read_only && (snap.state === 'idle' || !!flags.queue) && !s.busyReason && !s.tooLong && !s.pending && !s.controlPending && !preparing
+  function dictate() {
+    actionsOpen = false; commandsOpen = false; paletteHidden = true
+    if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null }
+    if (s.error) chat.dismissError()
+    dictationSession = s.binding.session_id
+    dictating = true
+  }
+  // The owner opened another session before the transcript came. Never send it
+  // unseen: put it in its own conversation's draft, through the chat that has
+  // that conversation open by now, if any.
+  const DICTATED_EVENT = 'devx:dictated'
+  function keepDictation(text) {
+    const detail = { sessionId: dictationSession, text }
+    if (!window.dispatchEvent(new CustomEvent(DICTATED_EVENT, { detail, cancelable: true }))) return
+    const drafts = createDraftStore({ storage: deps.localStorage ?? browserStorage('localStorage') })
+    drafts.set(dictationSession, insertDictation(drafts.get(dictationSession), text).value)
+    drafts.flush()
+  }
+  function handleDictated(event) {
+    if (disposed || event.defaultPrevented || $chat.binding?.session_id !== event.detail?.sessionId) return
+    event.preventDefault()
+    chat.setDraft(insertDictation($chat.draft, event.detail.text).value)
+    tick().then(autoGrow)
+  }
+  async function finishDictation(result, send) {
+    if (disposed) { if (result?.text) keepDictation(result.text); return }
+    dictating = false
+    if (result?.error) chat.showError(result.error)
+    if (result?.text && $chat.binding?.session_id !== dictationSession) {
+      // Never put it in, or send it to, another conversation; never lose it.
+      chat.showError('The conversation changed while you were dictating, so this was not added: ' + result.text)
+    } else if (result?.text) {
+      // An editor nobody has opened has its caret at the start: append there.
+      const draft = $chat.draft
+      const next = composerVisited ? insertDictation(draft, result.text, inputEl.selectionStart, inputEl.selectionEnd) : insertDictation(draft, result.text)
+      chat.setDraft(next.value)
+      await tick()
+      autoGrow()
+      inputEl?.setSelectionRange(next.caret, next.caret)
+      // Anything that blocks sending leaves the text in the box.
+      if (send && $chat.canSend && !preparing) submit()
+    }
+    await tick()
+    // On a phone, focusing would raise the keyboard over the text to review.
+    const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+    if (!coarse) inputEl?.focus()
+  }
+
   function atPromptHistoryEdge(element,older){return !!element.isAtVisualEdge?.(older?'older':'newer')}
 
   function handleKeydown(e) {
@@ -796,7 +855,7 @@
   })
 </script>
 
-<svelte:window on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
+<svelte:window on:devx:dictated={handleDictated} on:keydown={event=>{if(searchOpen && !event.defaultPrevented && event.key==='Escape'){event.preventDefault();closeSearch()}}} />
 
 {#snippet artifactCard(artifact)}
   <button type="button" class="chat-artifact-card" title={artifactHref(artifact.linkURL || artifact.url)} aria-label={'View artifact: '+artifact.title} on:click={()=>openChatArtifact(artifact)}>
@@ -1309,21 +1368,25 @@
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
-  {#if queueInsteadOfStop}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400 shrink-0">While working</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300 disabled:opacity-40" disabled={!s.canStop} on:click={()=>chat.stop()}>{s.stopping?'Stopping…':'Stop'}</button></div>{/if}
+  {#if queueInsteadOfStop || (dictating && running && flags.queue)}<div class="shrink-0 flex items-center gap-2 px-4 text-[13px]"><label for="pi-delivery" class="text-gray-400 shrink-0">While working</label><select id="pi-delivery" aria-label="Message delivery" value={s.delivery} on:change={event=>chat.setDelivery(event.currentTarget.value)} class="min-h-[44px] min-w-0 bg-transparent flex-1"><option value="followUp">Queue follow-up</option><option value="steer">Redirect now</option></select><button type="button" class="min-h-[44px] px-2 text-red-300 disabled:opacity-40" disabled={!s.canStop} on:click={()=>chat.stop()}>{s.stopping?'Stopping…':'Stop'}</button></div>{/if}
 
   <!-- Composer -->
   <form
     class="shrink-0 bg-[#0a0e1a] px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     on:submit|preventDefault={() => submit()}
   >
-    <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing}>
+    <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing} class:composer-voice={showMic} class:composer-dictating={dictating}>
+      {#if dictating}<DictationBar keepOnClose start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
       <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
-      <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
+      <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} on:focusin={()=>composerVisited=true} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}
         <section bind:this={composerLinkElement} role="dialog" aria-modal="false" aria-label="Link options" tabindex="-1" on:keydown={composerLinkKeydown} class="absolute left-0 right-0 bottom-full z-40 mb-2 p-2 rounded-xl border border-white/10 bg-[#1c2638] shadow-xl">
           <p class="px-2 py-1 text-[12px] text-gray-400 break-all max-h-20 overflow-auto">{composerLink.raw}</p>
           <div class="grid grid-cols-2 gap-1"><a href={composerLink.href} target="_blank" rel="noopener noreferrer" class="min-h-[44px] flex items-center justify-center rounded-lg text-[13px] hover:bg-white/5">Open link</a><button type="button" class="min-h-[44px] rounded-lg text-[13px] hover:bg-white/5" disabled={!!snap?.read_only} on:click={editComposerLink}>Edit URL</button><button type="button" class="min-h-[44px] rounded-lg text-[13px] hover:bg-white/5" on:click={()=>copyCode('composer-link',composerLink.raw)}>{copiedKey==='composer-link'?'Copied':'Copy URL'}</button><button type="button" class="min-h-[44px] rounded-lg text-[13px] text-red-300 hover:bg-white/5" disabled={!!snap?.read_only} on:click={removeComposerLink}>Remove link</button></div>
         </section>
+      {/if}
+      {#if showMic}
+        <button type="button" aria-label="Dictate message" title="Dictate message (audio is sent to OpenAI)" class="composer-mic composer-control" on:click={dictate}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg></span></button>
       {/if}
       {#if showStop && !queueInsteadOfStop}
         <button type="button" on:click={() => chat.stop()} disabled={!s.canStop} aria-label={s.stopping?'Stopping…':'Stop'} title={s.stopping?'Stopping…':'Stop'} class="composer-action composer-control composer-stop">
@@ -1341,7 +1404,7 @@
         <button type="button" on:click={() => undeliveredWarning = false} aria-label="dismiss may-already-have-been-sent warning" class="shrink-0 min-h-[44px] sm:min-h-0 px-2 text-amber-500 hover:text-amber-200">×</button>
       </div>
     {/if}
-    {#if nextSession && s.canSend && !preparing && !queueInsteadOfStop}
+    {#if nextSession && s.canSend && !preparing && !queueInsteadOfStop && !dictating}
       <div class="max-w-[44rem] mx-auto flex justify-end pt-1.5">
         <button type="button" on:click={() => submit(true)} aria-label={nextLabel} title={`${nextLabel} (Alt+Enter)`}
           class="min-h-[44px] sm:min-h-0 max-w-full truncate px-3 sm:py-1 rounded-full border border-amber-500/30 text-[12px] text-amber-200 hover:text-amber-50 hover:border-amber-400/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">Send + next: {nextSession.display_name || nextSession.name}</button>
@@ -1472,6 +1535,13 @@
   .composer-shell { display:grid; grid-template-columns:44px minmax(0,1fr) 44px; grid-template-areas:"add editor action"; align-items:end; column-gap:4px; padding:4px 6px; }
   .composer-shell :global(.inline-composer) { grid-area:editor; width:100%; }
   .composer-shell.composer-filled { grid-template-areas:"editor editor editor" "add . action"; }
+  .composer-shell.composer-voice { grid-template-columns:44px minmax(0,1fr) 44px 44px; grid-template-areas:"add editor mic action"; }
+  .composer-shell.composer-voice.composer-filled { grid-template-areas:"editor editor editor editor" "add . mic action"; }
+  .composer-shell.composer-dictating { display:block; }
+  /* The editor stays mounted, so its caret and undo history survive. */
+  .composer-dictating > .composer-control, .composer-dictating > :global(.inline-composer) { display:none; }
+  .composer-mic { grid-area:mic; color:#d1d5db; }
+  .composer-mic:hover .composer-control-face { background:rgb(255 255 255 / .06); }
   .composer-filled :global(.inline-composer) { min-height:32px; padding:6px 8px 2px; max-height:min(200px,32dvh); }
   .composer-filled :global(.inline-composer:has(> p:only-child > br:only-child)::before) { inset-inline:8px; top:6px; }
   .composer-control { width:44px; height:44px; display:flex; align-items:center; justify-content:center; border-radius:50%; }

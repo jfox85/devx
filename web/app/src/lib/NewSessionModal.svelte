@@ -10,6 +10,8 @@
   import ModelPicker from './chat/ModelPicker.svelte'
   import EffortSelect from './chat/EffortSelect.svelte'
   import { effortLabel, fitEffort } from './chat/effort.js'
+  import DictationBar from './chat/DictationBar.svelte'
+  import { dictationSupported, insertDictation } from './chat/dictation.js'
   import { modelFromRef } from './chat/modelDisplayName.js'
   import { providerLabel } from './chat/providerNames.js'
   import { providerLogo } from './chat/providerLogos.js'
@@ -432,6 +434,37 @@
     chooseProject(project)
   }
 
+  // Voice dictation into the prompt. The bar takes the place of the box's
+  // buttons, and of an empty prompt, without changing the box's height.
+  // A managed start never loads the settings, so it has no microphone.
+  let dictationEnabled = false
+  let dictating = false
+  let dictationHeight = 0
+  let promptBox
+  $: showMic = dictationEnabled && dictationSupported()
+  function dictate() {
+    error = ''
+    addOpen = false
+    dictationHeight = promptBox.offsetHeight
+    dictating = true
+  }
+  async function finishDictation(result, start) {
+    dictating = false
+    if (!promptEl) return
+    if (result?.error) error = result.error
+    if (result?.text) {
+      const next = insertDictation(prompt, result.text, promptEl.selectionStart, promptEl.selectionEnd)
+      prompt = next.value
+      // The project can follow from the new words, so let that settle first.
+      await tick()
+      promptEl?.setSelectionRange(next.caret, next.caret)
+      if (start && !loading && !preparing) handleSubmit(true)
+    }
+    await tick()
+    // On a phone, focusing would raise the keyboard over the text to review.
+    if (!window.matchMedia?.('(pointer: coarse)').matches) promptEl?.focus()
+  }
+
   onMount(async () => {
     // Explicitly focus the prompt — autofocus alone fails when an iframe held focus.
     // Retry after layout because desktop Wails/ttyd can reclaim focus briefly.
@@ -453,6 +486,7 @@
       defaultTarget = settings.default_session_target || 'host'
       agents = settings.agents || []
       defaultAgent = settings.default_agent || 'pi'
+      dictationEnabled = !!settings.dictation_enabled
     } catch { /* settings are optional; keep fallback */ }
     try {
       const projectData = await listProjects()
@@ -485,7 +519,7 @@
   // shows the session starting. open=false leaves it running in the background.
   // With only a branch name it creates an empty session, as before.
   async function handleSubmit(open = true) {
-    if (loading || preparing || createdID && error) return
+    if (loading || preparing || dictating || createdID && error) return
     const text = prompt.trim()
     const branch = name.trim()
     if (!text && files.length) {
@@ -576,6 +610,8 @@
   }
   function handleModalKeydown(e) {
     if (e.key === 'Escape') {
+      // While recording, Escape is the dictation bar's: it discards only that.
+      if (dictating) return
       if (addOpen) closeAdd()
       else dismiss()
       return
@@ -634,13 +670,15 @@
         <label for="session-prompt" class="block text-gray-200 text-lg font-sans font-semibold mb-2">
           {initial.handoff ? initial.title : 'What do you want to work on?'}
         </label>
-        <div class="bg-[#101a29] border border-[#34435b] focus-within:border-cyan-600 rounded-lg transition-colors">
+        <div bind:this={promptBox} style:min-height={dictating ? dictationHeight + 'px' : null} class="flex flex-col bg-[#101a29] border {dictating ? 'border-cyan-600' : 'border-[#34435b]'} focus-within:border-cyan-600 rounded-lg transition-colors">
           <textarea
             id="session-prompt"
             bind:this={promptEl}
             bind:value={prompt}
             on:keydown={onPromptKeydown}
             rows={initial.handoff ? 12 : 5}
+            readonly={dictating}
+            class:hidden={dictating && !hasPrompt}
             aria-describedby="session-prompt-hint"
             placeholder="Describe a task, a bug, or a question…"
             class="
@@ -649,7 +687,9 @@
               outline-none placeholder-gray-500 resize-y min-h-28
             "
           ></textarea>
-          {#if !managedStart}
+          {#if dictating}
+          <div class="flex-1 flex px-1.5 pt-1.5 pb-1 font-sans"><DictationBar onDone={finishDictation} sendLabel="start" canSend={!preparing && !loading} /></div>
+          {:else if !managedStart}
           <div class="flex items-center gap-1 px-1 pb-1">
             <button
               type="button"
@@ -669,6 +709,17 @@
               </div>
             {/if}
             <span role="status" class="text-gray-500 text-[11px] font-sans">{preparing ? 'Reading files…' : ''}</span>
+            {#if showMic}
+              <button
+                type="button"
+                id="session-dictate"
+                aria-label="Dictate prompt"
+                title="Dictate prompt (audio is sent to OpenAI)"
+                disabled={loading}
+                on:click={dictate}
+                class="ml-auto shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 disabled:opacity-40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+              ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class="w-5 h-5"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg></button>
+            {/if}
           </div>
           {/if}
         </div>
@@ -970,7 +1021,7 @@
         {#if !prepared}
         <button
           type="button"
-          disabled={loading || preparing > 0 || !hasPrompt}
+          disabled={loading || preparing > 0 || dictating || !hasPrompt}
           title="Start it and stay where you are (Cmd/Ctrl+Enter)"
           on:click={() => handleSubmit(false)}
           class="flex-1 border border-[#2d3c51] hover:border-[#405572] text-gray-300 hover:text-white py-2 min-h-11 lg:min-h-0 text-xs font-mono transition-colors disabled:opacity-40 rounded-md"
@@ -978,7 +1029,7 @@
         {/if}
         <button
           type="submit"
-          disabled={loading || preparing > 0}
+          disabled={loading || preparing > 0 || dictating}
           class="flex-1 bg-cyan-400 hover:bg-cyan-300 text-[#06222b] py-2 min-h-11 lg:min-h-0 text-xs font-mono font-bold transition-colors disabled:opacity-40 rounded-md"
         >{loading ? 'starting...' : prepared ? 'confirm start' : boat && hasPrompt ? (workers[worker]?.fresh ? 'start Boat VM and send' : 'start on Boat and send') : workers[worker]?.fresh ? 'create Boat VM' : emptySession ? 'create empty session' : managedStart ? 'review startup' : 'start'}</button>
         {/if}
