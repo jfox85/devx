@@ -74,18 +74,21 @@ for (const width of [320, 412]) test(`one tap opens and closes the artifacts pan
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
 })
 
-const listed = [{ id: 'shot', title: 'Header options', type: 'log', file: 'options.txt', path: '.artifacts/options.txt', url: '/sessions/chat-test/artifacts/options.txt', created: '2026-12-25T08:24:00Z', agent: 'pi' }]
+const listed = ['notes', 'shot'].map((id, i) => ({ id, title: ['Newest notes', 'Header options'][i], type: 'log', file: id + '.txt', path: `.artifacts/${id}.txt`, url: `/sessions/chat-test/artifacts/${id}.txt`, created: `2026-12-25T08:2${4 - i}:00Z`, agent: 'pi' }))
+const historyEntry = page => page.evaluate(() => history.state?.devxModal ?? null)
+// What the list reports once an artifact is registered with focus.
+const focusShot = page => page.route('**/api/sessions', route => route.fulfill({ json: { sessions: [{ name: 'chat-test', display_name: 'Chat test', project_alias: 'devx', branch: 'main', target_type: 'host', status: { priority: 5, color: 'green', badges: [] }, stale: {}, ports: {}, routes: {}, focused_artifact_id: 'shot', unseen_artifact_count: 1 }], stale_summary: { total: 1 } } }))
 async function startWithArtifacts(page) {
   await start(page, convo, 'Claude Opus 5.5')
   await page.route('**/api/artifacts?*', route => route.fulfill({ json: { artifacts: listed } }))
   await page.route('**/sessions/chat-test/artifacts/**', route => route.fulfill({ contentType: 'text/plain', body: 'Three options' }))
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await expect(page.locator('summary').filter({ hasText: 'Artifacts · 1' })).toBeVisible({ timeout: 10000 })
+  await expect(page.locator('summary').filter({ hasText: 'Artifacts · 2' })).toBeVisible({ timeout: 10000 })
   return {
-    toggle: page.getByRole('group', { name: 'Session header' }).getByRole('button', { name: 'Artifacts', exact: true }),
+    toggle: page.getByRole('group', { name: 'Session header' }).getByRole('button', { name: /^Artifacts/ }),
     panel: page.getByRole('application', { name: 'artifacts panel' }),
     draft: page.getByRole('combobox', { name: 'Message Pi', exact: true }),
-    browse: page.getByRole('button', { name: 'Browse 1 artifacts', exact: true }),
+    browse: page.getByRole('button', { name: 'Browse 2 artifacts', exact: true }),
   }
 }
 
@@ -103,7 +106,7 @@ test('phone artifacts panel covers the chat, keeps the draft and gives way when 
   await panel.getByRole('button', { name: '[insert]' }).click()
   await expect(panel).toHaveCount(0)
   await expect(draft).toBeFocused()
-  await expect.poll(() => draft.evaluate(el => el.value)).toBe('Look at .artifacts/options.txt ')
+  await expect.poll(() => draft.evaluate(el => el.value)).toBe('Look at .artifacts/notes.txt ')
   // Choosing a view closes the panel too.
   await toggle.click()
   await expect(panel).toBeVisible()
@@ -112,10 +115,88 @@ test('phone artifacts panel covers the chat, keeps the draft and gives way when 
   await expect(page.getByTitle('Terminal — chat-test')).toBeVisible()
 })
 
+test('Back, the panel\'s own close button and Escape in the menu all lead back to the chat', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { toggle, panel, draft } = await startWithArtifacts(page)
+  await toggle.click()
+  await expect(panel).toBeVisible()
+  await expect.poll(() => historyEntry(page)).toBe('artifact-panel')
+  // Back closes the fullscreen viewer first, then the panel, and stays here.
+  await panel.getByRole('button', { name: '[view]' }).click()
+  const viewer = page.getByRole('dialog', { name: 'artifact viewer' })
+  await expect(viewer).toBeVisible()
+  expect(await draft.evaluate(el => !!el.closest('[inert]'))).toBe(true)
+  await page.goBack()
+  await expect(viewer).toHaveCount(0)
+  await expect(panel).toBeVisible()
+  await page.goBack()
+  await expect(panel).toHaveCount(0)
+  await expect(draft).toBeVisible()
+  await toggle.click()
+  await panel.getByRole('button', { name: 'Close artifacts' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(toggle).toBeFocused()
+  await expect.poll(() => historyEntry(page)).toBeNull()
+  const menuButton = page.getByRole('button', { name: 'Session actions' })
+  await menuButton.click()
+  await expect(page.getByRole('menuitem', { name: 'Pin session' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('menuitem', { name: 'Rename session' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await expect(menuButton).toBeFocused()
+})
+
+test('an open panel splits the view when the window grows, and leaves no Back entry', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { toggle, panel, draft } = await startWithArtifacts(page)
+  await toggle.click()
+  await expect.poll(() => historyEntry(page)).toBe('artifact-panel')
+  await page.setViewportSize({ width: 1280, height: 844 })
+  await expect.poll(async () => (await panel.boundingBox()).width).toBeLessThan(600)
+  await expect.poll(() => historyEntry(page)).toBeNull()
+  expect(await draft.evaluate(el => !!el.closest('[inert]'))).toBe(false)
+})
+
+test('a session opened with a focused artifact shows it on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { panel } = await startWithArtifacts(page)
+  await focusShot(page)
+  await page.reload()
+  await page.getByRole('button', { name: /^Chat test/ }).click()
+  await expect(panel.getByRole('button', { name: 'Select Header options' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('an image attached over the panel lands in the visible chat', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { toggle, panel } = await startWithArtifacts(page)
+  await toggle.click()
+  await expect(panel).toBeVisible()
+  await page.getByRole('button', { name: 'Session actions' }).click()
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('menuitem', { name: 'Attach image' }).click()
+  await (await chooser).setFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64') })
+  await expect(panel).toHaveCount(0)
+  await expect(page.getByLabel('Attachments', { exact: true })).toBeVisible()
+})
+
+test('a panel that cannot load says so and can be closed', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/artifacts/ArtifactPane.svelte*', route => route.abort())
+  const { toggle, draft } = await startWithArtifacts(page)
+  await toggle.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Could not load artifacts' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
+  await toggle.click()
+  await expect(page.getByText('Could not load artifacts')).toHaveCount(0)
+  await draft.fill('Still usable')
+})
+
 for (const [width, opens] of [[390, false], [1280, true]]) test(`a new artifact ${opens ? 'opens the panel' : 'does not cover the chat'} ${width}`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 })
   const { toggle, panel, draft, browse } = await startWithArtifacts(page)
   await draft.fill('Half a thought')
+  await focusShot(page)
   await page.evaluate(() => window.streams.forEach(s => s.listeners.artifact?.({ data: JSON.stringify({ session: 'chat-test', artifact_id: 'shot', title: 'Header options', focus: true }) })))
   if (opens) {
     await expect(panel).toBeVisible()
@@ -125,7 +206,9 @@ for (const [width, opens] of [[390, false], [1280, true]]) test(`a new artifact 
     await page.waitForTimeout(1200)
     await expect(panel).toHaveCount(0)
     await expect(draft).toBeVisible()
+    await expect(toggle).toHaveAccessibleName('Artifacts, 1 new')
     await toggle.click()
+    await expect(toggle).toHaveAccessibleName('Artifacts')
     await expect(panel.getByRole('button', { name: 'Select Header options' })).toHaveAttribute('aria-pressed', 'true')
     await toggle.click()
   }

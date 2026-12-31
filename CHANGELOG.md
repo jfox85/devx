@@ -91,6 +91,7 @@ breaking changes, which are always called out).
 - On phones the artifacts panel fills the space under the title row instead of
   half the width, so "Change split" is gone from the phone menu. A new artifact
   no longer opens the panel by itself there; it would cover what you are doing.
+  Back closes the panel.
 
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated

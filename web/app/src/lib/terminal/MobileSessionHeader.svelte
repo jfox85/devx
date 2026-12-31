@@ -35,6 +35,7 @@
   let saving = false
   let error = ''
   let titleEl
+  let artifactsEl
 
   const views = [
     { id: 'chat', label: 'Chat' },
@@ -44,6 +45,11 @@
   $: title = session.display_name || session.name
   // Another session opened meanwhile: never apply this edit to that one.
   $: if (editing && editing !== session.name) { editing = null; error = '' }
+
+  // After the panel closes from inside, which drops focus with it.
+  export function focusArtifactsButton() {
+    if (!document.activeElement || document.activeElement === document.body) artifactsEl?.focus()
+  }
 
   // Also called by the actions menu's Rename item.
   export function startRename() {
@@ -130,7 +136,7 @@
         type="button"
         bind:this={titleEl}
         on:click={startRename}
-        aria-label={`Rename ${title}`}
+        aria-label={`Rename ${title}${workerID ? ` on ${workerID}` : ''}`}
         title="rename session"
         class="flex flex-1 min-w-0 h-11 flex-col justify-center text-left leading-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
       >
@@ -169,12 +175,13 @@
       {#if onToggleArtifacts}
       <button
         type="button"
+        bind:this={artifactsEl}
         on:click={onToggleArtifacts}
-        aria-label="Artifacts"
+        aria-label={unseenArtifacts > 0 && !artifactsOpen ? `Artifacts, ${unseenArtifacts} new` : 'Artifacts'}
         aria-expanded={artifactsOpen}
         title={artifactsOpen ? 'close artifacts' : 'open artifacts'}
         class="relative grid place-items-center w-11 h-11 shrink-0 {artifactsOpen ? 'text-cyan-300' : 'text-gray-400 hover:text-cyan-300'}"
-      ><SidebarIcon name="panel" size={18} />{#if unseenArtifacts > 0 && !artifactsOpen}<span class="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-cyan-400" aria-hidden="true"></span><span class="sr-only">{unseenArtifacts} new</span>{/if}</button>
+      ><span class="grid place-items-center w-9 h-9 rounded-[10px] {artifactsOpen ? 'bg-cyan-400/15' : ''}"><SidebarIcon name="panel" size={18} /></span>{#if unseenArtifacts > 0 && !artifactsOpen}<span class="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-cyan-400" aria-hidden="true"></span>{/if}</button>
       {/if}
       <slot name="actions" />
     </div>

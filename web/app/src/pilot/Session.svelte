@@ -223,7 +223,7 @@
 <MobileSessionHeader session={header} {workerID} readOnly={!meta.editable} {pinPending} onTogglePin={togglePin} onStatus={meta.editable?toggleStatus:null} rename={(_,value)=>changeSession('~'+id,'rename',value||'')} onBack={()=>location.hash='#sessions'}/>
 <SessionTopbar session={header} {workerID} readOnly={!meta.editable} {pinPending} onTogglePin={togglePin} {statusOpen} onToggleStatus={toggleStatus}/>
 {#if statusOpen}<SessionStatusPanel session={header} onClose={()=>statusOpen=false}/>{/if}
-<div class="flex items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-11 lg:h-9">
+<div class="flex items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-[45px] lg:h-9">
   {#if !busy && !fault && windows.length}
     <WindowTabs windows={windows.map(w=>({...w,active:w.index===selected}))} chatActive={!!initial && !terminal} {switchWindow}/>
   {:else}

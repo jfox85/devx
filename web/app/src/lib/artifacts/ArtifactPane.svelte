@@ -503,9 +503,8 @@
         </div>
       {/if}
     </div>
-    {#if readOnlyList}
-      <button class="lg:hidden text-cyan-300 min-h-11 min-w-11" aria-label="Close artifacts" on:click={onClose}>✕</button>
-    {:else}
+    <button class="lg:hidden text-cyan-300 min-h-11 min-w-11" aria-label="Close artifacts" on:click={onClose}>✕</button>
+    {#if !readOnlyList}
       <input bind:this={fileInput} class="hidden" type="file" multiple on:change={(e) => { handleFiles(e.target.files); e.target.value = '' }} />
     {/if}
   </div>

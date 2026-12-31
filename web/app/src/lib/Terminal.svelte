@@ -25,6 +25,7 @@
   let ArtifactSearchOverlayComp = null
   let chatViewPromise, artifactPanePromise, promptComposerPromise, paneViewerPromise, artifactSearchPromise
   let chatLoadError = false
+  let artifactLoadError = false
   function ensureChatView() {
     if (ChatViewComp) return Promise.resolve()
     if (!chatViewPromise) {
@@ -37,7 +38,8 @@
   }
   function ensureArtifactPane() {
     if (!ArtifactPaneComp && !artifactPanePromise) {
-      artifactPanePromise = import('./artifacts/ArtifactPane.svelte').then(m => { ArtifactPaneComp = m.default }).catch(() => { artifactPanePromise = null })
+      artifactLoadError = false
+      artifactPanePromise = import('./artifacts/ArtifactPane.svelte').then(m => { ArtifactPaneComp = m.default }).catch(() => { artifactPanePromise = null; artifactLoadError = true })
     }
   }
   function ensurePromptComposer() {
@@ -213,10 +215,11 @@
   const handleWideChange = () => { phone = !wideQuery.matches }
   $: terminalIsVisible = !artifactPaneOpen || splitMode !== 'artifacts' || phone
   $: artifactsIsVisible = artifactPaneOpen && splitMode !== 'terminal'
-  // Takes the covered view out of reach of focus and taps. Not while a
-  // fullscreen viewer is open: it can belong to that view. Nor before the panel
-  // has loaded: nothing covers the view yet.
-  $: viewCovered = phone && artifactsIsVisible && !!ArtifactPaneComp && !artifactViewerOpen
+  // Takes the covered view out of reach of focus and taps. Not while Chat's own
+  // fullscreen viewer is open: that is part of the covered view.
+  let chatViewerOpen = false
+  $: viewCovered = phone && artifactsIsVisible && !chatViewerOpen
+  $: syncPanelHistory(phone && artifactsIsVisible)
   $: terminalPaneCSS = !artifactsIsVisible || phone ? 'flex: 1 1 0;' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
   $: artifactPaneCSS = phone ? '' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
   $: filteredArtifactSearchItems = artifactSearchItems.filter(a => {
@@ -285,10 +288,14 @@
   // so the reactive block can detect the transition — Svelte reactive statements
   // don't receive the old value, so we track it manually.
   let currentSession = session.name
+  // The focused artifact the session was opened with. On a phone only this one
+  // may open the panel by itself; later ones would cover what is being done.
+  let focusedAtOpen = session.focused_artifact_id || null
   $: if (session.name !== currentSession) {
     // Save outgoing session's layout chrome so switching back restores it.
     setSessionChrome(currentSession, { splitMode, artifactPaneOpen, selectedArtifactID })
     currentSession = session.name
+    focusedAtOpen = session.focused_artifact_id || null
     windows = []
     piDiscoveryController?.abort()
     piDiscoveryGeneration++
@@ -309,7 +316,8 @@
     actionsMenuOpen = false
     moreMenuOpen = false
     statusPanelOpen = false
-    modalStack = []
+    // syncPanelHistory drops the panel's entry if this session has it closed.
+    modalStack = modalStack.filter(type => type === 'artifact-panel')
     artifactSearchOpen = false
     artifactQuery = ''
     artifactSearchItems = []
@@ -415,6 +423,7 @@
     focusedArtifactTimer = setTimeout(() => {
       if (focusedArtifactDismissed || !session?.focused_artifact_id) return
       selectedArtifactID = id
+      if (phone && id !== focusedAtOpen) { focusedArtifactDismissed = true; return }
       artifactPaneOpen = true
     }, 700)
   }
@@ -468,7 +477,7 @@
   // This is same-origin (ttyd is served by the same server) so contentDocument
   // access is allowed.
   function focusTerminal() {
-    if (chatActive || piDiscoveryPending) return
+    if (chatActive || piDiscoveryPending || viewCovered) return
     // Never yank focus into the frame while the user is somewhere else that
     // owns keyboard input: the docked mobile composer (THE input on touch),
     // or any open modal dialog (usage details, history sheet, session
@@ -701,7 +710,7 @@
   }
 
   function handleKeyboardProxyKeydown(e) {
-    if (chatActive || piDiscoveryPending) return
+    if (chatActive || piDiscoveryPending || viewCovered) return
     if (composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
     if (handleTerminalAppShortcut(e)) return
     if (e.metaKey) return
@@ -720,7 +729,7 @@
     const text = keyboardProxyValue
     const sessionName = session.name
     keyboardProxyValue = ''
-    if (!text || composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
+    if (!text || viewCovered || composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
     bufferKeyboardProxyText(sessionName, text)
   }
 
@@ -735,7 +744,7 @@
 
   function handleKeyboardProxyPaste(e) {
     if (filesClaimed()) return // a dialog that takes files gets it on window
-    if (chatActive || piDiscoveryPending) return
+    if (chatActive || piDiscoveryPending || viewCovered) return
     if (composerOpen || artifactSearchOpen || paneViewerOpen || artifactFullScreen || artifactViewerOpen) return
     const items = e.clipboardData?.items || []
     for (const item of items) {
@@ -771,16 +780,42 @@
   }
 
   function popModalHistory(type) {
-    const top = modalStack[modalStack.length - 1]
-    modalStack = modalStack.filter((_, i) => i !== modalStack.length - 1)
-    if (top === type && history.state?.devxModal === type) {
+    // Only its own entry: a viewer torn down on a session switch reports its
+    // close a second time, when the panel's entry is on top.
+    if (modalStack[modalStack.length - 1] !== type) return
+    modalStack = modalStack.slice(0, -1)
+    if (history.state?.devxModal === type) {
       try {
         suppressNextPopState = true
+        historySettled = new Promise(resolve => { settleHistory = resolve })
         history.back()
       } catch {
         suppressNextPopState = false
+        settleHistory()
       }
     }
+  }
+
+  // On phones the artifacts panel covers the view, so Back closes it. It opens
+  // and closes from many places, some of which also pop another entry, and
+  // history.back() finishes later: wait for that, then match what is on screen.
+  let historySettled = Promise.resolve()
+  let settleHistory = () => {}
+  let destroyed = false
+  async function syncPanelHistory() {
+    await tick()
+    while (suppressNextPopState) await historySettled
+    if (destroyed) return
+    const shown = phone && artifactsIsVisible
+    if (shown === modalStack.includes('artifact-panel')) return
+    if (shown) pushModalHistory('artifact-panel')
+    // Under another entry it stays until Back reaches it, and then does nothing.
+    else if (modalStack[modalStack.length - 1] === 'artifact-panel') popModalHistory('artifact-panel')
+  }
+
+  function handleChatViewerOpened() {
+    chatViewerOpen = true
+    handleArtifactViewerOpened()
   }
 
   function handleArtifactViewerOpened() {
@@ -791,6 +826,7 @@
   function handleArtifactViewerClosed() {
     if (!artifactViewerOpen) return
     artifactViewerOpen = false
+    chatViewerOpen = false
     popModalHistory('artifact-viewer')
   }
 
@@ -869,6 +905,7 @@
   function handlePopState() {
     if (suppressNextPopState) {
       suppressNextPopState = false
+      settleHistory()
       return
     }
     const type = modalStack[modalStack.length - 1]
@@ -877,8 +914,13 @@
       closePaneViewer(false)
       return
     }
+    if (type === 'artifact-panel') {
+      if (phone && artifactsIsVisible) closeArtifacts()
+      return
+    }
     if (type === 'artifact-viewer') {
       artifactViewerOpen = false
+      chatViewerOpen = false
       artifactPaneComponent?.closeViewer?.()
       chatComponent?.closeViewer?.()
       return
@@ -1398,13 +1440,21 @@
     toastError = null
   }
 
-  async function closeArtifacts() {
+  async function closeArtifacts({ focus = true } = {}) {
     const wasFullScreen = artifactFullScreen
+    const covered = phone && artifactsIsVisible
     focusedArtifactDismissed = true
     artifactPaneOpen = false
     artifactFullScreen = false
     selectedArtifactID = null
     if (wasFullScreen) popModalHistory('artifact-fullscreen')
+    if (covered) {
+      // Focusing the terminal would bring up the on-screen keyboard.
+      clearArtifactFocus(session.name).catch(() => {})
+      await tick()
+      if (focus) mobileHeader?.focusArtifactsButton()
+      return
+    }
     try { await clearArtifactFocus(session.name) } catch { /* ignore */ }
     await tick()
     focusTerminal()
@@ -1514,8 +1564,7 @@
     closeArtifactSearch(true, { focus: false })
     if (phone && artifactsIsVisible) {
       // Show the message box the path goes into.
-      closeArtifacts()
-      await tick()
+      await closeArtifacts({ focus: false })
     }
     const sentToPane = await insertPathText(path + ' ')
     if (sentToPane) focusTerminal()
@@ -1588,11 +1637,14 @@
     }
   }
 
-  function handleFileInput(e) {
+  async function handleFileInput(e) {
     const files = Array.from(e.target.files || [])
-    if (files.length) processImageFiles(files)
     // Reset so the same file(s) can be selected again
     e.target.value = ''
+    if (!files.length) return
+    // Phone: show the message box the image goes into.
+    if (phone && artifactsIsVisible) await closeArtifacts({ focus: false })
+    processImageFiles(files)
   }
 
   // Drag-and-drop handlers on the outer div (not the iframe).
@@ -1683,6 +1735,9 @@
     window.addEventListener('message', handleTerminalMessage)
   })
   onDestroy(() => {
+    destroyed = true
+    // Leaving with the panel open: do not leave a Back press that does nothing.
+    if (!suppressNextPopState && modalStack[modalStack.length - 1] === 'artifact-panel' && history.state?.devxModal === 'artifact-panel') history.back()
     window.removeEventListener(UNDELIVERED_PROMPT_EVENT, handleUndeliveredPrompt)
     clearInterval(windowPollTimer)
     piDiscoveryController?.abort()
@@ -1811,7 +1866,7 @@
 
   <!-- Window bar: tmux window tabs + labeled workspace actions. On phones Chat's
        own toolbar takes this row's place. -->
-  <div inert={viewCovered} class="{chatActive ? 'hidden lg:flex' : 'flex'} items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-11 lg:h-9">
+  <div inert={viewCovered} class="{chatActive ? 'hidden lg:flex' : 'flex'} items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-[45px] lg:h-9">
     {#if windows.length > 0}
       <WindowTabs {windows} {chatActive} {switchWindow} />
     {:else}
@@ -1865,15 +1920,15 @@
       </div>
     </div>
 
-    <input
-      bind:this={fileInputEl}
-      type="file"
-      accept="image/png,image/jpeg,image/gif,image/webp"
-      multiple
-      class="hidden"
-      on:change={handleFileInput}
-    />
   </div>
+  <input
+    bind:this={fileInputEl}
+    type="file"
+    accept="image/png,image/jpeg,image/gif,image/webp"
+    multiple
+    class="hidden"
+    on:change={handleFileInput}
+  />
 
   <div class="flex-1 min-h-0 flex {splitMode === 'horizontal' ? 'flex-col' : 'flex-row'}">
     {#if terminalIsVisible}
@@ -1892,7 +1947,7 @@
         {#if chatActive}
           {#if ChatViewComp}
             {#key session.name + ':' + piWindow + ':' + piChat.binding.instance}
-              <svelte:component this={ChatViewComp} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {dictationEnabled} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} {eventsConnected} onTerminal={() => choosePresentation('terminal')} />
+              <svelte:component this={ChatViewComp} onViewerOpened={handleChatViewerOpened} onViewerClosed={handleArtifactViewerClosed} showTerminal={false} bind:this={chatComponent} {dictationEnabled} {nextSession} {onSendNext} sessionName={session.name} windowIndex={piWindow} initial={piChat} initialArtifacts={initialChatArtifacts} {artifactEvent} {eventsConnected} onTerminal={() => choosePresentation('terminal')} />
             {/key}
           {:else if chatLoadError}
             <div class="m-auto text-center text-sm text-gray-400" role="alert">
@@ -1930,12 +1985,21 @@
       </div>
     {/if}
 
-    {#if artifactsIsVisible && !artifactFullScreen && ArtifactPaneComp}
+    {#if artifactsIsVisible && !artifactFullScreen}
       <!-- On phones this is placed against the whole component, below the h-11 title row. -->
-      <div class={phone ? 'absolute inset-x-0 top-11 bottom-0 z-30' : 'min-h-0 min-w-0'} style={artifactPaneCSS}>
+      <div class={phone ? 'absolute inset-x-0 top-11 bottom-0 z-30 bg-[#0b1020]' : 'min-h-0 min-w-0'} style={artifactPaneCSS}>
+        {#if ArtifactPaneComp}
         {#key session.name}
           <svelte:component this={ArtifactPaneComp} bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
         {/key}
+        {:else if artifactLoadError}
+          <div class="p-6 text-center text-sm text-gray-400" role="alert">
+            <p>Could not load artifacts.</p>
+            <button class="mt-2 min-h-11 px-3 rounded border border-gray-600 text-cyan-300 hover:bg-gray-800" on:click={ensureArtifactPane}>Retry</button>
+          </div>
+        {:else}
+          <div class="p-6 text-center text-sm text-gray-500" role="status">Loading artifacts…</div>
+        {/if}
       </div>
     {/if}
   </div>

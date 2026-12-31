@@ -1598,7 +1598,7 @@
   }
   /* Phones have an artifacts button above the chat: in the title row
      (MobileSessionHeader), or Files in a managed session. */
-  @media (max-width:1023px) { .toolbar-artifacts { display:none; } }
+  @media not all and (min-width:1024px) { .toolbar-artifacts { display:none; } }
   /* Narrow panes: one 44px row, and a healthy connection is just its dot. */
   @container pi-chat (max-width:639px) {
     .chat-toolbar { padding-top:0; padding-bottom:0; }
