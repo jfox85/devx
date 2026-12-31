@@ -1016,7 +1016,7 @@
         </button>
       {/if}
       {#if artifacts.length}
-        <button type="button" class="toolbar-icon" aria-label={'Browse '+artifacts.length+' artifacts'} title="Browse session artifacts" on:click={()=>openChatArtifact(artifacts[0])}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+        <button type="button" class="toolbar-icon toolbar-artifacts" aria-label={'Browse '+artifacts.length+' artifacts'} title="Browse session artifacts" on:click={()=>openChatArtifact(artifacts[0])}><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
       {/if}
       <button bind:this={searchButton} type="button" aria-label="Search messages" aria-expanded={searchOpen} class="toolbar-icon" title="Search messages" on:click={openSearch}>
         <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
@@ -1596,13 +1596,19 @@
     .model-effort, .agents-wide { display:inline; }
     .agents-narrow { display:none; }
   }
+  /* Phones have an artifacts button above the chat: in the title row
+     (MobileSessionHeader), or Files in a managed session. */
+  @media not all and (min-width:1024px) { .toolbar-artifacts { display:none; } }
+  /* Narrow panes: one 44px row, and a healthy connection is just its dot. */
+  @container pi-chat (max-width:639px) {
+    .chat-toolbar { padding-top:0; padding-bottom:0; }
+    .chat-toolbar:not([data-attention]) .chat-connection { width:16px; max-width:16px; padding:0; justify-content:center; }
+    .chat-toolbar:not([data-attention]) .connection-label { position:absolute; width:1px; height:1px; clip-path:inset(50%); }
+  }
   @container pi-chat (max-width:359px) {
     .chat-toolbar { padding-left:8px; gap:0 2px; }
-    .chat-connection { width:16px; max-width:16px; padding:0; justify-content:center; }
-    .connection-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-    .chat-toolbar[data-attention] { padding-bottom:39px; }
+    .chat-toolbar[data-attention] { padding-bottom:36px; }
     .chat-toolbar[data-attention] .chat-connection { position:absolute; bottom:0; left:0; right:0; width:auto; max-width:none; height:36px; padding:0 14px; justify-content:flex-start; border-top:1px solid rgb(255 255 255 / .06); border-radius:0; }
-    .chat-toolbar[data-attention] .connection-label { position:static; width:auto; height:auto; clip-path:none; }
     .toolbar-model { padding:0 4px; }
     .toolbar-agents { gap:5px; padding:0 6px; }
   }

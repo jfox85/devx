@@ -230,6 +230,18 @@ for (const [label, viewport] of [['desktop', { width: 1280, height: 800 }], ['mo
       expect(await page.evaluate(() => history.length)).toBeLessThanOrEqual(depthWithViewer + 1)
     })
 
+    test('switching sessions with the artifact search open leaves no stale history entry', async ({ page }) => {
+      await mockAPI(page, [session, beta])
+      await openArtifacts(page)
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('devx:insertArtifact')))
+      await expect.poll(() => page.evaluate(() => history.state?.devxModal ?? null)).toBe('artifact-search')
+      await page.keyboard.press('Control+p')
+      await page.getByLabel('session switcher search').fill('beta')
+      await page.getByLabel('session switcher search').press('Enter')
+      await expect(page.getByTitle('Terminal — beta')).toBeAttached()
+      await expect.poll(() => page.evaluate(() => history.state?.devxModal ?? null)).toBeNull()
+    })
+
     test('open uses a new tab and download requests an attachment', async ({ page }) => {
       await mockAPI(page)
       await openArtifacts(page)
