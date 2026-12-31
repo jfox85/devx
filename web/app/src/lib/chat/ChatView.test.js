@@ -343,6 +343,28 @@ describe('voice dictation', () => {
     expect(byLabel(m.target, 'Message Pi').value).toBe('merge it')
     expect(m.target.querySelector('[role=alert]').textContent).toContain(notice)
   })
+  it('keeps a dictation notice through a reconnect, until it is dismissed', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.ES.instances[0].fail(); await flush() // reconnecting
+    m.session().onDone({ text: 'merge it', original: 'do not merge it', check: true }); await flush()
+    m.ES.instances[0].emit('snapshot', snapshot({ revision: 3 })); await flush()
+    expect(m.target.textContent).toContain('Check the text before you send it')
+    byLabel(m.target, 'Dismiss dictation notice').click(); await flush()
+    expect(m.target.textContent).not.toContain('Check the text before you send it')
+  })
+  it('keeps plain keys from the page while the words are on their way', async () => {
+    const m = voice()
+    byLabel(m.target, 'Dictate message').click(); await flush()
+    m.session().onPhase('recording'); await flush()
+    m.session().onPhase('transcribing'); await flush()
+    const seen = []
+    const listen = event => seen.push(event.key)
+    window.addEventListener('keydown', listen)
+    for (const key of ['Enter', 'ArrowDown', 'u', '/', 'Escape', 'Tab']) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    window.removeEventListener('keydown', listen)
+    expect(seen).toEqual(['Escape', 'Tab'])
+  })
   it('offers to send at once only for words as spoken', async () => {
     globalThis.localStorage?.removeItem('devx_dictation_cleanup')
     const m = voice()

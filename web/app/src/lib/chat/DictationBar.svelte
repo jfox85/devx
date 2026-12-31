@@ -61,6 +61,13 @@
     event.preventDefault()
     cancel()
   }
+  // While the words are on their way, plain keys do nothing: the page's own
+  // shortcuts could open another session.
+  function waitingKeydown(event) {
+    if (['Escape', 'Tab'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
   // A hidden page must not keep listening. Keep the words said so far.
   function visibility() { if (document.hidden) session.stop(true) }
 
@@ -145,7 +152,8 @@
       </button>
       {/if}
     {:else}
-      <span bind:this={statusElement} tabindex="-1" class="dictation-status" role="status">{phase === 'starting' ? 'Starting microphone…' : phase === 'fixing' ? (cleanup === 'rewrite' ? 'Rewriting…' : 'Fixing names…') : 'Transcribing…'}</span>
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <span bind:this={statusElement} on:keydown={waitingKeydown} tabindex="-1" class="dictation-status" role="status">{phase === 'starting' ? 'Starting microphone…' : phase === 'fixing' ? (cleanup === 'rewrite' ? 'Rewriting…' : 'Fixing names…') : 'Transcribing…'}</span>
       {#if phase === 'fixing'}<button type="button" class="dictation-skip" on:click={() => session?.skipCleanup?.()}>Use as spoken</button>{/if}
     {/if}
   </div>

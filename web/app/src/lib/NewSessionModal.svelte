@@ -650,6 +650,7 @@
     }
     if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && e.target?.tagName !== 'SELECT' && e.target?.tagName !== 'TEXTAREA' && !e.target?.closest?.('button')) {
       e.preventDefault()
+      e.stopPropagation() // the list behind also opens a session on Enter
       if (!loading) handleSubmit()
       return
     }

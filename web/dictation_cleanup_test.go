@@ -15,7 +15,7 @@ import (
 
 func TestDictationFixesReplaceOnlyWithNamesInUse(t *testing.T) {
 	names := []string{"DevX", "agy", "Caddy", "ChatView.svelte", "OPENAI_API_KEY", "Pi", "Pilot", "CodeRabbit", "Gatepost", "web/dictation.go",
-		"Purge", "do", "can", "now", "git-push--force", "purge-all", "9999", "World", "10000000", "gpt-6.1-terra"}
+		"Purge", "PURGE", "ON", "PR", "Über", "TWait", "LLM", "Don", "do", "can", "now", "git-push--force", "purge-all", "9999", "World", "10000000", "gpt-6.1-terra"}
 	for _, tc := range []struct{ text, heard, correct, want string }{
 		{"a test of the DivX integration", "DivX", "DevX", "a test of the DevX integration"},
 		{"ask Aggie to review", "Aggie", "agy", "ask agy to review"},
@@ -26,7 +26,8 @@ func TestDictationFixesReplaceOnlyWithNamesInUse(t *testing.T) {
 		{"the gate pose target", "gate pose", "Gatepost", "the Gatepost target"},
 		{"the web dictation dot go file", "web dictation dot go", "web/dictation.go", "the web/dictation.go file"},
 		{"the Boat Race picture", "Boat Race", "boat race", "the boat race picture"},
-		{"Pie's agent", "Pie", "Pi", "Pi's agent"},
+		{"the Pie's agent", "Pie", "Pi", "the Pi's agent"},
+		{"DivX is slow", "DivX", "DevX", "DevX is slow"},
 		// Part of a longer word, name or path stays.
 		{"copilot and pilot", "pilot", "Pilot", "copilot and Pilot"},
 		{"pi, pi-chat, devx_pi/api, api.pi.dev and pi.", "pi", "Pi", "Pi, pi-chat, devx_pi/api, api.pi.dev and Pi."},
@@ -43,6 +44,16 @@ func TestDictationFixesReplaceOnlyWithNamesInUse(t *testing.T) {
 		{"run the tests", "tests", "rests", "run the tests"},
 		{"help me", "help", "/help", "help me"},
 		{"merge it", "merge", "Purge", "merge it"},
+		{"Merge it.", "Merge", "Purge", "Merge it."},
+		{"Wait. Merge it.", "Merge", "Purge", "Wait. Merge it."},
+		{"please merge it", "merge", "PURGE", "please merge it"},
+		{"please merge.", "merge.", "Purge", "please merge."},
+		{"turn it off", "off", "ON", "turn it off"},
+		{"this or that", "or", "PR", "this or that"},
+		{"ask uber", "uber", "Über", "ask uber"},
+		{"don't wait", "t wait", "TWait", "don't wait"},
+		{"I'll push", "ll", "LLM", "I'll push"},
+		{"DON'T push", "DON", "Don", "DON'T push"},
 		{"run the tests", "the ", "", "run the tests"},
 	} {
 		if got := applyDictationFixes(tc.text, []dictationFix{{tc.heard, tc.correct}}, names); got != tc.want {
@@ -336,5 +347,18 @@ func TestDictationTakesNamesThatComeDuringTheRecording(t *testing.T) {
 	}
 	if updates != 2 {
 		t.Fatalf("%d updates", updates)
+	}
+}
+
+func TestDictationTakesOneContext(t *testing.T) {
+	t.Setenv("DEVX_DICTATION_API_KEY", "sk-test")
+	t.Setenv("HOME", t.TempDir())
+	fakeOpenAITolerant(t)
+	conn := dialDevx(t, dictationServer(t))
+	for range 2 {
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"context":"x"}`))
+	}
+	if final, _ := lastReply(t, conn); final["error"] != "failed" {
+		t.Fatalf("final = %v", final)
 	}
 }

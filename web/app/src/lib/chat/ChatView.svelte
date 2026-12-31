@@ -476,6 +476,7 @@
   async function submit(next = false) {
     if (!$chat.canSend || preparing || dictating) return
     cleaned = null
+    voiceNotice = null
     stickToBottom = true
     const sending = $chat.draft
     const from = sessionName
@@ -494,6 +495,11 @@
   const canDictate = !!deps.startDictation || dictationSupported()
   let dictating = false, dictationSession = '', composerVisited = false
   let dictationBar, dictationHeld = false
+  // What the owner should know about the last dictation. Not the chat's error,
+  // which a reconnect clears.
+  let voiceNotice = null
+  function note(text) { voiceNotice = text ? { text, sessionId: $chat.binding?.session_id } : null }
+  $: shownNotice = voiceNotice && (!voiceNotice.sessionId || !s.binding || voiceNotice.sessionId === s.binding.session_id) ? voiceNotice.text : ''
   // The last cleaned up words, for going back to those spoken.
   let cleaned = null
   $: spokenDraft = cleaned && !dictating && s.binding?.session_id === cleaned.sessionId ? restoreSpoken(s.draft, cleaned) : null
@@ -510,6 +516,7 @@
     actionsOpen = false; commandsOpen = false; paletteHidden = true
     if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null }
     if (s.error) chat.dismissError()
+    voiceNotice = null
     dictationSession = s.binding.session_id
     dictating = true
     // The draft stays in view; show the end of it, where the words will go.
@@ -559,19 +566,18 @@
   }
   function noteDictation(result, next) {
     cleaned = result.original ? { text: result.text, original: result.original, before: next.value.slice(0, next.caret - result.text.length), sessionId: $chat.binding?.session_id } : null
-    const notice = dictationNotice(result)
-    if (notice) chat.showError(notice)
+    note(dictationNotice(result))
   }
   async function finishDictation(result, send) {
     dictationHotkey.reset()
     if (disposed) { if (result?.text) keepDictation(result); return }
     dictating = false
-    if (result?.error && !result.text) chat.showError(result.error)
+    if (result?.error && !result.text) note(result.error)
     if (result?.text && $chat.binding?.session_id !== dictationSession) {
       // Never put it in, or send it to, another conversation; never lose it.
       // Its draft has it when it comes back, also after a lost connection.
       keepDictation(result)
-      chat.showError('This conversation went away while you were dictating. Your words are in its draft: ' + result.text)
+      note('This conversation went away while you were dictating. Your words are in its draft: ' + result.text)
     } else if (result?.text) {
       // An editor nobody has opened has its caret at the start: append there.
       const draft = $chat.draft
@@ -1139,6 +1145,13 @@
       {#if s.phase === 'live'}
         <button type="button" class="shrink-0 min-w-[36px] min-h-[36px] text-current opacity-70 hover:opacity-100" aria-label="Dismiss error" on:click={() => chat.dismissError()}>×</button>
       {/if}
+    </div>
+  {/if}
+
+  {#if shownNotice}
+    <div class="flex items-start gap-2 px-4 py-2.5 text-[14px] leading-[1.45] border-b shrink-0 bg-amber-950/20 border-amber-900/40 text-amber-200" role="alert">
+      <span class="flex-1 min-w-0 break-words max-h-40 overflow-y-auto">{shownNotice}</span>
+      <button type="button" class="shrink-0 min-w-[36px] min-h-[36px] text-current opacity-70 hover:opacity-100" aria-label="Dismiss dictation notice" on:click={() => { voiceNotice = null }}>×</button>
     </div>
   {/if}
 

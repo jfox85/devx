@@ -295,11 +295,13 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 			if stopped {
 				return "", errors.New("audio after stop")
 			}
-			idle.Reset(dictationIdleTimeout)
 			var extra struct {
 				Context *string `json:"context"`
 			}
 			isContext := frame.kind == websocket.TextMessage && json.Unmarshal(frame.data, &extra) == nil && extra.Context != nil
+			if isContext && cleanup.hints {
+				return "", errors.New("a second context")
+			}
 			if isContext {
 				cleanup.hints, cleanup.context = true, cleanDictationContext(*extra.Context)
 			}
@@ -315,6 +317,7 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 				continue
 			}
 			if frame.kind == websocket.BinaryMessage {
+				idle.Reset(dictationIdleTimeout)
 				total += len(frame.data)
 				if len(frame.data) == 0 || len(frame.data)%2 != 0 || total > dictationMaxBytes || (!ready && total > dictationMaxPending) {
 					return "", errors.New("invalid audio")

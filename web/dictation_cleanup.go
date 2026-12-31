@@ -280,7 +280,8 @@ func rewriteDictation(ctx context.Context, url, key, text, conversation string) 
 	defer cancel()
 	names := dictationKeywords(dictationNames(), conversation, dictationMaxKeywords)
 	answer, err := askDictationModel(ctx, url, key, map[string]any{
-		"max_output_tokens": 12_000,
+		// Enough for the longest answer that is not refused below.
+		"max_output_tokens": min(12_000, 400+3*utf8.RuneCountInString(text)),
 		"instructions":      dictationRewritePrompt,
 		"input": fmt.Sprintf("<names>\n%s\n</names>\n<transcript>\n%s\n</transcript>",
 			strings.Join(names, ", "), dictationData(text)),
@@ -361,14 +362,18 @@ func negationChanged(said, rewrite string) bool {
 // text the owner did not write, and that must not be able to change what they
 // said: negations and numbers always stay.
 func applyDictationFixes(text string, fixes []dictationFix, names []string) string {
+	edges := func(s string) bool { // starts and ends with a letter or digit
+		first, _ := utf8.DecodeRuneInString(s)
+		last, _ := utf8.DecodeLastRuneInString(s)
+		return (unicode.IsLetter(first) || unicode.IsDigit(first)) && (unicode.IsLetter(last) || unicode.IsDigit(last))
+	}
 	fixes = slices.DeleteFunc(slices.Clone(fixes[:min(len(fixes), dictationMaxFixes)]), func(fix dictationFix) bool {
 		both := fix.Heard + " " + fix.Correct
-		return fix.Heard == "" || fix.Heard != strings.TrimSpace(fix.Heard) || len(both) > 200 ||
+		return fix.Heard == "" || !edges(fix.Heard) || len(both) > 200 ||
 			dictationNegation.MatchString(both) ||
 			!slices.Equal(dictationNumber.FindAllString(fix.Heard, -1), dictationNumber.FindAllString(fix.Correct, -1)) ||
 			(!strings.EqualFold(fix.Heard, fix.Correct) &&
-				(!slices.Contains(names, fix.Correct) || !soundsAlike(fix.Heard, fix.Correct) ||
-					ordinarySwap(fix.Heard, fix.Correct)))
+				(!slices.Contains(names, fix.Correct) || !soundsAlike(fix.Heard, fix.Correct)))
 	})
 	slices.SortStableFunc(fixes, func(a, b dictationFix) int { return len(b.Heard) - len(a.Heard) })
 
@@ -380,17 +385,26 @@ func applyDictationFixes(text string, fixes []dictationFix, names []string) stri
 		return runes[i]
 	}
 	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	// Where a sentence starts, a capital says nothing about the word.
+	starts := func(i int) bool {
+		for i--; unicode.IsSpace(at(i)) && i >= 0; i-- {
+		}
+		return i < 0 || strings.ContainsRune(".?!:", at(i))
+	}
+	apostrophe := func(r rune) bool { return r == '\'' || r == '’' }
 	// pi-chat, devx_pi, api.pi.dev and can't are one word each.
 	joins := func(r rune) bool { return strings.ContainsRune("_-/.@", r) }
 	var out strings.Builder
 next:
 	for i := 0; i < len(runes); {
-		if !inWord(at(i-1)) && !joins(at(i-1)) {
+		if !inWord(at(i-1)) && !joins(at(i-1)) && (!apostrophe(at(i-1)) || !inWord(at(i-2))) {
 			for _, fix := range fixes {
 				heard := []rune(fix.Heard)
 				end := i + len(heard)
 				if end > len(runes) || !slices.Equal(runes[i:end], heard) || inWord(at(end)) ||
-					(joins(at(end)) && inWord(at(end+1))) || (strings.ContainsRune("'’", at(end)) && at(end+1) == 't') {
+					(joins(at(end)) && inWord(at(end+1))) || // Only a possessive may follow: Pi's, but not can't or I'll.
+					(apostrophe(at(end)) && inWord(at(end+1)) && unicode.ToLower(at(end+1)) != 's') ||
+					ordinarySwap(fix.Heard, fix.Correct, starts(i)) {
 					continue
 				}
 				out.WriteString(fix.Correct)
@@ -404,14 +418,23 @@ next:
 	return out.String()
 }
 
-// ordinarySwap says whether one plain lower case word would become another
-// plain word, such as merge and Purge. A recognizer writes most misheard names
-// with a capital or as several words.
-func ordinarySwap(heard, correct string) bool {
-	plain := func(s string) bool {
-		return !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsLower(r) })
+// ordinaryWord says whether s is one word of letters without a capital inside:
+// merge, Merge or MERGE, but not DevX.
+func ordinaryWord(s string) bool {
+	if s == "" || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) }) {
+		return false
 	}
-	return plain(heard) && correct != "" && plain(strings.ToLower(correct[:1])+correct[1:])
+	_, first := utf8.DecodeRuneInString(s)
+	return s[first:] == strings.ToLower(s[first:]) || s == strings.ToUpper(s)
+}
+
+// ordinarySwap says whether one ordinary word would become another, such as
+// merge and Purge, or off and ON. A recognizer writes most misheard names with a
+// capital or as several words; at the start of a sentence, a capital means
+// nothing.
+func ordinarySwap(heard, correct string, sentenceStart bool) bool {
+	return ordinaryWord(heard) && ordinaryWord(correct) && !strings.EqualFold(heard, correct) &&
+		(sentenceStart || heard == strings.ToLower(heard))
 }
 
 // soundsAlike is a rough test on spelling, counting a doubled letter once: two
@@ -447,6 +470,9 @@ func soundsAlike(a, b string) bool {
 			diagonal = row[j+1]
 			row[j+1] = min(cost, row[j]+1, row[j+1]+1)
 		}
+	}
+	if longest < 3 {
+		return row[len(y)] == 0
 	}
 	return row[len(y)]*2 <= longest && row[len(y)] <= max(2, longest*35/100)
 }
