@@ -68,7 +68,8 @@
   export let onSendNext = () => {}
   /** The server has a key for voice dictation. */
   export let dictationEnabled = false
-  $: nextVerb = !queueInsteadOfStop ? 'Send' : s.delivery === 'steer' ? 'Redirect' : 'Queue'
+  // A slash command runs at once, even while Pi works.
+  $: nextVerb = !queueInsteadOfStop || slashName(s.draft) !== null ? 'Send' : s.delivery === 'steer' ? 'Redirect' : 'Queue'
   $: nextLabel = nextSession ? `${nextVerb}, then open ${nextSession.display_name || nextSession.name}` : ''
   let artifacts = Array.isArray(initialArtifacts) ? initialArtifacts : [], artifactViewerID = null, artifactsLoading = false
   let lastChatArtifactNonce = null
@@ -494,9 +495,9 @@
     const accepted = next === true ? await chat.send({waitForAcceptance:true}) : await chat.send()
     if (accepted && key) store.sent(key, sending)
     // Move on only once Pi has taken the message; if it did not, stay here so
-    // the owner sees why.
+    // the owner sees why. Stay too if they began another message meanwhile.
     // With nowhere to go, onSendNext says so and this chat stays open.
-    if (next === true && accepted && !disposed && onSendNext(from)) return
+    if (next === true && accepted && !disposed && !dictating && !$chat.draft.trim() && onSendNext(from)) return
     await tick()
     autoGrow()
   }

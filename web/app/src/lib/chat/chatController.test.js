@@ -341,6 +341,22 @@ describe('createPiChatController — commands', () => {
     expect(t.fetchFn.calls.filter(c => c.method === 'POST')).toHaveLength(1)
   })
 
+  it('does not move on when a send is dismissed before its receipt arrives', async () => {
+    const t = live({ handler: req => json({ request_id: 'req-1', state: req.method === 'POST' ? 'unknown' : 'accepted' }) })
+    t.controller.setDraft('hello')
+    const result = t.controller.send({ waitForAcceptance: true })
+    await vi.waitFor(() => expect(t.state.pending?.status).toBe('unknown'))
+    t.controller.dismissPending()
+    expect(await result).toBe(false)
+    expect(t.state.draft).toBe('hello')
+  })
+
+  it('cannot send while Pi waits in the terminal, even when it can queue', () => {
+    const t = live({ snap: { state: 'waiting', capabilities: { queue: true } } })
+    t.controller.setDraft('hello')
+    expect(t.state.canSend).toBe(false)
+  })
+
   it('treats network failure as uncertain: persisted, never re-POSTed, resolved via GET receipt', async () => {
     let receipt = { status: 200, body: { request_id: 'req-1', state: 'unknown' } }
     const t = live({

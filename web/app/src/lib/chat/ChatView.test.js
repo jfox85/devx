@@ -181,6 +181,42 @@ describe('expanded ChatView', () => {
     expect(onSendNext).toHaveBeenCalledWith('alpha')
     expect(fetchFn.calls.filter(c=>c.method==='POST')).toHaveLength(1)
   })
+  const altEnter=element=>{element.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',altKey:true,bubbles:true,cancelable:true}));flushSync()}
+  const busyChat=async(props,handler,extra={})=>{
+    const onSendNext=vi.fn(()=>true)
+    const m=render({nextSession:{display_name:'Beta'},onSendNext,...props},req=>req.path.endsWith('capabilities')?json(catalog):handler(req))
+    m.ES.instances[0].emit('snapshot',snapshot({revision:2,state:'running',run_id:'run-1',capabilities,...extra}))
+    await flush()
+    return {...m,onSendNext,posts:()=>m.fetchFn.calls.filter(c=>c.method==='POST')}
+  }
+  it('Alt+Enter does not send or leave while Pi works and cannot queue',async()=>{
+    const m=await busyChat({},()=>json({request_id:'req-1',state:'accepted'}),{capabilities:{...capabilities,queue:false}})
+    type(byLabel(m.target,'Message Pi'),'later');altEnter(byLabel(m.target,'Message Pi'));await flush()
+    expect(m.posts()).toHaveLength(0)
+    expect(m.onSendNext).not.toHaveBeenCalled()
+  })
+  it('stays with the draft when Pi rejects a queued send and next',async()=>{
+    const m=await busyChat({},()=>json({request_id:'req-1',state:'rejected',error:'Queue is full'}))
+    type(byLabel(m.target,'Message Pi'),'later');altEnter(byLabel(m.target,'Message Pi'));await flush()
+    expect(m.posts()).toHaveLength(1)
+    expect(m.onSendNext).not.toHaveBeenCalled()
+    expect(m.target.textContent).toContain('Queue is full')
+  })
+  it('stays when the owner starts another message before Pi accepts',async()=>{
+    let accept
+    const m=await busyChat({},()=>new Promise(resolve=>{accept=()=>resolve(json({request_id:'req-1',state:'accepted'}))}))
+    type(byLabel(m.target,'Message Pi'),'first');altEnter(byLabel(m.target,'Message Pi'));await flush()
+    type(byLabel(m.target,'Message Pi'),'second thought');accept();await flush()
+    expect(m.onSendNext).not.toHaveBeenCalled()
+  })
+  it('names a slash command Send, not Queue, while Pi works',async()=>{
+    const m=await busyChat({},()=>json({request_id:'req-1',state:'accepted'}))
+    type(byLabel(m.target,'Message Pi'),'later')
+    expect(byLabel(m.target,'Queue, then open Beta')).not.toBeNull()
+    type(byLabel(m.target,'Message Pi'),'/help')
+    expect(byLabel(m.target,'Queue, then open Beta')).toBeNull()
+    expect(byLabel(m.target,'Send, then open Beta')).not.toBeNull()
+  })
   it('offers slash commands and queues a busy message through an explicit delivery choice',async()=>{
     const {target,ES,fetchFn}=render({},req=>json(req.path.endsWith('capabilities')?catalog:{request_id:req.body?.request_id,state:'accepted'}))
     ES.instances[0].emit('snapshot',snapshot({revision:2,capabilities,state:'running',run_id:'run'}));await flush()
