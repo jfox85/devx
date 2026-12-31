@@ -27,6 +27,16 @@ breaking changes, which are always called out).
   the top of Needs you, or to the session list. It used to reconnect to a new,
   empty shell.
 
+### Web
+- The phone header of an open session is two rows instead of four. Chat and
+  Terminal are an icon switch beside the name; the second row is the model and
+  chat tools in Chat, or the tmux tabs in Terminal. Pin moved into the ⋮ menu,
+  which replaces `[☰]`. A button beside it opens and closes the artifacts panel
+  in one tap, with a dot when there are new ones.
+- On phones the artifacts panel fills the space under the title row instead of
+  half the width, so "Change split" is gone from the phone menu. A new artifact
+  no longer opens the panel by itself there; it would cover what you are doing.
+
 ### Pi / MCP agents
 - `pi_start_task` and `pi_send` take an optional `model`. It is validated
   against Pi's available models before anything starts or is queued, and an

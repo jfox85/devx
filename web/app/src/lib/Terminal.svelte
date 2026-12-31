@@ -128,6 +128,7 @@
   let paneViewerOpen = false
   let paneViewerURL = ''
   let actionsMenuOpen = false
+  let mobileHeader
   let moreMenuOpen = false
   let statusPanelOpen = false
   let modalStack = []
@@ -148,10 +149,19 @@
   let composerComponent = null
   let dockedComposerComponent = null
   let softKeysOpen = false
-  $: terminalIsVisible = !artifactPaneOpen || splitMode !== 'artifacts'
+  // Below lg there is no room to split: the artifacts panel lies over the whole
+  // view, under the title row. The view keeps its size, so the terminal does
+  // not reflow and a draft stays put.
+  const wideQuery = window.matchMedia?.('(min-width: 1024px)')
+  let phone = wideQuery ? !wideQuery.matches : false
+  const handleWideChange = () => { phone = !wideQuery.matches }
+  $: terminalIsVisible = !artifactPaneOpen || splitMode !== 'artifacts' || phone
   $: artifactsIsVisible = artifactPaneOpen && splitMode !== 'terminal'
-  $: terminalPaneCSS = !artifactsIsVisible ? 'flex: 1 1 0;' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
-  $: artifactPaneCSS = splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
+  // Takes the covered view out of reach of focus and taps. Not while a
+  // fullscreen viewer is open: it can belong to that view.
+  $: viewCovered = phone && artifactsIsVisible && !artifactViewerOpen
+  $: terminalPaneCSS = !artifactsIsVisible || phone ? 'flex: 1 1 0;' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
+  $: artifactPaneCSS = phone ? '' : splitMode === 'vertical' ? 'width: 50%; flex: 0 0 50%;' : splitMode === 'horizontal' ? 'height: 50%; flex: 0 0 50%;' : 'flex: 1 1 0;'
   $: filteredArtifactSearchItems = artifactSearchItems.filter(a => {
     const q = artifactQuery.trim().toLowerCase()
     if (!q) return true
@@ -334,10 +344,17 @@
   }
   $: if (artifactEvent?.nonce && artifactEvent.nonce !== lastArtifactEventNonce && artifactEvent.session === session.name) {
     lastArtifactEventNonce = artifactEvent.nonce
-    focusedArtifactDismissed = false
     selectedArtifactID = artifactEvent.artifact_id
-    artifactPaneOpen = true
-    if (splitMode === 'terminal') splitMode = 'vertical'
+    // Spelled out: using artifactsIsVisible here would be a reactive cycle.
+    if (phone && !(artifactPaneOpen && splitMode !== 'terminal') && !artifactEvent.open) {
+      // The panel would cover what is being read or typed. The header's
+      // artifacts button gets a dot instead, and opens on this artifact.
+      focusedArtifactDismissed = true
+    } else {
+      focusedArtifactDismissed = false
+      artifactPaneOpen = true
+      if (splitMode === 'terminal') splitMode = 'vertical'
+    }
   }
 
   function scheduleFocusedArtifactOpen(id) {
@@ -776,11 +793,6 @@
   function showUsageFromMenu() {
     actionsMenuOpen = false
     window.dispatchEvent(new CustomEvent('devx:showUsage'))
-  }
-
-  function cycleSplitModeFromMenu() {
-    actionsMenuOpen = false
-    cycleSplitMode()
   }
 
   function openImagePickerFromMenu() {
@@ -1351,8 +1363,19 @@
     return true
   }
 
+  // Phone: picking a view in the title row brings it out from under the panel.
+  function chooseViewFromHeader(value) {
+    if (phone && artifactsIsVisible) closeArtifacts()
+    choosePresentation(value)
+  }
+
   async function insertArtifactPath(path) {
     closeArtifactSearch(true, { focus: false })
+    if (phone && artifactsIsVisible) {
+      // Show the message box the path goes into.
+      closeArtifacts()
+      await tick()
+    }
     const sentToPane = await insertPathText(path + ' ')
     if (sentToPane) focusTerminal()
   }
@@ -1498,6 +1521,7 @@
     // soft keyboard appears — more reliable than ResizeObserver alone.
     window.visualViewport?.addEventListener('resize', scheduleRefresh)
     document.addEventListener('visibilitychange', handleVisibilityChange)
+    wideQuery?.addEventListener('change', handleWideChange)
     window.addEventListener('popstate', handlePopState)
     document.addEventListener('click', handleDocumentClick)
     window.addEventListener('keydown', windowHotkey)
@@ -1521,6 +1545,7 @@
     resizeObserver?.disconnect()
     window.visualViewport?.removeEventListener('resize', scheduleRefresh)
     document.removeEventListener('visibilitychange', handleVisibilityChange)
+    wideQuery?.removeEventListener('change', handleWideChange)
     window.removeEventListener('popstate', handlePopState)
     document.removeEventListener('click', handleDocumentClick)
     window.removeEventListener('keydown', windowHotkey)
@@ -1580,7 +1605,38 @@
     </div>
   {/if}
 
-  <MobileSessionHeader {session} {onBack} {onTogglePin} {pinPending} {onRenamed} />
+  <MobileSessionHeader
+    bind:this={mobileHeader}
+    {session}
+    {onBack}
+    {onRenamed}
+    view={piChat ? (chatActive ? 'chat' : 'terminal') : null}
+    onView={chooseViewFromHeader}
+    artifactsOpen={artifactsIsVisible}
+    unseenArtifacts={session.unseen_artifact_count || 0}
+    onToggleArtifacts={toggleArtifacts}
+  >
+    <MobileActionsMenu
+      slot="actions"
+      open={actionsMenuOpen}
+      pinned={!!session.pinned}
+      {pinPending}
+      onTogglePin={() => { actionsMenuOpen = false; onTogglePin() }}
+      onRename={() => { actionsMenuOpen = false; mobileHeader?.startRename() }}
+      {artifactsIsVisible}
+      onToggle={() => actionsMenuOpen = !actionsMenuOpen}
+      onView={openPaneViewerFromMenu}
+      onAttachImage={openImagePickerFromMenu}
+      onNewArtifact={openPasteArtifactFromMenu}
+      onInsertArtifact={openArtifactSearchFromMenu}
+      onToggleArtifacts={toggleArtifactsFromMenu}
+      {usageEnabled}
+      onShowUsage={showUsageFromMenu}
+      onStatus={() => { actionsMenuOpen = false; statusPanelOpen = true; acknowledgeAttention() }}
+      attention={!!session.attention_flag}
+      unseenArtifacts={session.unseen_artifact_count || 0}
+    />
+  </MobileSessionHeader>
 
   <!-- Session header: crumbs + title + status pill + facts (desktop) + Status toggle -->
   <SessionTopbar
@@ -1594,27 +1650,29 @@
   />
 
   {#if piChat}
-    <div class="flex items-center gap-1 px-4 py-1.5 bg-[#0a0e1a] border-b border-white/[0.06] shrink-0 font-sans" role="group" aria-label="Workspace view">
+    <!-- Desktop only: phones have this switch in MobileSessionHeader. -->
+    <div class="hidden lg:flex items-center gap-1 px-4 py-1.5 bg-[#0a0e1a] border-b border-white/[0.06] shrink-0 font-sans" role="group" aria-label="Workspace view">
       <span class="text-[14px] text-gray-200 mr-auto font-semibold">{piChat.snapshot?.agent === 'agy' ? 'Antigravity' : 'Pi'}</span>
       <button on:click={() => choosePresentation('chat')} aria-pressed={chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Chat</button>
       <button on:click={() => choosePresentation('terminal')} aria-pressed={!chatActive} class="text-[13px] font-medium px-4 py-2 rounded-full {!chatActive ? 'text-gray-100 bg-white/10' : 'text-gray-400 hover:text-gray-200'}">Terminal</button>
     </div>
   {/if}
 
-  <!-- Window bar: tmux window tabs + labeled workspace actions -->
-  <div class="flex items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-9">
+  <!-- Window bar: tmux window tabs + labeled workspace actions. On phones Chat's
+       own toolbar takes this row's place. -->
+  <div inert={viewCovered} class="{chatActive ? 'hidden lg:flex' : 'flex'} items-stretch bg-[#0a0e1a] border-b border-[#1e2d4a] shrink-0 h-11 lg:h-9">
     {#if windows.length > 0}
-      <div role="tablist" aria-label="tmux windows" class="flex items-center gap-1 px-2 overflow-x-auto flex-1 min-w-0">
+      <div role="tablist" aria-label="tmux windows" class="flex items-center gap-1 px-2 overflow-x-auto max-lg:[scrollbar-width:none] flex-1 min-w-0">
         {#each windows as win}
           <button
             role="tab"
             aria-selected={win.active}
             on:click={() => switchWindow(win.index)}
             class="
-              {chatActive ? 'text-[13px] font-sans' : 'text-[11px] font-mono'} py-1 px-2.5 shrink-0 whitespace-nowrap transition-colors
+              {chatActive ? 'text-[13px] font-sans' : 'text-xs lg:text-[11px] font-mono'} h-full lg:h-auto py-1 px-2.5 shrink-0 whitespace-nowrap transition-colors
               {win.active
-                ? 'text-cyan-300 bg-cyan-950/50 border-b-2 border-cyan-500'
-                : 'text-gray-600 hover:text-gray-300 border-b-2 border-transparent'}
+                ? 'text-cyan-300 lg:bg-cyan-950/50 border-b-2 border-cyan-500'
+                : 'text-[#8597b2] lg:text-gray-600 hover:text-gray-300 border-b-2 border-transparent'}
             "
           >{win.index}:{win.name}</button>
         {/each}
@@ -1670,23 +1728,6 @@
       </div>
     </div>
 
-    <MobileActionsMenu
-      open={actionsMenuOpen}
-      {artifactsIsVisible}
-      {splitMode}
-      onToggle={() => actionsMenuOpen = !actionsMenuOpen}
-      onView={openPaneViewerFromMenu}
-      onAttachImage={openImagePickerFromMenu}
-      onNewArtifact={openPasteArtifactFromMenu}
-      onInsertArtifact={openArtifactSearchFromMenu}
-      onToggleArtifacts={toggleArtifactsFromMenu}
-      onCycleSplit={cycleSplitModeFromMenu}
-      {usageEnabled}
-      onShowUsage={showUsageFromMenu}
-      onStatus={() => { actionsMenuOpen = false; statusPanelOpen = true; acknowledgeAttention() }}
-      attention={!!session.attention_flag}
-      unseenArtifacts={session.unseen_artifact_count || 0}
-    />
     <input
       bind:this={fileInputEl}
       type="file"
@@ -1699,7 +1740,8 @@
 
   <div class="flex-1 min-h-0 flex {splitMode === 'horizontal' ? 'flex-col' : 'flex-row'}">
     {#if terminalIsVisible}
-      <div class="min-h-0 min-w-0 flex flex-col relative" style={terminalPaneCSS}>
+      <!-- isolate: open sheets of a covered view stay under the panel with it. -->
+      <div inert={viewCovered} class="min-h-0 min-w-0 flex flex-col relative {viewCovered ? 'isolate' : ''}" style={terminalPaneCSS}>
         <!--
           Keep-alive pool: every pooled session's iframe stays mounted in this
           container; only the active one is visible. Hidden frames keep their
@@ -1743,7 +1785,8 @@
     {/if}
 
     {#if artifactsIsVisible && !artifactFullScreen}
-      <div class="min-h-0 min-w-0" style={artifactPaneCSS}>
+      <!-- On phones this is placed against the whole component, below the h-11 title row. -->
+      <div class={phone ? 'absolute inset-x-0 top-11 bottom-0 z-30' : 'min-h-0 min-w-0'} style={artifactPaneCSS}>
         {#key session.name}
           <ArtifactPane bind:this={artifactPaneComponent} {session} {onStartHandoff} selectedArtifactID={selectedArtifactID} {pasteArtifactNonce} fullScreen={false} onToggleFullScreen={openArtifactFullScreen} onInsert={insertArtifactPath} onClose={() => { closeArtifacts(); splitMode = 'vertical' }} onViewerOpened={handleArtifactViewerOpened} onViewerClosed={handleArtifactViewerClosed} />
         {/key}
@@ -1775,7 +1818,7 @@
   <!-- Mobile: docked composer is THE input; terminal is mostly a display surface.
        The soft keybar is collapsed behind the ⌨ toggle to save vertical space. -->
   {#if terminalIsVisible && !chatActive && !piDiscoveryPending}
-    <div class="lg:hidden">
+    <div class="lg:hidden" inert={viewCovered}>
       <PromptComposer
         bind:this={dockedComposerComponent}
         variant="docked"

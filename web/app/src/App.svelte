@@ -352,7 +352,7 @@
     sessionRefreshTrigger++
     openTerminalByName(event.session)
     if (event.artifacts?.[0]) {
-      artifactEvent = { session: event.session, artifact_id: event.artifacts[0].id, nonce: Date.now() }
+      artifactEvent = { session: event.session, artifact_id: event.artifacts[0].id, open: true, nonce: Date.now() }
     }
   }
 

@@ -42,20 +42,22 @@ async function mockAPI(page) {
 test.describe('pin current session — mobile', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 
-  test('pin toggle in the terminal bar pins/unpins the open session', async ({ page }) => {
+  const openMenu = page => page.getByRole('button', { name: 'Session actions' }).click()
+
+  test('the actions menu pins/unpins the open session', async ({ page }) => {
     const api = await mockAPI(page)
     await page.goto('/')
     await page.getByRole('button', { name: /^Beta/ }).click()
 
-    const pin = page.getByRole('button', { name: 'Pin Beta' }).filter({ visible: true })
-    await expect(pin).toHaveCount(1)
-    await expect(pin).toHaveAttribute('aria-pressed', 'false')
+    await openMenu(page)
+    const pin = page.getByRole('menuitem', { name: 'Pin session', exact: true })
     const box = await pin.boundingBox()
-    expect(box.width).toBeGreaterThanOrEqual(44)
+    expect(box.height).toBeGreaterThanOrEqual(44)
 
     await pin.click()
-    const unpin = page.getByRole('button', { name: 'Unpin Beta' }).filter({ visible: true })
-    await expect(unpin).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await openMenu(page)
+    await expect(page.getByRole('menuitem', { name: 'Unpin session' })).toBeEnabled()
     expect(api.pinWrites).toEqual([{ name: 'beta', pinned: true }])
 
     // Back on the list, Beta now leads the Pinned section.
@@ -63,8 +65,10 @@ test.describe('pin current session — mobile', () => {
     await expect(page.getByRole('list', { name: 'Pinned' })).toContainText('Beta')
 
     await page.getByRole('button', { name: /^Beta/ }).click()
-    await page.getByRole('button', { name: 'Unpin Beta' }).filter({ visible: true }).click()
-    await expect(page.getByRole('button', { name: 'Pin Beta' }).filter({ visible: true })).toHaveAttribute('aria-pressed', 'false')
+    await openMenu(page)
+    await page.getByRole('menuitem', { name: 'Unpin session' }).click()
+    await openMenu(page)
+    await expect(page.getByRole('menuitem', { name: 'Pin session', exact: true })).toBeEnabled()
     expect(api.pinWrites).toEqual([{ name: 'beta', pinned: true }, { name: 'beta', pinned: false }])
   })
 
@@ -73,9 +77,11 @@ test.describe('pin current session — mobile', () => {
     await page.goto('/')
     await page.getByRole('button', { name: /^Alpha/ }).click()
     api.failNextPin()
-    await page.getByRole('button', { name: 'Pin Alpha' }).filter({ visible: true }).click()
+    await openMenu(page)
+    await page.getByRole('menuitem', { name: 'Pin session', exact: true }).click()
     await expect(page.getByRole('alert').filter({ hasText: 'pin' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Pin Alpha' }).filter({ visible: true })).toHaveAttribute('aria-pressed', 'false')
+    await openMenu(page)
+    await expect(page.getByRole('menuitem', { name: 'Pin session', exact: true })).toBeEnabled()
   })
 })
 
