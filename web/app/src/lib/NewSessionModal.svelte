@@ -12,7 +12,7 @@
   import { effortLabel, fitEffort } from './chat/effort.js'
   import DictationBar from './chat/DictationBar.svelte'
   import DictationSettings from './chat/DictationSettings.svelte'
-  import { dictationContext, dictationNotice, dictationSupported, insertDictation, restoreSpoken } from './chat/dictation.js'
+  import { cleanupContext, dictationNotice, dictationSupported, placeDictation, restoreSpoken } from './chat/dictation.js'
   import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './chat/dictationHotkey.js'
   import { modelFromRef } from './chat/modelDisplayName.js'
   import { providerLabel } from './chat/providerNames.js'
@@ -453,12 +453,14 @@
     cleaned = null
     promptEl?.focus()
   }
+  let dictationAt = 0 // after a selection, never over it
   let promptBox
   $: showMic = dictationEnabled && dictationSupported()
   function dictate() {
     error = ''
     addOpen = false
     dictationHeight = promptBox.offsetHeight
+    dictationAt = promptEl.selectionEnd
     dictating = true
   }
   const dictationHotkey = createDictationHotkey({
@@ -474,9 +476,9 @@
     if (!promptEl) return
     error = dictationNotice(result) || error
     if (result?.text) {
-      const next = insertDictation(prompt, result.text, promptEl.selectionEnd)
+      const next = placeDictation(prompt, result, dictationAt)
       prompt = next.value
-      cleaned = result.original ? { text: result.text, original: result.original, before: next.value.slice(0, next.caret - result.text.length) } : null
+      cleaned = next.cleaned && { ...next.cleaned, original: result.original }
       // The project can follow from the new words, so let that settle first.
       await tick()
       promptEl?.setSelectionRange(next.caret, next.caret)
@@ -713,7 +715,7 @@
             "
           ></textarea>
           {#if dictating}
-          <div class="flex-1 flex px-1.5 pt-1.5 pb-1 font-sans"><DictationBar bind:this={dictationBar} held={dictationHeld} addingTo={hasPrompt ? 'your prompt' : ''} context={() => dictationContext([], prompt)} onDone={finishDictation} sendLabel="start" canSend={!preparing && !loading} /></div>
+          <div class="flex-1 flex px-1.5 pt-1.5 pb-1 font-sans"><DictationBar bind:this={dictationBar} held={dictationHeld} addingTo={hasPrompt ? 'your prompt' : ''} context={() => cleanupContext([], prompt, dictationAt)} onDone={finishDictation} sendLabel="start" canSend={!preparing && !loading} /></div>
           {:else if !managedStart}
           <div class="flex items-center gap-1 px-1 pb-1">
             <button

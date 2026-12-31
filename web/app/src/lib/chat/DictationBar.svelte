@@ -14,8 +14,8 @@
   export let addingTo = ''
   /** The shortcut is held down: letting go finishes. */
   export let held = false
-  /** Recent conversation, for the names in it. */
-  export let context = () => ''
+  /** What clean up is told, from cleanupContext. */
+  export let context = () => ({ context: '' })
   /** Test seam. */
   export let start = startDictation
 

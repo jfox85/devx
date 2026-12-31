@@ -22,8 +22,9 @@ import (
 //
 // Client protocol: binary frames of audio, then the text frame "stop", or
 // "stop+names" to fix misheard names, or "stop+rewrite" to tidy the wording.
-// For those, a text frame {"context": "recent conversation"} comes earlier,
-// best before any audio.
+// For those, a text frame {"context": "recent conversation", "before": "...",
+// "after": "..."} comes earlier, best before any audio. The last two are the
+// text on each side of the cursor.
 // Replies: {"partial": "..."} while speaking, {"transcript": "..."} before
 // cleaning up, then one final {"text": "..."}, with "cleanup": "failed" when
 // that is
@@ -152,6 +153,8 @@ func dictate(ctx context.Context, client *websocket.Conn, fromClient <-chan dict
 type dictationCleanup struct {
 	hints   bool   // listen for the names in context, and those DevX knows
 	context string // recent conversation, empty for a new session
+	before  string // text in the box on each side of the cursor
+	after   string
 	mode    string // "names", "rewrite", or "" for the words as spoken
 }
 
@@ -297,6 +300,8 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 			}
 			var extra struct {
 				Context *string `json:"context"`
+				Before  string  `json:"before"`
+				After   string  `json:"after"`
 			}
 			isContext := frame.kind == websocket.TextMessage && json.Unmarshal(frame.data, &extra) == nil && extra.Context != nil
 			if isContext && cleanup.hints {
@@ -304,6 +309,7 @@ func relayDictation(parent context.Context, client *websocket.Conn, fromClient <
 			}
 			if isContext {
 				cleanup.hints, cleanup.context = true, cleanDictationContext(*extra.Context)
+				cleanup.before, cleanup.after = dictationAround(extra.Before, extra.After)
 			}
 			if !started || isContext {
 				started = true

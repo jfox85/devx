@@ -243,6 +243,20 @@ for (const width of [320, 390, 1280]) {
   })
 }
 
+test('tidied words carry on the sentence at the cursor', async ({ page }) => {
+  const { texts } = await setup(page, 'pi')
+  await openChat(page)
+  const editor = page.getByRole('combobox', { name: 'Message Pi', exact: true })
+  await editor.fill('Update the  before release')
+  await editor.evaluate(el => el.setSelectionRange(11, 11))
+  await page.getByRole('button', { name: 'Dictate message' }).click()
+  await page.getByText('Tidy', { exact: true }).click()
+  await page.getByRole('button', { name: 'Finish dictation' }).click()
+  await expectComposerValue(editor, 'Update the Run the tests and fix what fails. before release')
+  expect(JSON.parse(texts[0])).toMatchObject({ before: 'Update the ', after: ' before release' })
+  await page.evaluate(() => localStorage.removeItem('devx_dictation_cleanup'))
+})
+
 test('counts down before the limit', async ({ page }) => {
   await setup(page, 'pi')
   await openChat(page)

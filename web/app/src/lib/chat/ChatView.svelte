@@ -36,7 +36,7 @@
   import { createInlineComposer } from './inlineComposer.js'
   import DictationBar from './DictationBar.svelte'
   import DictationSettings from './DictationSettings.svelte'
-  import { dictatedElsewhere, dictationContext, dictationNotice, dictationSupported, insertDictation, restoreSpoken, startDictation } from './dictation.js'
+  import { cleanupContext, dictatedElsewhere, dictationNotice, dictationSupported, placeDictation, restoreSpoken, startDictation } from './dictation.js'
   import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './dictationHotkey.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
@@ -526,6 +526,7 @@
     if (s.error) chat.dismissError()
     voiceNotice = null
     dictationSession = s.binding.session_id
+    dictationPlace = { draft: s.draft, at: composerVisited && inputEl ? inputEl.selectionEnd : s.draft.length }
     dictating = true
     // The draft stays in view; show the end of it, where the words will go.
     tick().then(() => { const element = inputEl; if (element && (!composerVisited || element.selectionEnd === s.draft.length)) element.scrollTop = element.scrollHeight })
@@ -545,12 +546,17 @@
   // The owner opened another session before the transcript came. Never send it
   // unseen: put it in its own conversation's draft, through the chat that has
   // that conversation open by now, if any.
+  // Where the words go, which clean up also fits them to: after a selection,
+  // never over it, since dictating only ever adds. An editor nobody has opened
+  // has its caret at the start: append. So too when the draft has changed.
+  let dictationPlace = { draft: '', at: 0 }
+  const place = (draft, result, from = dictationPlace) => placeDictation(draft, result, draft === from.draft ? from.at : draft.length)
   const DICTATED_EVENT = 'devx:dictated'
   function keepDictation(result) {
-    const detail = { sessionId: dictationSession, result }
+    const detail = { sessionId: dictationSession, result, place: dictationPlace }
     if (!window.dispatchEvent(new CustomEvent(DICTATED_EVENT, { detail, cancelable: true }))) return
     const drafts = createDraftStore({ storage: deps.localStorage ?? browserStorage('localStorage') })
-    const next = insertDictation(drafts.get(dictationSession), result.text)
+    const next = place(drafts.get(dictationSession), result)
     drafts.set(dictationSession, next.value)
     drafts.flush()
     dictatedElsewhere.set(dictationSession, { result, next })
@@ -565,7 +571,7 @@
   function handleDictated(event) {
     if (disposed || event.defaultPrevented || $chat.binding?.session_id !== event.detail?.sessionId) return
     event.preventDefault()
-    addDictation(event.detail.result, insertDictation($chat.draft, event.detail.result.text))
+    addDictation(event.detail.result, place($chat.draft, event.detail.result, event.detail.place))
     tick().then(autoGrow)
   }
   function addDictation(result, next) {
@@ -573,7 +579,7 @@
     noteDictation(result, next)
   }
   function noteDictation(result, next) {
-    cleaned = result.original ? { text: result.text, original: result.original, before: next.value.slice(0, next.caret - result.text.length), sessionId: $chat.binding?.session_id } : null
+    cleaned = next.cleaned && { ...next.cleaned, original: result.original, sessionId: $chat.binding?.session_id }
     note(dictationNotice(result))
   }
   async function finishDictation(result, send) {
@@ -587,10 +593,7 @@
       keepDictation(result)
       note('This conversation went away while you were dictating. Your words are in its draft: ' + result.text)
     } else if (result?.text) {
-      // An editor nobody has opened has its caret at the start: append there.
-      const draft = $chat.draft
-      // After a selection, never over it: dictating only ever adds.
-      const next = composerVisited ? insertDictation(draft, result.text, inputEl.selectionEnd) : insertDictation(draft, result.text)
+      const next = place($chat.draft, result)
       addDictation(result, next)
       await tick()
       autoGrow()
@@ -1494,7 +1497,7 @@
     on:submit|preventDefault={() => submit()}
   >
     <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing} class:composer-voice={showMic} class:composer-dictating={dictating}>
-      {#if dictating}<DictationBar bind:this={dictationBar} keepOnClose held={dictationHeld} addingTo={s.draft.trim() ? 'your draft' : ''} context={() => dictationContext(s.messages, s.draft)} start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
+      {#if dictating}<DictationBar bind:this={dictationBar} keepOnClose held={dictationHeld} addingTo={s.draft.trim() ? 'your draft' : ''} context={() => cleanupContext(s.messages, dictationPlace.draft, dictationPlace.at)} start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
       <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
       <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} on:focusin={()=>composerVisited=true} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}

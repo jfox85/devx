@@ -93,7 +93,8 @@ breaking changes, which are always called out).
   itself. A broken connection no longer loses the words heard so far.
 - Optional clean up while dictating: "Fix names" corrects misheard names from the
   recent conversation, and "Tidy" also takes out fillers and fixes punctuation, in
-  your own words and with a way back to the exact ones. Choose in the recording bar
+  your own words, to fit the text at the cursor, and with a way back to the exact
+  ones. Choose in the recording bar
   or the **+** menu. Off by default because both send names from recent messages to
   OpenAI.
 

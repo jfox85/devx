@@ -30,7 +30,7 @@ const CLEANUP_KEY = 'devx_dictation_cleanup'
 export const CLEANUPS = [
   { mode: '', label: 'As spoken', title: 'Keep the words as they were heard' },
   { mode: 'names', label: 'Fix names', title: 'Correct misheard names only. Sends names from recent messages to OpenAI.' },
-  { mode: 'rewrite', label: 'Tidy', title: 'Take out fillers and fix punctuation and names, in your own words. Sends names from recent messages to OpenAI.' },
+  { mode: 'rewrite', label: 'Tidy', title: 'Take out fillers and fix punctuation and names, in your own words, to fit the text at the cursor. Sends that text and names from recent messages to OpenAI.' },
 ]
 const knownCleanup = mode => (CLEANUPS.some(choice => choice.mode === mode) ? mode : '')
 export function loadCleanup() {
@@ -44,8 +44,8 @@ export function saveCleanup(mode) {
  * What a draft becomes when its cleaned up words go back to those spoken, or
  * null when they, or the text before them, have changed since.
  */
-export function restoreSpoken(draft, { before, text, original }) {
-  return draft.startsWith(before + text) ? before + original + draft.slice(before.length + text.length) : null
+export function restoreSpoken(draft, { head, spoken }) {
+  return draft.startsWith(head) ? spoken + draft.slice(head.length) : null
 }
 
 /**
@@ -63,12 +63,20 @@ export function dictationNotice(result) {
 }
 
 /**
+ * What clean up is told: the conversation, for the names in it, and the text on
+ * each side of the cursor, so that the words fit there.
+ */
+export function cleanupContext(messages, draft, at = draft.length) {
+  return { context: dictationContext(messages, draft), before: draft.slice(0, at).slice(-4000), after: draft.slice(at, at + 1000) }
+}
+
+/**
  * Recent conversation text, oldest first, for the names in it. DevX removes
  * credentials and then shortens it, so messages go whole: a cut could hide what
  * a secret is.
  */
 export function dictationContext(messages, draft = '') {
-  let left = 40_000 // within the server's message limit, however it is encoded
+  let left = 36_000 // with the text at the cursor, within the server's message limit, however it is encoded
   const parts = []
   const add = text => { if (text && text.length <= left) { parts.unshift(text); left -= text.length + 1; return true } }
   add(draft)
@@ -134,11 +142,28 @@ export function levelFromRMS(rms) {
 }
 
 /** Puts dictated text at the selection, spaced from the words around it. */
-export function insertDictation(value, text, start = value.length, end = start) {
-  const before = value.slice(0, start), after = value.slice(end)
-  const lead = before && !/\s$/.test(before) ? ' ' : ''
-  const trail = after && !/^[\s.,;:!?)]/.test(after) ? ' ' : ''
-  return { value: before + lead + text + trail + after, caret: (before + lead + text).length }
+export function insertDictation(value, text, at = value.length) {
+  let before = value.slice(0, at)
+  const after = value.slice(at)
+  // Tidied words can start with the punctuation that the text before them lacks.
+  // That goes right after the last word; .env does not.
+  const joins = /^([,;:!?]|\.(\s|$))/.test(text)
+  if (joins) before = before.replace(/[^\S\n]+$/, '')
+  const lead = before && !joins && !/[\s([{]$/.test(before) ? ' ' : ''
+  const trail = after && !/^[\s.,;:!?)\]}]/.test(after) ? ' ' : ''
+  const head = before + lead + text
+  return { value: head + trail + after, caret: head.length }
+}
+
+/**
+ * A result put into a draft: { value, caret, cleaned }. cleaned is for
+ * restoreSpoken, or null when the words are as spoken.
+ */
+export function placeDictation(draft, result, at) {
+  const next = insertDictation(draft, result.text, at)
+  if (!result.original) return { ...next, cleaned: null }
+  const spoken = insertDictation(draft, result.original, at)
+  return { ...next, cleaned: { head: next.value.slice(0, next.caret), spoken: spoken.value.slice(0, spoken.caret) } }
 }
 
 /** The desktop shell has no route for the audio stream, so it has no mic. */
@@ -236,12 +261,12 @@ export async function openMicrophone(onAudio, onLost, signal) {
  * onPhase('recording' | 'transcribing' | 'fixing'), onLevel(0–1),
  * onPartial(text), and onDone once: { text }, { error }, both when only some
  * of the words arrived, or null when cancelled.
- * With a cleanup, context() is sent along for the names in it, and text that
+ * With a cleanup, context() (see cleanupContext) is sent along, and text that
  * was changed comes with the original. unchanged says that cleaning up failed,
  * and check that a "not" came or went. stop(true) says that the owner did not
  * end the recording.
  */
-export function startDictation({ onPhase, onLevel, onPartial, onDone, cleanup = '', context = () => '' }, deps = {}) {
+export function startDictation({ onPhase, onLevel, onPartial, onDone, cleanup = '', context = () => ({ context: '' }) }, deps = {}) {
   const open = deps.openMicrophone ?? openMicrophone
   const Socket = deps.WebSocket ?? WebSocket
   const opening = new AbortController()
@@ -274,7 +299,7 @@ export function startDictation({ onPhase, onLevel, onPartial, onDone, cleanup = 
   function sendContext() {
     if (!cleanup || contextSent || stopSent || !socket) return
     contextSent = true
-    send(JSON.stringify({ context: context() }))
+    send(JSON.stringify(context()))
   }
   function send(data) {
     if (phase === 'done') return

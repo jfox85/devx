@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DICTATION_ERRORS, DICTATION_MAX_SECONDS, WORKLET, dictationContext, dictationNotice, insertDictation, restoreSpoken, levelFromRMS, openMicrophone, startDictation } from './dictation.js'
+import { DICTATION_ERRORS, DICTATION_MAX_SECONDS, WORKLET, cleanupContext, dictationContext, dictationNotice, insertDictation, placeDictation, restoreSpoken, levelFromRMS, openMicrophone, startDictation } from './dictation.js'
 
 class FakeSocket {
   constructor(url) { this.url = url; this.readyState = 0; this.bufferedAmount = 0; this.sent = []; FakeSocket.last = this }
@@ -104,7 +104,7 @@ describe('startDictation', () => {
     expect(calls.phases).toEqual(['recording', 'transcribing'])
   })
   it('sends the conversation first, and only when names are to be fixed', async () => {
-    const { session, mic, calls } = record({ cleanup: 'names', context: () => 'about Gatepost' })
+    const { session, mic, calls } = record({ cleanup: 'names', context: () => ({ context: 'about Gatepost' }) })
     mic.allow(); await settle()
     mic.onAudio('one', 0.1)
     FakeSocket.last.open()
@@ -114,7 +114,7 @@ describe('startDictation', () => {
     FakeSocket.last.reply({ text: 'the Gatepost' })
     expect(calls).toMatchObject({ phases: ['recording', 'transcribing', 'fixing'], done: [{ text: 'the Gatepost', original: 'the gate post' }] })
 
-    const later = record({ context: () => 'about Gatepost' })
+    const later = record({ context: () => ({ context: 'about Gatepost' }) })
     later.mic.allow(); await settle()
     FakeSocket.last.open()
     later.mic.onAudio('one', 0.1)
@@ -264,11 +264,25 @@ it('takes the newest conversation text, within a limit', () => {
   expect(dictationContext([{ role: 'tool', text: 'raw' }, { role: 'assistant', text: 'raw', subagent_notice: {} }])).toBe('')
 })
 it('goes back to the spoken words only while nothing before them or in them changed', () => {
-  const cleaned = { before: 'Yes. ', text: 'Yes.', original: 'um yes' }
+  const cleaned = { head: 'Yes. Yes.', spoken: 'Yes. um yes' }
   expect(restoreSpoken('Yes. Yes. No.', cleaned)).toBe('Yes. um yes No.')
   expect(restoreSpoken('Yes. Yes, please.', cleaned)).toBeNull()
   expect(restoreSpoken('So: Yes. Yes.', cleaned)).toBeNull()
   expect(restoreSpoken('Yes.', cleaned)).toBeNull()
+})
+it('gives back the spoken words with their own spacing', () => {
+  const next = placeDictation('Run it  now', { text: '. Then stop', original: 'um then stop' }, 7)
+  expect(next.value).toBe('Run it. Then stop now')
+  expect(restoreSpoken(next.value, next.cleaned)).toBe('Run it um then stop now')
+  expect(placeDictation('', { text: 'Yes.' }, 0)).toEqual({ value: 'Yes.', caret: 4, cleaned: null })
+})
+it('tells clean up what is on each side of the cursor', () => {
+  expect(cleanupContext([], 'Run it now', 6)).toEqual({ context: 'Run it now', before: 'Run it', after: ' now' })
+  expect(cleanupContext([], '')).toEqual({ context: '', before: '', after: '' })
+  const long = cleanupContext([{ role: 'user', text: 'x'.repeat(50_000) }], 'é'.repeat(30_000), 15_000)
+  expect(long.before).toHaveLength(4000)
+  expect(long.after).toHaveLength(1000)
+  expect(new TextEncoder().encode(JSON.stringify(long)).length).toBeLessThan(256 * 1024)
 })
 it('tells the owner what did not go as asked', () => {
   expect(dictationNotice(null)).toBe('')
@@ -279,8 +293,13 @@ it('tells the owner what did not go as asked', () => {
 it('spaces dictated text from the words around it', () => {
   expect(insertDictation('', 'Hi')).toEqual({ value: 'Hi', caret: 2 })
   expect(insertDictation('Fix', 'the bug')).toEqual({ value: 'Fix the bug', caret: 11 })
-  expect(insertDictation('Fix  now', 'it', 4, 4)).toEqual({ value: 'Fix it now', caret: 6 })
-  expect(insertDictation('Fix that.', 'this', 4, 8)).toEqual({ value: 'Fix this.', caret: 8 })
+  expect(insertDictation('Fix  now', 'it', 4)).toEqual({ value: 'Fix it now', caret: 6 })
+  expect(insertDictation('Fix (', 'it', 5).value).toBe('Fix (it')
+  expect(insertDictation('Fix ()', 'it', 5).value).toBe('Fix (it)')
+  // Punctuation joins the word before it.
+  expect(insertDictation('Run it', '. Then stop.').value).toBe('Run it. Then stop.')
+  expect(insertDictation('Run it ', ', but not today.').value).toBe('Run it, but not today.')
+  expect(insertDictation('Open the', '.env file').value).toBe('Open the .env file')
 })
 it('maps loudness to a bounded bar height', () => {
   expect(levelFromRMS(0)).toBe(0)

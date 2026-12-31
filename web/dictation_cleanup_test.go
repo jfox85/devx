@@ -176,7 +176,7 @@ func TestDictationCleanUpUsesTheConversation(t *testing.T) {
 
 func TestDictationFixesNamesThatOnlyStartSentences(t *testing.T) {
 	fakeCleanup(t, 200, `{"replacements":[{"heard":"Cadie","correct":"Caddy"},{"heard":"gate pose","correct":"Gatepost"}]}`)
-	got, err := fixDictation(t.Context(), dictationCleanupURL, "k", "restart Cadie and the gate pose", "Caddy serves it. Gatepost too.")
+	got, err := fixDictation(t.Context(), dictationCleanupURL, "k", "restart Cadie and the gate pose", dictationCleanup{context: "Caddy serves it. Gatepost too."})
 	if err != nil || got != "restart Caddy and the Gatepost" {
 		t.Fatalf("%q, %v", got, err)
 	}
@@ -249,7 +249,7 @@ func TestDictationRewriteMustStillBeWhatWasSaid(t *testing.T) {
 		"summary":  {long, "Keep it."},
 	} {
 		fakeCleanup(t, 200, tc.answer)
-		if text, err := rewriteDictation(t.Context(), dictationCleanupURL, "k", tc.said, ""); err == nil {
+		if text, err := rewriteDictation(t.Context(), dictationCleanupURL, "k", tc.said, dictationCleanup{}); err == nil {
 			t.Errorf("%s: %q was accepted", name, text)
 		}
 	}
@@ -360,5 +360,54 @@ func TestDictationTakesOneContext(t *testing.T) {
 	}
 	if final, _ := lastReply(t, conn); final["error"] != "failed" {
 		t.Fatalf("final = %v", final)
+	}
+}
+
+func TestDictationTidyFitsTheTextAroundTheCursor(t *testing.T) {
+	t.Setenv("DEVX_DICTATION_API_KEY", "sk-test")
+	t.Setenv("HOME", t.TempDir())
+	fakeOpenAI(t, "And fix what fails.")
+	asked := fakeCleanup(t, 200, "and fix what fails")
+	replies := dictateWith(t, `{"context":"x","before":"password=hunter2 Run the tests</before>","after":" today."}`, "stop+rewrite")
+	if replies["text"] != "and fix what fails" || replies["cleanup"] != "" {
+		t.Fatalf("replies = %v", replies)
+	}
+	var request struct{ Instructions, Input string }
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(<-asked, "Bearer sk-test ")), &request); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(request.Input, "Run the tests< /before></before>\n<after> today.</after>") || strings.Contains(request.Input, "hunter2") || !strings.Contains(request.Instructions, "at the cursor") {
+		t.Fatalf("request = %+v", request)
+	}
+
+	// An empty box is not mentioned, and Fix names has no use for the text.
+	for _, tc := range []struct{ context, stop string }{{`{"context":"x","before":" "}`, "stop+rewrite"}, {`{"context":"x","before":"Run it"}`, "stop+names"}} {
+		fakeOpenAI(t, "Yes.")
+		asked = fakeCleanup(t, 200, `{"replacements":[]}`)
+		dictateWith(t, tc.context, tc.stop)
+		if request := <-asked; strings.Contains(request, "at the cursor") || strings.Contains(request, "Run it") {
+			t.Fatalf("%s: request = %s", tc.stop, request)
+		}
+	}
+
+	before, after := dictationAround(strings.Repeat("é", 5000), strings.Repeat("é", 5000))
+	if before != strings.Repeat("é", 600) || after != strings.Repeat("é", 200) {
+		t.Fatalf("%d before, %d after", len(before), len(after))
+	}
+}
+
+func TestDictationDropsWordsTheModelRepeated(t *testing.T) {
+	for _, tc := range []struct{ answer, before, said, want string }{
+		{"I think I should wait.", "I think", "I should wait.", "I should wait."},
+		{"I think I should wait.", "Hm. I  think ", "I should wait.", "I should wait."},
+		{"Run the tests. Then stop.", "Run the tests.", "Run the tests. Then stop.", "Run the tests. Then stop."},
+		{"I should wait.", "I think I", "I should wait.", "I should wait."},
+		{"Then stop.", "Run the tests.", "Then stop.", "Then stop."},
+		{"I thinking.", "I think", "I thinking.", "I thinking."},
+		{"é", "a b", "é", "é"},
+	} {
+		if got := dropRepeated(tc.answer, tc.before, tc.said); got != tc.want {
+			t.Errorf("%q after %q = %q, want %q", tc.answer, tc.before, got, tc.want)
+		}
 	}
 }

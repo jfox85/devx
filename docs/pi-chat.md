@@ -175,7 +175,8 @@ Each browser remembers the choice:
   in the conversation or one of your projects, never a "not" or a number.
 - **Tidy** also takes out fillers, stutters and taken-back words ("five, no wait,
   ten"), and fixes punctuation. It is told to leave your wording and sentences
-  alone otherwise.
+  alone otherwise. It reads the text around the cursor, so that new words can carry
+  on a sentence without a stray capital or full stop. That text itself never changes.
 
 A model can get something wrong, so cleaned up text always goes to the draft for
 you to read and send. **↑** is there only for words as spoken. A note says when a
@@ -184,7 +185,8 @@ spoken text back until you edit it or what is before it.
 
 Both send OpenAI a list of names as soon as recording starts: your project names, and
 up to 100 names and file names found in the last 12,000 bytes of messages and your
-draft. The messages themselves are not sent. Tool output and subagent reports are not
+draft. The messages themselves are not sent. **Tidy** also sends up to 600 characters
+of your draft before the cursor and 200 after it. Tool output and subagent reports are not
 searched. Credentials in common forms are removed first, but no filter finds them
 all: use **As spoken** in a conversation that shows secrets, chosen before you start.
 **Fix names** uses `gpt-6-luna` and **Tidy** uses `gpt-6.1-terra`. If cleaning up fails,
