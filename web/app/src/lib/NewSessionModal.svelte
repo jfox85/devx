@@ -1,10 +1,11 @@
 <!-- web/app/src/lib/NewSessionModal.svelte -->
 <script>
   import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte'
-  import { createSession, startSession, getSettings, getTidyPlan, listModels, listProjects } from '../api.js'
+  import { askProject, createSession, startSession, getSettings, getTidyPlan, listModels, listProjects } from '../api.js'
   import { trapTab } from './focusTrap.js'
   import { portal } from './portal.js'
   import { guessProject } from './guessProject.js'
+  import { createProjectAsker } from './projectAsker.js'
   import TidyPanel from './TidyPanel.svelte'
   import { tidySummary } from './tidySummary.js'
   import ModelPicker from './chat/ModelPicker.svelte'
@@ -115,6 +116,19 @@
   let projectSettled = initial.project !== undefined
   let usualProject = project
   let projectGuessed = false
+  // When the prompt names no project or several, a model is asked. Its last
+  // answer stays while the next one is on its way, so the box does not flicker.
+  let askEnabled = false
+  let askedProject = ''
+  let pickingProject = false
+  let closed = false
+  const projectAsker = createProjectAsker({ ask: askProject, onAnswer: answer => { askedProject = answer } })
+  onDestroy(() => { closed = true; projectAsker.stop() })
+  // Going on to the settings means the prompt is written. Cancel, the microphone
+  // or another window do not, and a start asks by itself.
+  function askOnSettings(e) {
+    if (e.target.closest?.('#session-project, #session-agent, #session-model, #session-advanced, #session-advanced-panel')) projectAsker.flush()
+  }
   // Settings most sessions never change; the closed row says what is set.
   let advancedOpen = false
   let yolo = localStorage.getItem(YOLO_KEY) === '1'
@@ -145,11 +159,16 @@
 
   // Written out here, above everything that depends on project, so the agent
   // and target always belong to the project shown.
-  $: if (!projectSettled && !projectsLoading) {
-    const guess = guessProject(prompt, projects, projectNames, noWorktree)
+  // Nothing changes under an open project list; it follows once that closes.
+  $: if (!projectSettled && !projectsLoading && !projectListOpen) {
+    const named = guessProject(prompt, projects, projectNames, noWorktree)
+    // An answer is not carried over to a prompt begun afresh.
+    if (named || !prompt.trim()) askedProject = ''
+    const guess = named || (projects.includes(askedProject) ? askedProject : '')
     projectGuessed = !!guess && guess !== usualProject
     project = guess || usualProject
-  }
+    projectAsker.update(askEnabled && !named && !dictating ? prompt : '')
+  } else if (projectSettled) projectAsker.stop()
   $: effectiveDefaultTarget = projectTargets[project] || defaultTarget
   // A project without a worktree runs Pi on this machine and nothing else.
   $: piOnly = noWorktree.includes(project)
@@ -454,7 +473,7 @@
   let cleaned = null
   $: spokenPrompt = cleaned && !dictating ? restoreSpoken(prompt, cleaned) : null
   function useSpoken() {
-    if (spokenPrompt === null) return
+    if (spokenPrompt === null || loading) return
     prompt = spokenPrompt
     cleaned = null
     if (error === cleanupNotice) error = ''
@@ -470,7 +489,7 @@
   $: if (discarded && prompt !== discarded.prompt) discarded = null
   $: canRestore = !!discarded && !dictating
   async function restoreDiscarded() {
-    if (!canRestore) return
+    if (!canRestore || loading) return
     const next = placeDictation(prompt, { text: discarded.text }, dictationAt)
     discarded = null
     cleaned = null
@@ -539,6 +558,7 @@
       agents = settings.agents || []
       defaultAgent = settings.default_agent || 'pi'
       dictationEnabled = !!settings.dictation_enabled
+      askEnabled = !!settings.project_guess_enabled
     } catch { /* settings are optional; keep fallback */ }
     try {
       const projectData = await listProjects()
@@ -592,6 +612,15 @@
     loading = true
     error = ''
     progress = []
+    // Started before the project was clear, as when dictation starts it. The
+    // agent and target below follow the project.
+    if (text && projectAsker.waiting()) {
+      pickingProject = true
+      await projectAsker.settle()
+      await tick()
+      pickingProject = false
+      if (closed) return
+    }
     const options = {
       target: selectedTarget,
       agent: agents.length || model ? selectedAgent : undefined,
@@ -714,7 +743,7 @@
       >×</button>
     </div>
 
-    <form on:submit|preventDefault={() => handleSubmit(true)} class="p-4 space-y-3">
+    <form on:submit|preventDefault={() => handleSubmit(true)} on:focusin={askOnSettings} class="p-4 space-y-3">
       <fieldset disabled={!!managedStart && (loading || !!createdID || !!submission)} class="space-y-3 min-w-0 border-0 m-0 p-0">
       <div>
         {#if initial.handoff}
@@ -731,7 +760,7 @@
             on:keydown={onPromptKeydown}
             on:input={() => { if (cleaned && restoreSpoken(promptEl.value, cleaned) === null) cleaned = null; discarded = null }}
             rows={initial.handoff ? 12 : 5}
-            readonly={dictating}
+            readonly={dictating || loading}
             class:hidden={dictating && !hasPrompt}
             aria-describedby="session-prompt-hint"
             placeholder="Describe a task, a bug, or a question…"
@@ -818,9 +847,12 @@
         {/if}
       {/if}
       <div>
-        <label for="session-project" class="block text-gray-600 text-[11px] font-mono mb-1">
-          project
-        </label>
+        <div class="flex items-baseline justify-between gap-2 mb-1">
+          <label for="session-project" class="block text-gray-600 text-[11px] font-mono">project</label>
+          <!-- Always there, so that screen readers read out what appears in it,
+               and beside the label, so that nothing moves when it does. -->
+          <span role="status" aria-label="Project guess" class="text-right text-[11px] font-sans text-cyan-300/80">{#if projectGuessed}<span class="sr-only">{project}: </span>Picked from your prompt. Change it if that's wrong.{/if}</span>
+        </div>
         <div class="relative">
           <input
             id="session-project"
@@ -885,7 +917,6 @@
             </ul>
           {/if}
         </div>
-        {#if projectGuessed}<p role="status" class="mt-1 text-[11px] font-sans text-cyan-300/80">Picked from your prompt. Change it if that's wrong.</p>{/if}
         {#if tidyHint}
           <div class="mt-1 flex items-center gap-2 text-[11px] font-sans text-amber-200/80">
             <span class="min-w-0">{tidyHint}</span>
@@ -1092,7 +1123,7 @@
           type="submit"
           disabled={loading || preparing > 0 || dictating}
           class="flex-1 bg-cyan-400 hover:bg-cyan-300 text-[#06222b] py-2 min-h-11 lg:min-h-0 text-xs font-mono font-bold transition-colors disabled:opacity-40 rounded-md"
-        >{loading ? 'starting...' : prepared ? 'confirm start' : boat && hasPrompt ? (workers[worker]?.fresh ? 'start Boat VM and send' : 'start on Boat and send') : workers[worker]?.fresh ? 'create Boat VM' : emptySession ? 'create empty session' : managedStart ? 'review startup' : 'start'}</button>
+        >{pickingProject ? 'picking project...' : loading ? 'starting...' : prepared ? 'confirm start' : boat && hasPrompt ? (workers[worker]?.fresh ? 'start Boat VM and send' : 'start on Boat and send') : workers[worker]?.fresh ? 'create Boat VM' : emptySession ? 'create empty session' : managedStart ? 'review startup' : 'start'}</button>
         {/if}
       </div>
     </form>

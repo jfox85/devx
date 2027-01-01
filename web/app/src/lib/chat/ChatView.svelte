@@ -24,6 +24,8 @@
   }
   $: if (artifactViewerID || localViewer) ensureArtifactViewer()
   import TableScroll from './TableScroll.svelte'
+  import MermaidDiagram from './MermaidDiagram.svelte'
+  import { isMermaid } from './mermaid.js'
   import { undeliveredPrompts, managedPrompts, UNDELIVERED_PROMPT_EVENT } from '../undeliveredPrompt.js'
   import { artifactForHref, artifactReferences } from '../artifacts/artifactLinks.js'
   import { browserStorage, createPiChatController } from './chatController.js'
@@ -1058,6 +1060,8 @@
       </TableScroll>
     {:else if block.type === 'preformatted'}
       <pre aria-label="Plain text table" tabindex="0" style="tab-size:8" class="my-4 max-w-full overflow-x-auto rounded-xl border border-white/10 bg-white/[0.025] p-3 font-mono text-[13px] leading-6 whitespace-pre">{block.text}</pre>
+    {:else if isMermaid(block)}
+      <MermaidDiagram source={block.text} copied={copiedKey === `${key}:${bi}`} copyError={copyErrorKey === `${key}:${bi}`} onCopy={() => copyCode(`${key}:${bi}`, block.text)} onLayout={scrollIfPinned} />
     {:else if block.type === 'code'}
       <div class="relative group my-4 rounded-xl border border-white/[0.06] bg-[#0d1220] overflow-hidden">
         <div class="flex items-center justify-between px-3 py-1 border-b border-white/[0.06] text-[12px] text-gray-400">

@@ -638,7 +638,15 @@ The start box shows the prompt, project, agent and model (Pi's enabled models, o
 your agy account's models for Antigravity host sessions; `devx session create
 --model` does the same). Until you pick a project yourself, it
 follows a single project named in the prompt (by alias or display name; links and
-paths don't count) and otherwise stays on the last one used. Session type, branch name and
+paths don't count, and neither do "devx" and projects without a worktree). When
+that finds none or several and dictation has a key (`dictation_api_key` or
+`DEVX_DICTATION_API_KEY`), DevX asks OpenAI's `gpt-6-luna` decision model once you
+stop typing for 1.5 seconds, go on to another field or press start. That
+sends the first 2,000 characters of the prompt, and each project's
+name, description and last eight session titles, with credentials in common forms
+removed; `project_guess: off` in your own config (or `DEVX_PROJECT_GUESS=off`, which
+wins over the config) turns it off. If the model is not
+sure either, the box stays on the last project used. Session type, branch name and
 permission prompts are under **advanced**. The model applies to the first
 launch; after that the conversation keeps whatever model it is on.
 
@@ -1193,6 +1201,7 @@ you have sessions set aside. Open **?** for the full list of sections and badges
 - **Mobile-friendly** — responsive layout, soft key toolbar (Tab, Ctrl, arrows) for touchscreens
 - **Pi Chat / Terminal (opt-in)** — run `devx pi` in a human-owned host session for shared history, streaming and Send/Stop, with the same Pi TUI always available; [setup and limits](docs/pi-chat.md)
 - **Artifacts** — attach plans, reports, screenshots, logs, recordings, and docs to a session; view them next to the terminal and organize them into folders
+- **Mermaid diagrams** — fenced `mermaid` blocks are drawn inline in Pi and Antigravity chat, with buttons to view or copy the source
 - **Image upload** — paste, drag-and-drop, or use the `[img]` button to inject an image path into the terminal
 - **Send and go to next** — when another session needs you, the composer offers "send + next" (`Alt+Enter`): it sends your prompt, then opens the next session under **Needs you**, newest first, sessions you have not looked at before ones you have. It works in the terminal composer and in Pi chat; in Pi chat it moves on only once Pi has accepted the message, and while Pi is working it queues or redirects as you chose. With nothing else waiting, `Alt+Enter` just sends
 - **Start from a prompt** — New session asks what you want to work on. DevX names the branch from the prompt, creates the session, starts the agent and sends the prompt; "start in background" does the same without opening it. A branch name with no prompt still creates an empty session
@@ -1228,6 +1237,8 @@ auto_resume: on                         # "off": do not continue agents when the
 done_command: ""                        # e.g. "docker compose stop": runs in the worktree when
                                         # a session is filed Done (owner config only)
 done_commands: {}                       # per project alias, e.g. {web: "docker compose stop"}
+project_guess: on                       # "off": never ask a model which project a prompt is
+                                        # about (needs dictation_api_key; owner config only)
 session_title_model: ""                 # e.g. "anthropic/claude-haiku-4-5": a Pi model that
                                         # writes a short title for a session started from a
                                         # prompt. Empty keeps the title taken from the prompt.
