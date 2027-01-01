@@ -35,6 +35,8 @@ breaking changes, which are always called out).
   manager with agent access. `pi_finish_host` stops the VM.
 - Agents stopped at an Antigravity permission prompt report `needs_human`.
   `pi_mcp.agy_args` sets extra `agy acp` arguments.
+- **Security:** redaction now also masks secrets in JSON, quoted passwords with
+  spaces, URL passwords, Basic auth, and Stripe, webhook and GitLab tokens.
 
 ### Go package cleanup
 
