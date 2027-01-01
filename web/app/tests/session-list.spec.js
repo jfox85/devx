@@ -1992,7 +1992,7 @@ test('a model picks the project when the prompt names several, also for a quick 
   await prompt.fill('In ToneClone, do what the agent library does')
   await page.waitForTimeout(600) // a short pause in typing does not ask
   expect(asked).toEqual([])
-  // Leaving the prompt asks without waiting for the idle time.
+  // Going on to another field asks without waiting for the idle time.
   await dialog.locator('#session-model').focus()
   await expect(project).toHaveValue('toneclone', { timeout: 700 })
   await expect(dialog).toContainText('Picked from your prompt')
@@ -2012,6 +2012,35 @@ test('a model picks the project when the prompt names several, also for a quick 
   expect(asked).toHaveLength(2)
   expect(api.posted).toHaveLength(1)
   expect(api.posted[0]).toMatchObject({ prompt: 'Make the voices sound right', project: 'tc-cache' })
+})
+
+test('a guess never changes the project under an open list, and cancel does not ask', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('devx_last_project', 'nibit'))
+  const dialog = await openNewSession(page)
+  await page.route('**/api/settings', route => route.fulfill({ json: { ...agentSettings, project_guess_enabled: true } }))
+  let asked = 0
+  await page.route('**/api/projects/guess', route => { asked++; return route.fulfill({ json: { project: 'toneclone' } }) })
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.keyboard.press('Control+Shift+C')
+  const project = dialog.locator('#session-project'), prompt = dialog.locator('#session-prompt')
+  await expect(project).toHaveValue('nibit')
+  await prompt.fill('Make the voices sound right')
+  const answered = page.waitForResponse('**/api/projects/guess')
+  await project.click()
+  await answered
+  await page.waitForTimeout(200)
+  await expect(project).toHaveAttribute('placeholder', 'nibit')
+  await expect(dialog).not.toContainText('Picked from your prompt')
+  await page.keyboard.press('Escape')
+  await expect(project).toHaveValue('toneclone')
+  await expect(dialog).toContainText('Picked from your prompt')
+  expect(asked).toBe(1)
+  await prompt.fill('Something else entirely')
+  await dialog.getByRole('button', { name: 'cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await page.waitForTimeout(1800)
+  expect(asked).toBe(1)
 })
 
 test('Pinned folds away, says what is happening inside, and stays folded after a reload', async ({ page }) => {

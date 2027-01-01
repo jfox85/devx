@@ -1,6 +1,6 @@
 // createProjectAsker asks the server which project a prompt is about, once the
-// prompt has been left alone for a while or loses focus, not at every pause in
-// typing. Only the answer for the newest prompt counts.
+// prompt has been left alone for a while or the owner goes on to another field,
+// not at every pause in typing. Only the answer for the newest prompt counts.
 export function createProjectAsker({ ask, onAnswer, delay = 1500 }) {
   let text = ''
   let timer = null
@@ -38,7 +38,7 @@ export function createProjectAsker({ ask, onAnswer, delay = 1500 }) {
       text = next
       if (text) timer = setTimeout(run, delay)
     },
-    // The prompt lost focus: no need to wait for more typing.
+    // No more typing is expected, so there is no need to wait for it.
     flush() { if (timer) run() },
     waiting: () => !!(timer || pending),
     // Resolves once the answer is in. After limit ms it counts as no guess, so

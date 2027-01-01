@@ -123,6 +123,11 @@
   let closed = false
   const projectAsker = createProjectAsker({ ask: askProject, onAnswer: answer => { askedProject = answer } })
   onDestroy(() => { closed = true; projectAsker.stop() })
+  // Going on to the settings means the prompt is written. Cancel, the microphone
+  // or another window do not, and a start asks by itself.
+  function askOnSettings(e) {
+    if (e.target.closest?.('#session-project, #session-agent, #session-model, #session-advanced')) projectAsker.flush()
+  }
   // Settings most sessions never change; the closed row says what is set.
   let advancedOpen = false
   let yolo = localStorage.getItem(YOLO_KEY) === '1'
@@ -153,7 +158,8 @@
 
   // Written out here, above everything that depends on project, so the agent
   // and target always belong to the project shown.
-  $: if (!projectSettled && !projectsLoading) {
+  // Nothing changes under an open project list; it follows once that closes.
+  $: if (!projectSettled && !projectsLoading && !projectListOpen) {
     const named = guessProject(prompt, projects, projectNames, noWorktree)
     // An answer is not carried over to a prompt begun afresh.
     if (named || !prompt.trim()) askedProject = ''
@@ -161,7 +167,7 @@
     projectGuessed = !!guess && guess !== usualProject
     project = guess || usualProject
     projectAsker.update(askEnabled && !named && !dictating ? prompt : '')
-  } else projectAsker.stop()
+  } else if (projectSettled) projectAsker.stop()
   $: effectiveDefaultTarget = projectTargets[project] || defaultTarget
   // A project without a worktree runs Pi on this machine and nothing else.
   $: piOnly = noWorktree.includes(project)
@@ -732,7 +738,7 @@
       >×</button>
     </div>
 
-    <form on:submit|preventDefault={() => handleSubmit(true)} class="p-4 space-y-3">
+    <form on:submit|preventDefault={() => handleSubmit(true)} on:focusin={askOnSettings} class="p-4 space-y-3">
       <fieldset disabled={!!managedStart && (loading || !!createdID || !!submission)} class="space-y-3 min-w-0 border-0 m-0 p-0">
       <div>
         {#if initial.handoff}
@@ -747,7 +753,6 @@
             bind:this={promptEl}
             bind:value={prompt}
             on:keydown={onPromptKeydown}
-            on:blur={() => projectAsker.flush()}
             on:input={() => { if (cleaned && restoreSpoken(promptEl.value, cleaned) === null) cleaned = null; discarded = null }}
             rows={initial.handoff ? 12 : 5}
             readonly={dictating || loading}
