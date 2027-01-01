@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/jfox85/devx/agy"
 	"github.com/jfox85/devx/caddy"
@@ -32,6 +33,7 @@ var (
 	agentYoloFlag         bool
 	modelFlag             string
 	effortFlag            string
+	skipRouteSyncFlag     bool
 )
 
 func expandUserPath(path string) string {
@@ -96,6 +98,8 @@ func init() {
 	sessionCreateCmd.Flags().StringVar(&modelFlag, "model", "", "Model to start with: provider/model for Pi, or a model from 'agy models' for agy and agy-chat (default: the agent's own default)")
 	sessionCreateCmd.Flags().StringVar(&effortFlag, "effort", "", "Effort to start with, for Pi with --model: off, minimal, low, medium, high, xhigh or max, as far as the model supports it (default: Pi's own default)")
 	sessionCreateCmd.Flags().BoolVar(&agentYoloFlag, "yolo", false, "Run the agent without permission prompts (agy, codex, claude)")
+	sessionCreateCmd.Flags().BoolVar(&skipRouteSyncFlag, "skip-route-sync", false, "Skip synchronous Caddy/Cloudflare route sync (caller syncs asynchronously)")
+	_ = sessionCreateCmd.Flags().MarkHidden("skip-route-sync")
 }
 
 func runSessionCreate(cmd *cobra.Command, args []string) error {
@@ -315,11 +319,16 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	// Unless the owner turned auto-pull off, a new branch starts from origin's default branch, so
 	// leftovers in the project folder can neither block nor affect it.
 	var baseRef string
+	var wtOpts session.WorktreeOptions
 	if project != nil && project.StartsFromOrigin() {
 		fmt.Println("Getting the latest changes from origin...")
-		var warnings []string
-		baseRef, warnings = session.PrepareSessionBase(projectPath, project.DefaultBranch)
-		for _, warning := range warnings {
+		baseRes := session.PrepareSessionBaseWithFreshness(projectPath, project.DefaultBranch, session.DefaultFetchFreshness)
+		baseRef = baseRes.Base
+		wtOpts = session.WorktreeOptions{
+			SkipFetch:      baseRes.FetchAttempted,
+			FetchSucceeded: baseRes.FetchSucceeded,
+		}
+		for _, warning := range baseRes.Warnings {
 			fmt.Printf("Warning: %s\n", warning)
 		}
 	}
@@ -365,9 +374,9 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	// prompt) must instead be new, and is refused if anything has it.
 	var worktreePath string
 	if newBranchOnlyFlag {
-		worktreePath, err = session.CreateNewWorktree(projectPath, name, baseRef)
+		worktreePath, err = session.CreateNewWorktreeWithOptions(projectPath, name, baseRef, wtOpts)
 	} else {
-		worktreePath, err = session.CreateWorktree(projectPath, name, detachFlag, baseRef)
+		worktreePath, err = session.CreateWorktreeWithOptions(projectPath, name, detachFlag, baseRef, wtOpts)
 	}
 	if err != nil {
 		return err
@@ -376,7 +385,19 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to copy bootstrap files: %w", err)
 	}
 
-	// Add session to metadata with project information
+	// Build hostname map for environment variables and metadata before writing
+	// sessions.json so all initial fields land in a single atomic write.
+	hostnames := make(map[string]string)
+	for serviceName := range portAllocation.Ports {
+		hostname := caddy.BuildHostname(name, serviceName, projectAlias)
+		if hostname == "" {
+			continue
+		}
+		hostnames[serviceName] = hostname
+	}
+
+	// Add session to metadata with project, agent, display name, and route
+	// information in one locked atomic write.
 	// Get the branch name for the session
 	branchName := name // Default to session name
 	gitCmd := exec.Command("git", "branch", "--show-current")
@@ -385,38 +406,19 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		branchName = strings.TrimSpace(string(output))
 	}
 
-	if err := store.AddSessionWithProject(name, branchName, worktreePath, portAllocation.Ports, projectAlias, projectPath); err != nil {
-		// If we fail to save metadata, we should clean up the worktree
-		// For now, we'll just return the error
-		return fmt.Errorf("failed to save session metadata: %w", err)
-	}
-
-	if err := store.UpdateSession(name, func(s *session.Session) {
+	if err := store.AddSessionWithSetup(name, branchName, worktreePath, portAllocation.Ports, projectAlias, projectPath, func(s *session.Session) {
 		s.Agent = agentName
 		s.AgentYolo = agentYoloFlag
 		s.StartModel = startModel
 		s.StartEffort = startEffort
-	}); err != nil {
-		fmt.Printf("Warning: failed to record session agent: %v\n", err)
-	}
-
-	// Set display name if provided
-	if createDisplayNameFlag != "" {
-		if err := store.UpdateSession(name, func(s *session.Session) {
+		if createDisplayNameFlag != "" {
 			s.DisplayName = createDisplayNameFlag
-		}); err != nil {
-			fmt.Printf("Warning: failed to set display-name: %v\n", err)
 		}
-	}
-
-	// Build hostname map for environment variables
-	hostnames := make(map[string]string)
-	for serviceName := range portAllocation.Ports {
-		hostname := caddy.BuildHostname(name, serviceName, projectAlias)
-		if hostname == "" {
-			continue
+		if len(hostnames) > 0 {
+			s.Routes = hostnames
 		}
-		hostnames[serviceName] = hostname
+	}); err != nil {
+		return fmt.Errorf("failed to save session metadata: %w", err)
 	}
 
 	// Build external hostnames if CF tunnel is configured
@@ -460,15 +462,6 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 	}
 	if err := session.GenerateTmuxpConfig(worktreePath, tmuxpData, projectPath); err != nil {
 		return fmt.Errorf("failed to generate tmuxp config: %w", err)
-	}
-
-	// Update session with hostname information
-	if len(hostnames) > 0 {
-		if err := store.UpdateSession(name, func(s *session.Session) {
-			s.Routes = hostnames
-		}); err != nil {
-			fmt.Printf("Warning: failed to update session routes: %v\n", err)
-		}
 	}
 
 	// Start the target (container for docker, no-op for host)
@@ -545,12 +538,28 @@ func runSessionCreate(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Sync all Caddy routes (writes config file + reloads)
-	if err := syncAllCaddyRoutes(); err != nil {
-		fmt.Printf("Warning: %v\n", err)
-	}
-	if err := syncAllCloudflareRoutes(); err != nil {
-		fmt.Printf("Warning: Cloudflare sync failed: %v\n", err)
+	// Sync all Caddy & Cloudflare routes in parallel, unless the caller
+	// (e.g. `devx web`) handles route sync asynchronously so tmux/agent can
+	// start immediately.
+	if !skipRouteSyncFlag {
+		var syncWG sync.WaitGroup
+		var caddyErr, cfErr error
+		syncWG.Add(2)
+		go func() {
+			defer syncWG.Done()
+			caddyErr = syncAllCaddyRoutesWith(store, registry)
+		}()
+		go func() {
+			defer syncWG.Done()
+			cfErr = syncAllCloudflareRoutesWith(store, registry)
+		}()
+		syncWG.Wait()
+		if caddyErr != nil {
+			fmt.Printf("Warning: %v\n", caddyErr)
+		}
+		if cfErr != nil {
+			fmt.Printf("Warning: Cloudflare sync failed: %v\n", cfErr)
+		}
 	}
 
 	fmt.Printf("Created session '%s' at %s\n", name, worktreePath)

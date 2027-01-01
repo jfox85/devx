@@ -8,6 +8,7 @@
 // no record), the page keeps asking for `lateFor` more, so a prompt the server
 // sends after all can be taken out of the composer again.
 
+const POLL_RAMP_MS = [300, 500, 800, 1500]
 const POLL_MS = 1500
 const SETTLED = new Set(['sent', 'skipped', 'manual', 'failed', 'unknown'])
 
@@ -23,11 +24,13 @@ export async function followFirstPrompt({
 }) {
   const giveUpAt = now() + deadline
   let status = { state: 'starting' }
+  let attempt = 0
   while (!isCancelled() && now() < giveUpAt) {
     status = await ask(getStatus)
     if (isCancelled()) return null
     if (SETTLED.has(status.state)) break
-    await sleep(POLL_MS)
+    const delay = POLL_RAMP_MS[Math.min(attempt++, POLL_RAMP_MS.length - 1)]
+    await sleep(delay)
   }
   if (isCancelled()) return null
   if (status.state === 'sent' || status.state === 'skipped') return status

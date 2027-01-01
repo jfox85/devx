@@ -27,6 +27,7 @@ esac`
 			t.Fatal(err)
 		}
 	}
+	t.Setenv("DEVX_USE_TMUXP", "1")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
 	if err := os.WriteFile(filepath.Join(worktree, ".tmuxp.yaml"), []byte("windows:\n- window_name: a\n"), 0o600); err != nil {
 		t.Fatal(err)

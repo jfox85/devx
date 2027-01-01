@@ -44,8 +44,16 @@ func TestDefaultRouteSyncNeverPublishesLocalOnly(t *testing.T) {
 	writeFakeCaddy(t, bin, caddyLog)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var apiHits atomic.Int64
+	var reloadedBody atomic.Value
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiHits.Add(1)
+		if r.Method == http.MethodPost && r.URL.Path == "/load" {
+			var buf [64 * 1024]byte
+			n, _ := r.Body.Read(buf[:])
+			reloadedBody.Store(string(buf[:n]))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[]`))
 	}))
@@ -104,10 +112,12 @@ func TestDefaultRouteSyncNeverPublishesLocalOnly(t *testing.T) {
 	if !strings.Contains(string(tunnel), "proj-normal-web.example.test") {
 		t.Fatalf("ordinary external route missing:\n%s", tunnel)
 	}
-	// The fake caddy was asked to reload the file we checked; nothing else.
-	if b, _ := os.ReadFile(caddyLog); !strings.HasPrefix(string(b), "reload --config ") {
-		t.Fatalf("unexpected caddy argv: %q", b)
+	// Caddy's Admin HTTP API received the same filtered config via POST /load.
+	reloadedPayload, _ := reloadedBody.Load().(string)
+	if reloadedPayload == "" || strings.Contains(reloadedPayload, "managed") || !strings.Contains(reloadedPayload, "41001") {
+		t.Fatalf("unexpected Caddy /load payload: %q", reloadedPayload)
 	}
+	_ = caddyLog
 
 	// Health check (talks only to the fake API): no route is expected for
 	// the local-only session.

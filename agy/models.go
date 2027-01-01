@@ -3,6 +3,9 @@ package agy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,6 +24,7 @@ const ModelProvider = "agy"
 
 const (
 	modelsTTL     = time.Minute
+	modelsDiskTTL = 5 * time.Minute
 	modelsRetry   = 5 * time.Second // how long a failure is remembered
 	modelsTimeout = 20 * time.Second
 )
@@ -118,6 +122,10 @@ func listModels(bin string) ([]Model, error) {
 	if strings.ContainsAny(bin, "/\\") && !filepath.IsAbs(bin) {
 		return nil, &ModelsError{Err: fmt.Errorf("agy.command %q is a relative path; use an absolute path or a command name on PATH", bin)}
 	}
+	cachePath := agyModelsCachePath(bin)
+	if cached, ok := readAgyModelsDiskCache(cachePath, modelsDiskTTL); ok {
+		return cached, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), modelsTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "models")
@@ -132,7 +140,69 @@ func listModels(bin string) ([]Model, error) {
 	if len(models) == 0 {
 		return nil, &ModelsError{Err: errors.New("agy listed none; is it signed in?")}
 	}
+	writeAgyModelsDiskCache(cachePath, models)
 	return models, nil
+}
+
+type agyDiskCacheEntry struct {
+	UpdatedAt time.Time `json:"updated_at"`
+	Models    []Model   `json:"models"`
+}
+
+func agyModelsCachePath(bin string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(bin))
+	return filepath.Join(home, ".config", "devx", "cache", "agy-models-"+hex.EncodeToString(sum[:8])+".json")
+}
+
+func readAgyModelsDiskCache(path string, ttl time.Duration) ([]Model, bool) {
+	if path == "" || ttl <= 0 {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var entry agyDiskCacheEntry
+	if json.Unmarshal(data, &entry) != nil || len(entry.Models) == 0 || time.Since(entry.UpdatedAt) >= ttl {
+		return nil, false
+	}
+	return entry.Models, true
+}
+
+func writeAgyModelsDiskCache(path string, models []Model) {
+	if path == "" || len(models) == 0 {
+		return
+	}
+	data, err := json.Marshal(agyDiskCacheEntry{UpdatedAt: time.Now(), Models: models})
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".cache-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	_ = tmp.Chmod(0o600)
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+	}
 }
 
 // parseModels reads `agy models`: one "<id>\t<name>" row per model. Other
