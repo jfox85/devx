@@ -461,7 +461,7 @@
   let cleaned = null
   $: spokenPrompt = cleaned && !dictating ? restoreSpoken(prompt, cleaned) : null
   function useSpoken() {
-    if (spokenPrompt === null) return
+    if (spokenPrompt === null || loading) return
     prompt = spokenPrompt
     cleaned = null
     if (error === cleanupNotice) error = ''
@@ -477,7 +477,7 @@
   $: if (discarded && prompt !== discarded.prompt) discarded = null
   $: canRestore = !!discarded && !dictating
   async function restoreDiscarded() {
-    if (!canRestore) return
+    if (!canRestore || loading) return
     const next = placeDictation(prompt, { text: discarded.text }, dictationAt)
     discarded = null
     cleaned = null
