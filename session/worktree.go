@@ -85,12 +85,32 @@ func IsWorktreeCheckedOut(repoPath, branchName string) (bool, string, error) {
 	return false, "", nil
 }
 
+// WorktreeOptions controls optional optimizations during worktree creation.
+type WorktreeOptions struct {
+	// SkipFetch skips calling FetchOrigin when the caller already fetched
+	// origin with --prune (for example via PrepareSessionBaseWithFreshness).
+	SkipFetch bool
+	// FetchSucceeded reports whether that prior fetch succeeded.
+	FetchSucceeded bool
+}
+
+// Test seams for verifying redundant network calls are avoided.
+var (
+	runFetchOrigin    = FetchOrigin
+	runBranchOnOrigin = branchOnOrigin
+)
+
 // CreateWorktree creates a new git worktree and returns the path to it.
 // If the branch is already checked out in an existing worktree (anywhere in
 // the repo — including paths created by external tools like Claude Code),
 // that existing worktree path is returned and reused rather than failing.
 // A branch that does not exist yet starts at base, or at HEAD if base is empty.
 func CreateWorktree(repoPath, name string, detach bool, base string) (string, error) {
+	return CreateWorktreeWithOptions(repoPath, name, detach, base, WorktreeOptions{})
+}
+
+// CreateWorktreeWithOptions is CreateWorktree with caller-supplied fetch state.
+func CreateWorktreeWithOptions(repoPath, name string, detach bool, base string, opts WorktreeOptions) (string, error) {
 	worktreePath := filepath.Join(repoPath, ".worktrees", name)
 
 	// Prune stale worktree registrations upfront. This handles the case where a
@@ -151,9 +171,12 @@ func CreateWorktree(repoPath, name string, detach bool, base string) (string, er
 		}
 	}
 
-	// Fetch from origin to ensure remote refs are current (non-fatal)
-	if err := FetchOrigin(repoPath); err != nil {
-		fmt.Printf("Warning: could not fetch from origin: %v\n", err)
+	// Fetch from origin to ensure remote refs are current (non-fatal), unless
+	// the caller already fetched origin with --prune.
+	if !opts.SkipFetch {
+		if err := runFetchOrigin(repoPath); err != nil {
+			fmt.Printf("Warning: could not fetch from origin: %v\n", err)
+		}
 	}
 
 	// Check local branch first
@@ -263,22 +286,34 @@ const NameInUseMessage = "already exists; pick another name"
 // owner cannot start an agent on code somebody else put there. The branch
 // starts at base, or at HEAD if base is empty.
 func CreateNewWorktree(repoPath, name, base string) (string, error) {
+	return CreateNewWorktreeWithOptions(repoPath, name, base, WorktreeOptions{})
+}
+
+// CreateNewWorktreeWithOptions is CreateNewWorktree with caller-supplied fetch state.
+func CreateNewWorktreeWithOptions(repoPath, name, base string, opts WorktreeOptions) (string, error) {
 	worktreePath := filepath.Join(repoPath, ".worktrees", name)
 	if err := PruneWorktrees(repoPath); err != nil {
 		fmt.Printf("Warning: failed to prune worktrees: %v\n", err)
 	}
-	// Fetch so a branch somebody pushed is seen. A failed fetch is not fatal:
-	// origin is still asked directly below, and the last-known refs checked.
-	if err := FetchOrigin(repoPath); err != nil {
-		fmt.Printf("Warning: could not fetch from origin: %v\n", err)
+	fetchOK := opts.FetchSucceeded
+	if !opts.SkipFetch {
+		// Fetch so a branch somebody pushed is seen. A failed fetch is not fatal:
+		// origin is still asked directly below, and the last-known refs checked.
+		if err := runFetchOrigin(repoPath); err != nil {
+			fmt.Printf("Warning: could not fetch from origin: %v\n", err)
+			fetchOK = false
+		} else {
+			fetchOK = true
+		}
 	}
 	inUse, err := NameInUse(repoPath, name)
 	if err != nil {
 		return "", fmt.Errorf("could not check whether %q is free: %w", name, err)
 	}
-	if !inUse {
-		// A clone that tracks only some branches has no ref for the others.
-		inUse = branchOnOrigin(repoPath, name)
+	if !inUse && (!fetchOK || !hasFullHeadsRefspec(repoPath)) {
+		// A clone that tracks only some branches (or whose fetch failed) may
+		// lack a local remote-tracking ref for branches on origin.
+		inUse = runBranchOnOrigin(repoPath, name)
 	}
 	if inUse {
 		return "", fmt.Errorf("a branch or worktree named %q %s", name, NameInUseMessage)
@@ -291,6 +326,23 @@ func CreateNewWorktree(repoPath, name, base string) (string, error) {
 		return "", fmt.Errorf("failed to create worktree: %w\n%s", err, output)
 	}
 	return worktreePath, nil
+}
+
+// hasFullHeadsRefspec reports whether origin's fetch refspec maps all remote
+// heads into refs/remotes/origin/*, so a successful fetch makes local
+// refs/remotes/origin/<name> authoritative without an extra git ls-remote call.
+func hasFullHeadsRefspec(repoPath string) bool {
+	out, err := runBaseGit(repoPath, "config", "--get-all", "remote.origin.fetch")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(out, "\n") {
+		spec := strings.TrimSpace(line)
+		if spec == "+refs/heads/*:refs/remotes/origin/*" || spec == "refs/heads/*:refs/remotes/origin/*" {
+			return true
+		}
+	}
+	return false
 }
 
 // branchOnOrigin asks origin itself whether it has the branch. It reports

@@ -25,11 +25,17 @@ func (m *Manager) ThinkingLevels() (map[string][]string, error) {
 	if m.thinking.levels != nil && time.Since(m.thinking.at) < modelCatalogTTL {
 		return m.thinking.levels, nil
 	}
+	cachePath := m.catalogCachePath("pi-thinking")
+	if cached, ok := readThinkingDiskCache(cachePath, modelDiskCacheTTL); ok {
+		m.thinking.levels, m.thinking.at = cached, time.Now()
+		return cached, nil
+	}
 	levels, err := m.piThinkingLevels()
 	if err != nil {
 		return nil, err
 	}
 	m.thinking.levels, m.thinking.at = levels, time.Now()
+	writeThinkingDiskCache(cachePath, levels)
 	return levels, nil
 }
 

@@ -399,13 +399,20 @@ func (s *SessionStore) AddSession(name, branch, path string, ports map[string]in
 
 // AddSessionWithProject adds a new session to the store with project information
 func (s *SessionStore) AddSessionWithProject(name, branch, path string, ports map[string]int, projectAlias, projectPath string) error {
+	return s.AddSessionWithSetup(name, branch, path, ports, projectAlias, projectPath, nil)
+}
+
+// AddSessionWithSetup adds a new session with project information and applies
+// setup to the new record within the same locked atomic write, avoiding
+// multiple read-modify-write cycles on sessions.json during session creation.
+func (s *SessionStore) AddSessionWithSetup(name, branch, path string, ports map[string]int, projectAlias, projectPath string, setup func(*Session)) error {
 	return s.Mutate(func(fresh *SessionStore) error {
 		if _, exists := fresh.Sessions[name]; exists {
 			return fmt.Errorf("session %s already exists", name)
 		}
 
 		now := time.Now()
-		fresh.Sessions[name] = &Session{
+		sess := &Session{
 			Name:         name,
 			ProjectAlias: projectAlias,
 			ProjectPath:  projectPath,
@@ -417,6 +424,10 @@ func (s *SessionStore) AddSessionWithProject(name, branch, path string, ports ma
 			InstanceID:   NewInstanceID(),
 			UpdatedAt:    now,
 		}
+		if setup != nil {
+			setup(sess)
+		}
+		fresh.Sessions[name] = sess
 		return nil
 	})
 }

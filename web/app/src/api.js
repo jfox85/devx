@@ -180,6 +180,11 @@ export async function startSession(prompt, project, options = {}) {
   return res.json()
 }
 
+export function prefetchProject(project) {
+  const q = project ? '?project=' + encodeURIComponent(project) : ''
+  return apiFetch('/projects/prefetch' + q, { method: 'POST' }).catch(() => {})
+}
+
 export function waitForSessionCreate(name, onProgress, options = {}) {
   return pollSessionCreate(name, onProgress, options)
 }
@@ -201,13 +206,18 @@ export async function getStartStatus(name) {
 // An error with createFailed set means the server said the create itself
 // failed. Any other error means this page could not find out; the session may
 // well exist, so the caller should look before offering a retry.
-async function pollSessionCreate(name, onProgress, { timeoutMs = 300000, intervalMs = 2000 } = {}) {
+const CREATE_POLL_RAMP_MS = [150, 250, 400, 750, 1200, 2000]
+
+async function pollSessionCreate(name, onProgress, { timeoutMs = 300000, intervalMs = null } = {}) {
   const deadline = Date.now() + timeoutMs
   let missing = 0
+  let attempt = 0
   // The deadline is checked after each answer, never before asking: a laptop
   // that slept through the allowance still asks once more before giving up.
   for (let last = false; ; ) {
-    await new Promise(r => setTimeout(r, intervalMs))
+    const delay = intervalMs ?? CREATE_POLL_RAMP_MS[Math.min(attempt, CREATE_POLL_RAMP_MS.length - 1)]
+    attempt++
+    await new Promise(r => setTimeout(r, delay))
     let res
     try {
       res = await apiFetch('/sessions/create-status?name=' + encodeURIComponent(name))

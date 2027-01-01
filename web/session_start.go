@@ -98,6 +98,8 @@ var (
 	firstPromptSettle = 15 * time.Second
 	generateTitle     = generateSessionTitle
 	branchTaken       = sessionBranchTaken
+	runPrefetchOrigin = session.PrefetchOrigin
+	prefetchInFlight  sync.Map // projectPath -> struct{}
 
 	// maxConcurrentStarts caps how many prompt-first starts run at once. Each
 	// one creates a worktree and starts an agent, so a runaway client must not
@@ -488,6 +490,51 @@ func handleStartStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
+// handlePrefetchProject starts a speculative, singleflight-deduplicated
+// `git fetch origin --prune` in the background when the user opens the New
+// Session modal or selects a project, so origin is already fresh when they
+// submit their prompt.
+func handlePrefetchProject(w http.ResponseWriter, r *http.Request) {
+	if !sameOriginRequest(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "same-origin request required"})
+		return
+	}
+	alias := strings.TrimSpace(r.URL.Query().Get("project"))
+	registry, err := config.LoadProjectRegistry()
+	if err != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var proj *config.Project
+	if alias != "" {
+		proj, _ = registry.GetProject(alias)
+	} else if cwd, err := os.Getwd(); err == nil {
+		_, proj = registry.FindProjectForDir(cwd)
+	}
+	if proj == nil || proj.Path == "" || proj.NoWorktree || !proj.StartsFromOrigin() {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if _, loaded := prefetchInFlight.LoadOrStore(proj.Path, struct{}{}); !loaded {
+		path, branch := proj.Path, proj.DefaultBranch
+		go func() {
+			defer prefetchInFlight.Delete(path)
+			_ = runPrefetchOrigin(path, branch, 20*time.Second)
+		}()
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "prefetching"})
+}
+
+// notifyWindowsChanged asks any browser viewing name to refresh its tmux
+// windows and Pi Chat discovery immediately (avoiding the 15s background poll).
+func (s *Server) notifyWindowsChanged(name string) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{"session": name})
+	s.hub.broadcastEvent("windows", string(payload))
+}
+
 // notifySessionChanged asks open browsers to reload their session list.
 func (s *Server) notifySessionChanged(name string) {
 	invalidateSessionListCache()
@@ -526,7 +573,9 @@ func (s *Server) sendFirstPrompt(ctx context.Context, name, prompt string, files
 		state.set(firstPromptFailed, "The agent could not be started: "+err.Error()+". Your prompt is in the composer, ready to send.")
 		return
 	}
-	deadline := time.Now().Add(firstPromptTimeout)
+	s.notifyWindowsChanged(name)
+	startedAt := time.Now()
+	deadline := startedAt.Add(firstPromptTimeout)
 	noCommands, noImages := 0, 0
 	history := promptHistory{}
 	for time.Now().Before(deadline) {
@@ -553,24 +602,35 @@ func (s *Server) sendFirstPrompt(ctx context.Context, name, prompt string, files
 			// The agent's hooks report the turn. DevX does not mark it working
 			// itself: without hooks nothing would ever clear that mark.
 			state.set(firstPromptSent, "")
+			s.notifyWindowsChanged(name)
 			return
 		case promptUncertain:
 			state.set(firstPromptFailed, "DevX could not confirm the agent received the prompt. Check the session before sending it again.")
+			s.notifyWindowsChanged(name)
 			return
 		case promptAlreadySent:
 			state.set(firstPromptSkipped, "This prompt was already in the session when its agent was ready, so DevX did not send it again.")
+			s.notifyWindowsChanged(name)
 			return
 		case promptEarlierConversation:
 			state.set(firstPromptManual, "The agent reopened an earlier conversation, so DevX did not send into it. Your prompt is in the composer, ready to send.")
+			s.notifyWindowsChanged(name)
 			return
 		case promptImagesRefused:
 			state.set(firstPromptFailed, "The selected model does not accept images. Your prompt is in the composer; switch the model before sending it.")
+			s.notifyWindowsChanged(name)
 			return
 		case promptNoCommands:
 			state.set(firstPromptManual, "This agent cannot take a prompt from DevX. It is in the composer, ready to send.")
 			return
 		}
-		if !sleepCtx(ctx, firstPromptPoll) {
+		pollDelay := firstPromptPoll
+		if elapsed := time.Since(startedAt); elapsed < 3*time.Second && pollDelay > 100*time.Millisecond {
+			pollDelay = 100 * time.Millisecond
+		} else if elapsed < 10*time.Second && pollDelay > 250*time.Millisecond {
+			pollDelay = 250 * time.Millisecond
+		}
+		if !sleepCtx(ctx, pollDelay) {
 			state.set(firstPromptFailed, startStoppedMessage)
 			return
 		}
@@ -694,8 +754,12 @@ func tryFirstPrompt(ctx context.Context, name, prompt string, files startFiles, 
 // up again by its request id. The prompt itself is never sent a second time.
 func settleFirstPrompt(ctx context.Context, conn *piChatConnection, receipt piChatReceipt) piChatReceipt {
 	deadline := time.Now().Add(firstPromptSettle)
+	poll := firstPromptPoll
+	if poll > 100*time.Millisecond {
+		poll = 100 * time.Millisecond
+	}
 	for receipt.State == "unknown" && time.Now().Before(deadline) {
-		if !sleepCtx(ctx, firstPromptPoll) {
+		if !sleepCtx(ctx, poll) {
 			break
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

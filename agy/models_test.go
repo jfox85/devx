@@ -67,3 +67,30 @@ func TestModelsAreReadAndMatched(t *testing.T) {
 		t.Error("ModelID")
 	}
 }
+
+func TestAgyModelsDiskCacheReusedAcrossListings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script")
+	}
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	bin, runs := filepath.Join(dir, "agy"), filepath.Join(dir, "runs")
+	script := "#!/bin/sh\necho run >> '" + runs + "'\nprintf 'gemini-4-neon-high\\tGemini Neon (High)\\n'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got1, err := listModels(bin)
+	if err != nil || len(got1) != 1 || got1[0].ID != "gemini-4-neon-high" {
+		t.Fatalf("first listModels: %+v, %v", got1, err)
+	}
+	// Second call bypasses in-memory cache (calling listModels directly) and
+	// must hit the disk cache without invoking the agy binary again.
+	got2, err := listModels(bin)
+	if err != nil || len(got2) != 1 || got2[0].ID != "gemini-4-neon-high" {
+		t.Fatalf("second listModels: %+v, %v", got2, err)
+	}
+	data, _ := os.ReadFile(runs)
+	if strings.Count(string(data), "run") != 1 {
+		t.Errorf("expected agy to run once, ran %d times", strings.Count(string(data), "run"))
+	}
+}
