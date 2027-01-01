@@ -674,9 +674,9 @@ export class ChatSession {
       // Expansion dispatches registered commands/skills/templates in Pi's own
       // input pipeline. Unrecognized builtins never reach this point.
       this.origin.run(c.request_id,()=>this.pi.sendUserMessage(c.text,{expandPromptTemplates:true}));
-      // The public API is fire-and-forget. Acceptance confirms submission,
-      // never successful completion; later notifications retain their outcome.
-      if(this.receipt(c.request_id)?.state==='unknown')this.complete(c.request_id,'accepted',undefined,{text:`Submitted /${command.name}${command.args?' '+command.args:''}. Pi will show command results or questions in Chat.`});
+      // The public API is fire-and-forget. dispatch() then accepts the receipt,
+      // which confirms submission, never successful completion. It carries no
+      // result text: the command's own output and questions appear in Chat.
       return;
     }
     throw new Error('Unsupported native Pi operation');

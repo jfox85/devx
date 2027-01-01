@@ -29,7 +29,7 @@ describe('expanded chat admission and typed controls',()=>{
   t.controller.wake();await flush()
   t.ES.instances.at(-1).emit('snapshot',{...fresh,revision:2})
   t.controller.setDraft('new question')
-  expect(t.state.pending).toBeNull();expect(t.state.canSend).toBe(true)
+  expect(t.state.pending).toBeNull();expect(t.state.canSend).toBe(true);expect(t.state.commandResult).toBe('')
   t.controller.destroy()
  })
  it('unknown and terminal-only slash commands never become model messages',async()=>{

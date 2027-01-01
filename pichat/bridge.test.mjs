@@ -718,7 +718,7 @@ test('web extension command notifications are visible without forwarding unrelat
  assert.equal(persisted.length,1);assert.match(persisted[0].data.text,/Reconnected/);assert.equal(persisted[0].customType,'devx-command-result');
  f.setEntries([{type:'custom',id:'notify-1',customType:persisted[0].customType,data:persisted[0].data}]);assert.match(f.chat.snapshot().messages.at(-1).text,/Reconnected/);
  f.ctx.ui.notify('Terminal-only notification','info');assert.equal(persisted.length,1);assert.equal(shown.length,2);
- assert.match(f.chat.receipt(c.request_id).result.text,/Submitted/);
+ assert.deepEqual(f.chat.receipt(c.request_id),{request_id:c.request_id,state:'accepted'},'a submitted command leaves no result to dismiss');
  const catalog=f.chat.commands().find(c=>c.name==='mcp');assert.match(catalog.usage,/reconnect/);
 });
 

@@ -275,7 +275,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       // ordinary sends, or for a different pane merely shown in this window.
       if(storedPendingMatches(pending.command.request_id)&&pendingStore.clear(sessionName,windowIndex)){
         acceptedPrompt(pending)
-        patch.pending=null;patch.echo=null;patch.commandResult='Started a new conversation'
+        patch.pending=null;patch.echo=null
       }
     }
     if (!prev || prev.session_id !== binding.session_id) {

@@ -85,8 +85,10 @@ directory; project files cannot select executable update code.
   Omitting the server lets Pi choose a sole/preferred server or ask through the
   shared selection prompt. Native command notifications appear as persistent
   command-result entries, including reconnect failures. These entries are shown
-  in Chat history but excluded from model context. “Submitted” confirms
-  dispatch, not successful completion: Pi's public command API is asynchronous.
+  in Chat history but excluded from model context. Chat shows no separate
+  “submitted” message: an accepted command was dispatched, not necessarily
+  completed, because Pi's public command API is asynchronous. Only commands that
+  answer directly, such as `/help` and `/session`, show a result to dismiss.
   Notifications from unrelated Terminal commands and model turns are not copied.
   Notification attribution expires after two minutes or the first informational/
   error result (intermediate warnings can precede it). Submission receipts remain
