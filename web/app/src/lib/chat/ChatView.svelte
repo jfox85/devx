@@ -273,16 +273,26 @@
   $: promptHistoryEntries=(s.promptHistory || []).map((entry,index)=>({...entry,index,time:promptTime(entry.at)})).filter(entry=>entry.text.toLowerCase().includes(promptHistoryFilter.toLowerCase()))
   let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
   let actionsButton
+  function toggleActions() {
+    // Both open above the box.
+    if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null }
+    actionsOpen = !actionsOpen
+  }
+  function openCommands() {
+    actionsOpen = false; commandsOpen = true; paletteHidden = false
+    // Its keys are the editor's. On a phone that would open the keyboard over it.
+    if (!window.matchMedia?.('(pointer: coarse)').matches) tick().then(() => inputEl?.focus())
+  }
   function closeActions(refocus) { actionsOpen = false; if (refocus) actionsButton?.focus() }
   // The picker opens over the page; focus waits on the plus button.
   function pickFrom(input) { input?.click(); closeActions(true) }
   $: actionGroups = [
     [
-      ...(flags.images ? [{ label: 'Photo library', icon: 'photos', run: () => pickFrom(photoInput) }, { label: 'Take photo', icon: 'camera', run: () => pickFrom(cameraInput) }] : []),
-      ...(flags.text_attachments ? [{ label: 'Choose file', icon: 'file', run: () => pickFrom(attachmentInput) }] : []),
+      ...(flags.images ? [{ label: 'Photo library', icon: 'photos', disabled: !!s.pending, run: () => pickFrom(photoInput) }, { label: 'Take photo', icon: 'camera', disabled: !!s.pending, run: () => pickFrom(cameraInput) }] : []),
+      ...(flags.text_attachments ? [{ label: 'Choose file', icon: 'file', disabled: !!s.pending, run: () => pickFrom(attachmentInput) }] : []),
     ],
     [
-      ...(flags.commands ? [{ label: 'Commands', icon: 'commands', run: () => { actionsOpen = false; commandsOpen = true; paletteHidden = false } }] : []),
+      ...(flags.commands ? [{ label: 'Commands', icon: 'commands', run: openCommands }] : []),
       { label: 'Prompt history', icon: 'history', run: openPromptHistory },
     ],
   ]
@@ -1540,7 +1550,7 @@
   >
     <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing} class:composer-voice={showMic} class:composer-dictating={dictating}>
       {#if dictating}<DictationBar bind:this={dictationBar} keepOnClose held={dictationHeld} addingTo={s.draft.trim() ? 'your draft' : ''} context={() => cleanupContext(dictationPlace.messages, dictationPlace.draft, dictationPlace.at)} start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
-      <button bind:this={actionsButton} type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
+      <button bind:this={actionsButton} type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={toggleActions}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
       {#if actionsOpen}
         <ComposerMenu above label="Add to message" groups={actionGroups} trigger={actionsButton} close={closeActions}>
           {#if showMic}<DictationSettings />{/if}

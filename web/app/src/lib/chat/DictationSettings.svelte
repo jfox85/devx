@@ -3,7 +3,7 @@
   // styles the rows.
   import { tick } from 'svelte'
   import { CLEANUPS, dictationCleanup } from './dictation.js'
-  import { dictationShortcut, shortcutFromKey, shortcutText } from './dictationHotkey.js'
+  import { dictationShortcut, hasKeyboard, shortcutFromKey, shortcutText } from './dictationHotkey.js'
 
   const sendsId = 'dictation-sends-' + Math.random().toString(36).slice(2)
   const sentBy = mode => CLEANUPS.find(choice => choice.mode === mode)?.sends ?? ''
@@ -55,7 +55,7 @@
     <select aria-label="Dictation clean up" aria-describedby={sendsId} bind:value={$dictationCleanup} on:change={event => say(sentBy(event.currentTarget.value))}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select>
   </label>
   <p id={sendsId} class:none={!sends}>{sends}</p>
-  <button bind:this={button} type="button" class="shortcut" data-shortcut-input={choosing ? '' : undefined} class:choosing title="Change the dictation shortcut in this browser"
+  <button bind:this={button} type="button" class="shortcut" class:keyboard={$hasKeyboard} data-shortcut-input={choosing ? '' : undefined} class:choosing title="Change the dictation shortcut in this browser"
     on:click={choose} on:keydown={keydown} on:blur={() => { if (choosing) stop('') }}>
     <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" /></svg>
     {#if choosing}Press keys…{:else}Shortcut <span class="value">{shortcutText($dictationShortcut) || 'off'}</span>{/if}
@@ -64,14 +64,18 @@
 </div>
 
 <style>
-  select { flex:1; min-width:0; align-self:stretch; padding-right:18px; appearance:none; border:0; outline:none; color:#9ca3af; font:inherit; text-align:right; text-align-last:right; cursor:pointer;
-    background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m8 9 4-4 4 4M8 15l4 4 4-4'/%3E%3C/svg%3E") no-repeat right center / 14px; }
+  /* The select covers its row, so that all of the row opens it. */
+  label { position:relative; }
+  select { position:absolute; inset:0; width:100%; height:100%; padding:0 28px 0 120px; border-radius:inherit; appearance:none; border:0; outline:none; color:#9ca3af; font:inherit; text-align:right; text-align-last:right; cursor:pointer;
+    background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m8 9 4-4 4 4M8 15l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 10px center / 14px; }
   option { background:#1c2638; color:#e5e7eb; }
   .value { margin-left:auto; color:#9ca3af; }
   button.choosing { color:#67e8f9; }
   .status:not(.sr-only), p { display:block; padding:0 10px 8px 42px; color:#9ca3af; font-size:12px; line-height:16px; }
-  .status:empty, p.none { display:none; }
+  p.none { display:none; }
   @media (min-width:1024px) and (pointer:fine) { .status:not(.sr-only), p { padding-left:40px; } }
-  /* A touch-only device has no keys to press. */
-  @media not all and (any-pointer:fine) { .shortcut { display:none !important; } }
+  /* Still there while empty: screen readers miss a region that comes with its text. */
+  .status:empty { padding:0 !important; }
+  /* A phone has no keys to press, unless one was. */
+  @media not all and (any-pointer:fine) { .shortcut:not(.keyboard) { display:none !important; } }
 </style>

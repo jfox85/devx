@@ -673,6 +673,7 @@
   // text selection dragged out of the prompt ends with a click on the backdrop,
   // and that must not throw the prompt away.
   let pressedBackdrop = false
+  let addWasOpen = false // that press closes only the + menu
 
   function onPromptKeydown(e) {
     // keyCode 229: WebKit reports the Enter that confirms an input-method
@@ -718,14 +719,14 @@
   }
 </script>
 
-<svelte:window on:paste={handlePaste} on:keydown|capture={dictationHotkey.keydown} on:keyup|capture={dictationHotkey.keyup} on:blur={dictationHotkey.blur} />
+<svelte:window on:pointerdown|capture={() => { addWasOpen = addOpen }} on:paste={handlePaste} on:keydown|capture={dictationHotkey.keydown} on:keyup|capture={dictationHotkey.keyup} on:blur={dictationHotkey.blur} />
 <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
 <div
   bind:this={modalEl}
   use:portal
   class="fixed inset-0 bg-black/70 flex items-end sm:items-center justify-center z-[1100] p-4"
   role="dialog" aria-modal="true" aria-label="New session" tabindex="-1"
-  on:pointerdown={event => { pressedBackdrop = event.target === event.currentTarget }}
+  on:pointerdown={event => { pressedBackdrop = event.target === event.currentTarget && !addWasOpen }}
   on:click|self={() => { if (pressedBackdrop) dismiss() }}
   on:keydown={handleModalKeydown}
   on:dragover={handleDragOver}
@@ -782,7 +783,7 @@
               title="Add photos or files"
               aria-expanded={addOpen}
               on:click={() => { addOpen = !addOpen }}
-              class="shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+              class="shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full {addOpen ? 'bg-white/5 text-gray-200' : 'text-gray-400'} hover:text-gray-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
             ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="w-5 h-5 transition-transform {addOpen ? 'rotate-45' : ''}"><path d="M12 4v16M4 12h16" /></svg></button>
             {#if addOpen}
               <ComposerMenu label="Add to prompt" groups={addGroups} trigger={addButton} close={closeAdd}>
