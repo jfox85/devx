@@ -168,23 +168,30 @@ func loadTmuxpTemplate(projectPath string) (string, error) {
 	return DefaultTmuxpTemplate, nil
 }
 
-// launchTmuxDetached checks for tmuxp, loads the .tmuxp.yaml in detached
-// mode, waits for panes to initialise, and removes a stray index-0 window if
-// tmuxp left one behind in addition to the template windows.
+// launchTmuxDetached loads the .tmuxp.yaml in detached mode. For standard
+// layouts it uses DevX's native Go tmux launcher (fast, no Python startup or
+// post-load sleep); for templates using tmuxp-only features (or when
+// DEVX_USE_TMUXP=1 is set), it falls back to `tmuxp load -d`.
 //
 // tmux -t targets use the "=name" exact-match prefix (tmux 2.6+) so that
 // session names containing "/" are not misinterpreted as pane separators.
 func launchTmuxDetached(worktreePath, sessionName string) error {
-	if _, err := exec.LookPath("tmuxp"); err != nil {
-		return fmt.Errorf("tmuxp not found in PATH. %s", deps.TmuxpInstallHint())
-	}
-
 	tmuxpConfigPath := filepath.Join(worktreePath, ".tmuxp.yaml")
 	if _, err := os.Stat(tmuxpConfigPath); os.IsNotExist(err) {
 		return fmt.Errorf("tmuxp config not found at %s", tmuxpConfigPath)
 	}
 
 	_ = exec.Command("tmux", "set-option", "-g", "default-size", "120x40").Run()
+
+	if os.Getenv("DEVX_USE_TMUXP") != "1" {
+		if layout, supported, err := parseNativeTmuxLayout(tmuxpConfigPath); err == nil && supported {
+			return launchNativeTmuxLayout(context.Background(), layout, worktreePath, sessionName)
+		}
+	}
+
+	if _, err := exec.LookPath("tmuxp"); err != nil {
+		return fmt.Errorf("tmuxp not found in PATH. %s", deps.TmuxpInstallHint())
+	}
 
 	return LoadDetachedLayout(context.Background(), "tmuxp", tmuxpConfigPath, worktreePath, sessionName)
 }

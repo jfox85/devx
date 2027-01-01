@@ -1,7 +1,7 @@
 <!-- web/app/src/lib/NewSessionModal.svelte -->
 <script>
   import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte'
-  import { askProject, createSession, startSession, getSettings, getTidyPlan, listModels, listProjects } from '../api.js'
+  import { askProject, createSession, startSession, getSettings, getTidyPlan, listModels, listProjects, prefetchProject } from '../api.js'
   import { trapTab } from './focusTrap.js'
   import { portal } from './portal.js'
   import { guessProject } from './guessProject.js'
@@ -582,6 +582,14 @@
       projectsLoading = false
     }
   })
+
+  // Speculatively prefetch origin when the user opens the modal or switches
+  // projects, so `git fetch` finishes while they type their prompt.
+  const prefetchedProjects = new Set()
+  $: if (!managedStart && project && projects.includes(project) && !prefetchedProjects.has(project)) {
+    prefetchedProjects.add(project)
+    prefetchProject(project)
+  }
 
   $: hasPrompt = prompt.trim() !== ''
   $: emptySession = !hasPrompt && !files.length && name.trim() !== ''

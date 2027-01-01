@@ -46,6 +46,10 @@ func syncAllCaddyRoutes() error {
 		return fmt.Errorf("failed to load project registry: %w", err)
 	}
 
+	return syncAllCaddyRoutesWith(store, registry)
+}
+
+func syncAllCaddyRoutesWith(store *session.SessionStore, registry *config.ProjectRegistry) error {
 	return caddy.SyncRoutes(buildSessionInfoMap(store, registry))
 }
 
@@ -66,6 +70,16 @@ func syncAllCloudflareRoutes() error {
 	registry, err := config.LoadProjectRegistry()
 	if err != nil {
 		return fmt.Errorf("failed to load project registry for Cloudflare sync: %w", err)
+	}
+
+	return syncAllCloudflareRoutesWith(store, registry)
+}
+
+func syncAllCloudflareRoutesWith(store *session.SessionStore, registry *config.ProjectRegistry) error {
+	domain := viper.GetString("external_domain")
+	tunnelID := viper.GetString("cloudflare_tunnel_id")
+	if domain == "" || tunnelID == "" {
+		return nil
 	}
 
 	credentialsFile := viper.GetString("cloudflare_credentials_file")

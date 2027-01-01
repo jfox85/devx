@@ -48,7 +48,8 @@ func setupStart(t *testing.T, createErr error) *startFixture {
 	}
 	clearJobs()
 	t.Cleanup(clearJobs)
-	oldCreate, oldPoll, oldTimeout, oldTitle, oldTaken, oldOutput, oldSettle := runSessionCreate, firstPromptPoll, firstPromptTimeout, generateTitle, branchTaken, execTmuxOutput, firstPromptSettle
+	oldCreate, oldPoll, oldTimeout, oldTitle, oldTaken, oldOutput, oldSettle, oldRouteSync := runSessionCreate, firstPromptPoll, firstPromptTimeout, generateTitle, branchTaken, execTmuxOutput, firstPromptSettle, scheduleAsyncRouteSync
+	scheduleAsyncRouteSync = func() {}
 	firstPromptPoll, firstPromptTimeout, firstPromptSettle = 5*time.Millisecond, 2*time.Second, time.Second
 	generateTitle = func(context.Context, string) (string, bool) { return "", false }
 	branchTaken = func(string, string) bool { return false }
@@ -99,7 +100,7 @@ func setupStart(t *testing.T, createErr error) *startFixture {
 			t.Errorf("%d start slots were never given back", n)
 			activeStarts.Store(0)
 		}
-		runSessionCreate, firstPromptPoll, firstPromptTimeout, generateTitle, branchTaken, execTmuxOutput, firstPromptSettle = oldCreate, oldPoll, oldTimeout, oldTitle, oldTaken, oldOutput, oldSettle
+		runSessionCreate, firstPromptPoll, firstPromptTimeout, generateTitle, branchTaken, execTmuxOutput, firstPromptSettle, scheduleAsyncRouteSync = oldCreate, oldPoll, oldTimeout, oldTitle, oldTaken, oldOutput, oldSettle, oldRouteSync
 	})
 	srv := &Server{hub: newSSEHub(), terminal: &terminalService{
 		loadStore:  session.LoadSessions,
@@ -843,4 +844,32 @@ func TestANameCreateRefusedStaysTakenAfterItsJobIsGone(t *testing.T) {
 		t.Fatalf("retry got %d %q; a refused name must stay taken", code, second["name"])
 	}
 	f.settle(t, second["name"])
+}
+
+func TestStartSessionBroadcastsWindowsEventsForImmediateChatDiscovery(t *testing.T) {
+	f := setupStart(t, nil)
+	ch := f.srv.hub.subscribe()
+	defer f.srv.hub.unsubscribe(ch)
+
+	_, body := f.post(t, `{"prompt":"Verify windows SSE event"}`)
+	name := body["name"]
+	got := f.settle(t, name)
+	if got["state"] != firstPromptSent {
+		t.Fatalf("state = %v, want %s", got["state"], firstPromptSent)
+	}
+
+	windowsEvents := 0
+	for {
+		select {
+		case msg := <-ch:
+			if strings.Contains(msg, "event: windows\n") && strings.Contains(msg, `"session":"`+name+`"`) {
+				windowsEvents++
+			}
+		default:
+			if windowsEvents < 2 {
+				t.Fatalf("expected at least 2 windows SSE events (after EnsureTmux and after prompt sent), got %d", windowsEvents)
+			}
+			return
+		}
+	}
 }
