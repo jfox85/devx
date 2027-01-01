@@ -87,7 +87,8 @@ func TestGuessProjectLeavesUnclearAnswersAlone(t *testing.T) {
 func TestGuessProjectSendsNoLeadingCredentialAndNotTheWholePrompt(t *testing.T) {
 	setOwnerYAML(t, "")
 	t.Setenv("DEVX_DICTATION_API_KEY", "sk-test")
-	for _, prompt := range []string{"--token mysecret123 debug this", "-u admin:mysecret123 log in", "open postgres://al:pa@mysecret123@db.example/app"} {
+	for _, prompt := range []string{"--token mysecret123 debug this", "-u admin:mysecret123 log in", "open postgres://al:pa@mysecret123@db.example/app",
+		`run --token "first mysecret123" debug`, `run --user "alice:first mysecret123" debug`, `run -u 'alice:first mysecret123' debug`} {
 		if _, sent := askGuess(t, prompt, 200, "brigade", 0.5); sent == "" || strings.Contains(sent, "mysecret123") {
 			t.Errorf("sent = %s", sent)
 		}

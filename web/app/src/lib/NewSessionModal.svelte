@@ -126,7 +126,7 @@
   // Going on to the settings means the prompt is written. Cancel, the microphone
   // or another window do not, and a start asks by itself.
   function askOnSettings(e) {
-    if (e.target.closest?.('#session-project, #session-agent, #session-model, #session-advanced')) projectAsker.flush()
+    if (e.target.closest?.('#session-project, #session-agent, #session-model, #session-advanced, #session-advanced-panel')) projectAsker.flush()
   }
   // Settings most sessions never change; the closed row says what is set.
   let advancedOpen = false
