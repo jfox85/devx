@@ -6,6 +6,12 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Picking the project
+- The start box asks a decision model which project a prompt is about when the
+  prompt names none or several. It uses `dictation_api_key` and sends OpenAI the
+  prompt and your projects' names, descriptions and recent session titles. Set
+  `project_guess: off` to keep matching by name only.
+
 ### Offline Boat sessions
 - Remove offline sessions of other workers from the local web list, one at a
   time or all Boat sessions together. VMs and snapshots are not touched, and

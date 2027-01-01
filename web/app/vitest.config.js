@@ -17,6 +17,7 @@ export default defineConfig({
       'src/lib/sessionRoutes.test.js',
       'src/lib/snooze.test.js',
       'src/lib/undeliveredPrompt.test.js', 'src/lib/firstPromptWatch.test.js', 'src/lib/handoff.test.js', 'src/lib/guessProject.test.js',
+      'src/lib/projectAsker.test.js',
       'src/lib/tidySummary.test.js',
       'src/lib/projectFilter.test.js',
       'src/lib/terminalActivity.test.js',
