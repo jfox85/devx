@@ -18,7 +18,7 @@ describe('parseMarkdown', () => {
 
   it('treats an unterminated fence (streaming) as code to the end', () => {
     const blocks = parseMarkdown('```\npartial line')
-    expect(blocks).toEqual([{ type: 'code', lang: '', text: 'partial line' }])
+    expect(blocks).toEqual([{ type: 'code', lang: '', text: 'partial line', open: true }])
   })
 
   it('parses headings, lists, quotes and rules', () => {

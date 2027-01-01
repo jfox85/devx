@@ -268,14 +268,16 @@ export function parseMarkdown(source) {
     if (fence) {
       const marker = fence[1]
       const body = []
+      let open = true
       i++
       while (i < lines.length) {
         const close = lines[i].trim()
-        if (close.startsWith(marker[0].repeat(marker.length)) && /^[`~]+$/.test(close) && close[0] === marker[0]) { i++; break }
+        if (close.startsWith(marker[0].repeat(marker.length)) && /^[`~]+$/.test(close) && close[0] === marker[0]) { i++; open = false; break }
         body.push(lines[i])
         i++
       }
-      blocks.push({ type: 'code', lang: fence[2] || '', text: body.join('\n') })
+      // `open` marks a fence still being streamed.
+      blocks.push({ type: 'code', lang: fence[2] || '', text: body.join('\n'), ...(open ? { open } : {}) })
       continue
     }
 
