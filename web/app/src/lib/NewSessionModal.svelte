@@ -12,6 +12,7 @@
   import EffortSelect from './chat/EffortSelect.svelte'
   import { effortLabel, fitEffort } from './chat/effort.js'
   import DictationBar from './chat/DictationBar.svelte'
+  import ComposerMenu from './chat/ComposerMenu.svelte'
   import DictationSettings from './chat/DictationSettings.svelte'
   import { cleanupContext, dictationNotice, dictationSupported, placeDictation, restoreSpoken } from './chat/dictation.js'
   import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './chat/dictationHotkey.js'
@@ -287,12 +288,17 @@
   // option that was clicked is gone.
   function pickFrom(input) {
     input?.click()
-    closeAdd()
+    closeAdd(true)
   }
-  function closeAdd() {
+  function closeAdd(refocus) {
     addOpen = false
-    addButton?.focus()
+    if (refocus) addButton?.focus()
   }
+  const addGroups = [[
+    { label: 'Photo library', icon: 'photos', run: () => pickFrom(photoInput) },
+    { label: 'Take photo', icon: 'camera', run: () => pickFrom(cameraInput) },
+    { label: 'Choose file', icon: 'file', run: () => pickFrom(fileInput) },
+  ]]
   function chooseFiles(e) {
     const chosen = Array.from(e.currentTarget.files || [])
     e.currentTarget.value = '' // so the same file can be chosen again
@@ -675,6 +681,7 @@
   // text selection dragged out of the prompt ends with a click on the backdrop,
   // and that must not throw the prompt away.
   let pressedBackdrop = false
+  let addWasOpen = false // that press closes only the + menu
 
   function onPromptKeydown(e) {
     // keyCode 229: WebKit reports the Enter that confirms an input-method
@@ -695,8 +702,7 @@
     if (e.key === 'Escape') {
       // While recording, Escape is the dictation bar's: it discards only that.
       if (dictating) return
-      if (addOpen) closeAdd()
-      else dismiss()
+      dismiss()
       return
     }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -721,14 +727,14 @@
   }
 </script>
 
-<svelte:window on:paste={handlePaste} on:keydown|capture={dictationHotkey.keydown} on:keyup|capture={dictationHotkey.keyup} on:blur={dictationHotkey.blur} />
+<svelte:window on:pointerdown|capture={() => { addWasOpen = addOpen }} on:paste={handlePaste} on:keydown|capture={dictationHotkey.keydown} on:keyup|capture={dictationHotkey.keyup} on:blur={dictationHotkey.blur} />
 <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
 <div
   bind:this={modalEl}
   use:portal
   class="fixed inset-0 bg-black/70 flex items-end sm:items-center justify-center z-[1100] p-4"
   role="dialog" aria-modal="true" aria-label="New session" tabindex="-1"
-  on:pointerdown={event => { pressedBackdrop = event.target === event.currentTarget }}
+  on:pointerdown={event => { pressedBackdrop = event.target === event.currentTarget && !addWasOpen }}
   on:click|self={() => { if (pressedBackdrop) dismiss() }}
   on:keydown={handleModalKeydown}
   on:dragover={handleDragOver}
@@ -755,7 +761,7 @@
         <label for="session-prompt" class="block text-gray-200 text-lg font-sans font-semibold mb-2">
           {initial.handoff ? initial.title : 'What do you want to work on?'}
         </label>
-        <div bind:this={promptBox} style:min-height={dictating ? dictationHeight + 'px' : null} class="flex flex-col bg-[#101a29] border {dictating ? 'border-cyan-600' : 'border-[#34435b]'} focus-within:border-cyan-600 rounded-lg transition-colors">
+        <div bind:this={promptBox} style:min-height={dictating ? dictationHeight + 'px' : null} class="relative flex flex-col bg-[#101a29] border {dictating ? 'border-cyan-600' : 'border-[#34435b]'} focus-within:border-cyan-600 rounded-lg transition-colors">
           <textarea
             id="session-prompt"
             bind:this={promptEl}
@@ -776,7 +782,7 @@
           {#if dictating}
           <div class="flex-1 flex px-1.5 pt-1.5 pb-1 font-sans"><DictationBar bind:this={dictationBar} held={dictationHeld} addingTo={hasPrompt ? 'your prompt' : ''} context={() => cleanupContext([], prompt, dictationAt)} onDone={finishDictation} sendLabel="start" canSend={!preparing && !loading} /></div>
           {:else if !managedStart}
-          <div class="flex flex-wrap lg:flex-nowrap items-center gap-1 px-1 pb-1">
+          <div class="flex items-center gap-1 px-1 pb-1">
             <button
               type="button"
               id="session-attach"
@@ -785,17 +791,12 @@
               title="Add photos or files"
               aria-expanded={addOpen}
               on:click={() => { addOpen = !addOpen }}
-              class="shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full text-gray-400 hover:text-gray-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
-            ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="w-5 h-5"><path d="M12 4v16M4 12h16" /></svg></button>
+              class="shrink-0 flex items-center justify-center w-11 h-11 lg:w-8 lg:h-8 rounded-full {addOpen ? 'bg-white/5 text-gray-200' : 'text-gray-400'} hover:text-gray-200 hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+            ><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" class="w-5 h-5 transition-transform {addOpen ? 'rotate-45' : ''}"><path d="M12 4v16M4 12h16" /></svg></button>
             {#if addOpen}
-              <div role="group" aria-label="Add to prompt" class="order-last basis-full lg:order-none lg:basis-auto min-w-0 flex flex-wrap gap-1.5">
-                {#each [['Photo library', () => photoInput], ['Take photo', () => cameraInput], ['Choose file', () => fileInput]] as [label, input]}
-                  <button type="button" on:click={() => pickFrom(input())} class="min-h-11 lg:min-h-8 px-2.5 rounded-lg border border-white/10 text-[12px] font-sans text-gray-300 hover:text-white hover:bg-white/5">{label}</button>
-                {/each}
-                {#if showMic}
-                  <DictationSettings />
-                {/if}
-              </div>
+              <ComposerMenu label="Add to prompt" groups={addGroups} trigger={addButton} close={closeAdd}>
+                {#if showMic}<DictationSettings />{/if}
+              </ComposerMenu>
             {/if}
             <span role="status" class="text-gray-500 text-[11px] font-sans">{preparing ? 'Reading files…' : ''}</span>
             {#if showMic}
