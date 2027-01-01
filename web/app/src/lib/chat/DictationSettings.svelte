@@ -1,5 +1,6 @@
 <script>
-  // The dictation choices in a + menu: clean up, and the shortcut.
+  // The dictation choices in a + menu: clean up, and the shortcut. ComposerMenu
+  // styles the rows.
   import { tick } from 'svelte'
   import { CLEANUPS, dictationCleanup } from './dictation.js'
   import { dictationShortcut, shortcutFromKey, shortcutText } from './dictationHotkey.js'
@@ -47,23 +48,30 @@
 </script>
 
 <div class="settings" role="group" aria-label="Dictation settings">
-  <label>Dictation<select aria-label="Dictation clean up" aria-describedby={sendsId} bind:value={$dictationCleanup} on:change={event => say(sentBy(event.currentTarget.value))}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select></label>
-  <button bind:this={button} type="button" data-shortcut-input={choosing ? '' : undefined} class:choosing title="Change the dictation shortcut in this browser"
-    on:click={choose} on:keydown={keydown} on:blur={() => { if (choosing) stop('') }}>{choosing ? 'Press keys…' : 'Shortcut ' + (shortcutText($dictationShortcut) || 'off')}</button>
-  <span role="status" class:sr-only={!choosing}>{message}</span>
+  <hr />
+  <label>
+    <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3" /><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3" /></svg>
+    Dictation
+    <select aria-label="Dictation clean up" aria-describedby={sendsId} bind:value={$dictationCleanup} on:change={event => say(sentBy(event.currentTarget.value))}>{#each CLEANUPS as choice}<option value={choice.mode} title={choice.title}>{choice.label}</option>{/each}</select>
+  </label>
   <p id={sendsId} class:none={!sends}>{sends}</p>
+  <button bind:this={button} type="button" class="shortcut" data-shortcut-input={choosing ? '' : undefined} class:choosing title="Change the dictation shortcut in this browser"
+    on:click={choose} on:keydown={keydown} on:blur={() => { if (choosing) stop('') }}>
+    <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" /></svg>
+    {#if choosing}Press keys…{:else}Shortcut <span class="value">{shortcutText($dictationShortcut) || 'off'}</span>{/if}
+  </button>
+  <span role="status" class="status" class:sr-only={!choosing}>{message}</span>
 </div>
 
 <style>
-  .settings { display:flex; flex-wrap:wrap; align-items:center; gap:6px; color:#d1d5db; font-size:13px; }
-  label, button { display:flex; align-items:center; gap:4px; min-height:44px; padding:0 12px; border:1px solid rgb(255 255 255 / .1); border-radius:8px; }
-  label { padding-right:4px; }
-  select { min-height:42px; background:#141b2b; color:#d1d5db; }
-  button:hover { color:#fff; background:rgb(255 255 255 / .05); }
-  button:focus-visible { outline:2px solid rgb(34 211 238 / .55); outline-offset:1px; }
-  button.choosing { color:#67e8f9; border-color:#0891b2; }
-  span, p { color:#9ca3af; font-size:12px; }
-  p { flex-basis:100%; }
-  p.none { display:none; }
-  @media (min-width:1024px) and (pointer:fine) { label, button { min-height:32px; } select { min-height:30px; } }
+  select { flex:1; min-width:0; align-self:stretch; padding-right:18px; appearance:none; border:0; outline:none; color:#9ca3af; font:inherit; text-align:right; text-align-last:right; cursor:pointer;
+    background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m8 9 4-4 4 4M8 15l4 4 4-4'/%3E%3C/svg%3E") no-repeat right center / 14px; }
+  option { background:#1c2638; color:#e5e7eb; }
+  .value { margin-left:auto; color:#9ca3af; }
+  button.choosing { color:#67e8f9; }
+  .status:not(.sr-only), p { display:block; padding:0 10px 8px 42px; color:#9ca3af; font-size:12px; line-height:16px; }
+  .status:empty, p.none { display:none; }
+  @media (min-width:1024px) and (pointer:fine) { .status:not(.sr-only), p { padding-left:40px; } }
+  /* A touch-only device has no keys to press. */
+  @media not all and (any-pointer:fine) { .shortcut { display:none !important; } }
 </style>
