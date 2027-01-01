@@ -5,6 +5,11 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	secretName  = `(?:(?:api|access|private|signing|encryption)[_-]?key|secret|token|passw(?:or)?d|passphrase|credential)`
+	quotedValue = `(?:"(?:[^"\\\r\n]|\\.){6,}(?:"|\\?$)|'(?:[^'\\\r\n]|\\.){6,}(?:'|\\?$))`
+)
+
 // Results come from an agent with shell access, so they can echo credentials
 // it read from the environment or files. Everything that leaves through MCP
 // (results, excerpts, events) is passed through Redact. This is defense in
@@ -21,7 +26,22 @@ var redactions = []struct {
 	{regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}\b`), "[REDACTED]"},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "[REDACTED JWT]"},
 	{regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{16,}`), "${1}[REDACTED]"},
-	{regexp.MustCompile(`(?i)\b([A-Z0-9_]*(api[_-]?key|secret|token|passw(or)?d|credential)[A-Z0-9_]*)(\s*[=:]\s*)("[^"\s]{6,}"|'[^'\s]{6,}'|[^\s"',;]{6,})`), "${1}${4}[REDACTED]"},
+	{regexp.MustCompile(`\b[rs]k_(live|test)_[A-Za-z0-9]{10,}`), "[REDACTED]"},
+	{regexp.MustCompile(`\bwhsec_[A-Za-z0-9+/=]{16,}`), "[REDACTED]"},
+	{regexp.MustCompile(`\bglpat-[A-Za-z0-9_.\-]{16,}`), "[REDACTED]"},
+	{regexp.MustCompile(`(?i)(authorization\\?["']?\s*[=:]\s*\\?["']?basic\s+)[A-Za-z0-9+/=_-]{6,}`), "${1}[REDACTED]"},
+	// The password in a URL, up to the last @ before the path: a password may
+	// contain an unescaped one.
+	{regexp.MustCompile("(://[^/\\s:@\"'`<>]*:)[^/\\s\"'`<>]+@"), "${1}[REDACTED]@"},
+	// Secrets by name. A quoted value may contain spaces and escaped quotes,
+	// and may be cut off at the end of the text.
+	// "password": "value", as in JSON. The value must be quoted too, so that
+	// counts such as "max_tokens": 128000 stay readable.
+	{regexp.MustCompile(`(?i)(["'][A-Z0-9_.-]*` + secretName + `[A-Z0-9_.-]*["']\s*[=:]\s*)` + quotedValue), "${1}[REDACTED]"},
+	// The same inside a JSON string: \"password\": \"value\".
+	{regexp.MustCompile(`(?i)(\b[A-Z0-9_.-]*` + secretName + `[A-Z0-9_.-]*(?:\\")?\s*[=:]\s*)\\"(?:[^"\\\r\n]|\\\\(?:\\["\\]|[^"\\])){6,}(?:\\"|\\?$)`), "${1}[REDACTED]"},
+	// PASSWORD=value or password: value.
+	{regexp.MustCompile(`(?i)(\b[A-Z0-9_]*` + secretName + `[A-Z0-9_]*\s*[=:]\s*)(?:` + quotedValue + `|[^\s"',;]{6,})`), "${1}[REDACTED]"},
 }
 
 // Redact masks recognizable credentials in s.

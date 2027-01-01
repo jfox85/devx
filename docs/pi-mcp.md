@@ -1039,7 +1039,9 @@ something. Taking control fences out remote prompts.
   the remote-first order is reasoned from Pi's ordering.
 - **Mid-turn takeover doesn't stop the current turn.** A task that already
   reached Pi keeps running. The human sees it and can press Esc.
-- **Redaction is pattern-based.** It catches common credential formats only.
+- **Redaction is pattern-based.** It catches common credential formats only:
+  known provider keys, URL passwords, and values named like a secret in
+  `.env`, YAML or JSON text.
 - **Dispatch needs a live Pi TUI.** Prompts are delivered only while Pi is
   running in the pane. If Pi exits, the agent shows as `pane_exited` until
   `devx agent relaunch` (or `devx session recover` after a crash or reboot).
