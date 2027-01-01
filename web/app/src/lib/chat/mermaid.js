@@ -7,7 +7,7 @@
 const CACHE_LIMIT = 50
 const MAX_SIDE = 16384
 // Errors that come from the diagram text, so trying again cannot help.
-const SOURCE_ERRORS = new Set(['SYNTAX', 'UNSUPPORTED_DIAGRAM', 'LIMIT', 'SIZE'])
+const SOURCE_ERRORS = new Set(['SYNTAX', 'SEMANTIC', 'UNSUPPORTED_DIAGRAM', 'LIMIT', 'SIZE'])
 // SVG images are parsed as strict XML, which rejects these characters.
 const INVALID_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
 

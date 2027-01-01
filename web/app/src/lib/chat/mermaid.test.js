@@ -21,8 +21,9 @@ describe('mermaid chat blocks', () => {
   })
 
   it('rejects invalid source, then still draws valid source', async () => {
-    const error = await renderMermaid('flowchart TD\n  A[open -->').catch(error => error)
-    expect(isSourceError(error)).toBe(true)
+    for (const source of ['flowchart TD\n  A[open -->', 'flowchart TD\n  A@{ shape: NONEXISTENT } --> B', 'not a diagram']) {
+      expect(isSourceError(await renderMermaid(source).catch(error => error))).toBe(true)
+    }
     expect(isSourceError(new TypeError('Failed to fetch dynamically imported module'))).toBe(false)
     await expect(renderMermaid('sequenceDiagram\n  A->>B: hi')).resolves.toBeTruthy()
   })
