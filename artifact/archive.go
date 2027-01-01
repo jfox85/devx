@@ -29,6 +29,9 @@ func ArchiveSessionArtifacts(sess *session.Session) (archiveDir string, count in
 			return err
 		}
 		var archived []Artifact
+		// Each file to copy, and whether the archive must contain it. Assets
+		// are only links found in a document, so they may name files that were
+		// never in the artifact directory.
 		files := map[string]bool{}
 		for _, a := range manifest.Artifacts {
 			if a.Retention != ArchiveRetention {
@@ -37,7 +40,9 @@ func ArchiveSessionArtifacts(sess *session.Session) (archiveDir string, count in
 			archived = append(archived, a)
 			files[filepath.ToSlash(a.File)] = true
 			for _, ref := range a.Assets {
-				files[ref] = true
+				if !files[ref] {
+					files[ref] = false
+				}
 			}
 		}
 		if len(archived) == 0 {
@@ -61,7 +66,12 @@ func ArchiveSessionArtifacts(sess *session.Session) (archiveDir string, count in
 				archiveDir = ""
 			}
 		}()
-		for rel := range files {
+		for rel, required := range files {
+			if !required {
+				if _, err := SecureExistingPath(DirForSession(sess), rel); os.IsNotExist(err) {
+					continue
+				}
+			}
 			if err := copyArtifactFile(DirForSession(sess), archiveDir, rel); err != nil {
 				return fmt.Errorf("failed to archive %q: %w", rel, err)
 			}
@@ -217,9 +227,6 @@ func copyArtifactFile(srcRoot, dstRoot, rel string) error {
 		return err
 	}
 	info, err := os.Lstat(src)
-	if os.IsNotExist(err) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
