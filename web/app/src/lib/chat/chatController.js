@@ -34,6 +34,7 @@ export const RECEIPT_GRACE_MS = 5000 // retained for consumers; never proves non
 const DISCOVERY_TIMEOUT_MS = 5000
 const COMMAND_TIMEOUT_MS = 8000
 const RECEIPT_TIMEOUT_MS = 5000
+const COMMAND_NOTE_MS = 4000
 const BACKOFF_MS = [1000, 2000, 5000, 10000, 15000]
 const encoder = new TextEncoder()
 
@@ -112,6 +113,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   let receiptAbort = null
   let reconnectTimer = null
   let receiptTimer = null
+  let commandNoteTimer = null
   let attempt = 0
   let checking = null
   let receiptAttempt = 0
@@ -137,7 +139,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     canSend: false,
     canStop: false,
     attachments: [], delivery: 'followUp', catalog: null, catalogLoading: false, catalogError: '',
-    commandResult: '', commandHandoff: '', controlPending: null, answeredPromptId: null,
+    commandResult: '', commandNote: '', commandHandoff: '', controlPending: null, answeredPromptId: null,
     historyLoading: false, historyError: '', historyBefore: null, historyHasMore: false,
   }
 
@@ -276,6 +278,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if(storedPendingMatches(pending.command.request_id)&&pendingStore.clear(sessionName,windowIndex)){
         acceptedPrompt(pending)
         patch.pending=null;patch.echo=null
+        showCommandNote('New conversation started')
       }
     }
     if (!prev || prev.session_id !== binding.session_id) {
@@ -606,6 +609,14 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   }
   function pendingKey(record) { return record.channel === 'control' ? controlKey : windowIndex }
 
+  // A command may finish without output or a model turn. Say briefly that it
+  // went through; unlike a result, this clears itself.
+  function showCommandNote(text) {
+    clearTimeout(commandNoteTimer)
+    commandNoteTimer = text ? setTimeout(() => showCommandNote(''), COMMAND_NOTE_MS) : null
+    set({ commandNote: text })
+  }
+
 
   function settle(record, outcome) {
     // A remounted controller now owns this window's draft and pending record.
@@ -630,6 +641,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
         if(!control&&state.binding?.session_id===record.command.session_id)set({attachments:remaining})
       }
       if (isCurrent) set({ [field]: null, error: '', ...(!control ? {echo:null} : {}), ...(outcome.result?.text ? {commandResult:outcome.result.text} : {}), ...(record.command.action==='answer' ? {answeredPromptId:record.command.prompt_id} : {}) })
+      if (isCurrent && record.command.action==='command' && !outcome.result?.text) showCommandNote('Sent /'+slashName(record.command.text))
       resolveCompletion(record,sameBinding(record.command,state.binding))
       return
     }
@@ -691,6 +703,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     // Send + next also needs the eventual receipt when the POST is ambiguous.
     // Never repeat the send. A session switch or timeout cancels navigation.
     const completion = waitForAcceptance ? waitForReceipt(command) : null
+    showCommandNote('')
     echoBaseline = new Set(state.messages.filter(m => m?.role === 'user').map(m => m.id))
     drafts.clear(binding.session_id)
     resetPromptNavigation()
@@ -1100,6 +1113,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       for(const waiter of completionWaiters.values()){clearTimeout(waiter.timer);waiter.resolve(false)}
       completionWaiters.clear()
       destroyed = true
+      clearTimeout(commandNoteTimer)
       imageCache.destroy()
       for (const controller of commandsInFlight) controller.abort()
       commandsInFlight.clear()

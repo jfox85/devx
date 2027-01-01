@@ -29,7 +29,7 @@ describe('expanded chat admission and typed controls',()=>{
   t.controller.wake();await flush()
   t.ES.instances.at(-1).emit('snapshot',{...fresh,revision:2})
   t.controller.setDraft('new question')
-  expect(t.state.pending).toBeNull();expect(t.state.canSend).toBe(true);expect(t.state.commandResult).toBe('')
+  expect(t.state.pending).toBeNull();expect(t.state.canSend).toBe(true);expect(t.state.commandResult).toBe('');expect(t.state.commandNote).toBe('New conversation started')
   t.controller.destroy()
  })
  it('unknown and terminal-only slash commands never become model messages',async()=>{
@@ -46,7 +46,17 @@ describe('expanded chat admission and typed controls',()=>{
   f.controller.setDraft('/help');await f.controller.send()
   const post=f.fetch.calls.find(c=>c.method==='POST')
   expect(post.body.action).toBe('command');expect(post.body.text).toBe('/help')
-  expect(f.state.commandResult).toBe('Help result');f.controller.destroy()
+  expect(f.state.commandResult).toBe('Help result');expect(f.state.commandNote).toBe('');f.controller.destroy()
+ })
+ it('a command without a result leaves a brief note that clears itself',async()=>{
+  vi.useFakeTimers()
+  try{
+   const f=fixture();await flush()
+   f.controller.setDraft('/help now');await f.controller.send()
+   expect(f.state.commandResult).toBe('');expect(f.state.commandNote).toBe('Sent /help')
+   vi.advanceTimersByTime(4000);expect(f.state.commandNote).toBe('')
+   f.controller.destroy()
+  }finally{vi.useRealTimers()}
  })
  it('busy sends use explicit queue delivery and include ready attachments',async()=>{
   const f=fixture(undefined,{state:'running',run_id:'run'});await flush()

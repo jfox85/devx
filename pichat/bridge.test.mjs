@@ -324,7 +324,7 @@ test('capabilities discover real commands and reject unknown builtin model promp
  assert.ok(c.commands.some(x=>x.name==='settings'&&!x.native));
  assert.equal(f.chat.command(action('command',{text:'/not-a-real-command'})).state,'rejected');
  assert.equal(f.calls.length,0);
- f.chat.command(action('command',{text:'/review src'}));await turn();
+ assert.deepEqual({...f.chat.command(action('command',{text:'/review src'}))},{request_id:action().request_id,state:'accepted'},'the POST reply itself is accepted');await turn();
  assert.equal(f.chat.receipt(action().request_id).state,'accepted');
  assert.ok(f.calls.some(x=>x.content==='/review src'&&x.options.expandPromptTemplates));
  assert.ok(!f.calls.some(x=>x.content==='/not-a-real-command'));
@@ -720,6 +720,13 @@ test('web extension command notifications are visible without forwarding unrelat
  f.ctx.ui.notify('Terminal-only notification','info');assert.equal(persisted.length,1);assert.equal(shown.length,2);
  assert.deepEqual(f.chat.receipt(c.request_id),{request_id:c.request_id,state:'accepted'},'a submitted command leaves no result to dismiss');
  const catalog=f.chat.commands().find(c=>c.name==='mcp');assert.match(catalog.usage,/reconnect/);
+});
+
+test('a command whose output could not be shown is not reported as accepted',async t=>{
+ const f=fixture(t);f.ctx.ui.notify=()=>{};f.chat.pi.appendEntry=()=>{throw new Error('disk full')};f.chat.pi.getCommands=()=>[{name:'mcp',source:'extension'}];f.chat.installQuestions(f.ctx);
+ const c={...send(),action:'command',text:'/mcp reconnect local'};f.chat.command(c);
+ f.chat.pi.sendUserMessage=()=>f.ctx.ui.notify('Reconnected','info');await f.chat.dispatch(c.request_id,f.ctx);
+ assert.equal(f.chat.receipt(c.request_id).state,'unknown');assert.match(f.chat.receipt(c.request_id).error,/Check Terminal/);
 });
 
 test('web command notification errors remain observable and wrappers restore on dispose',async t=>{

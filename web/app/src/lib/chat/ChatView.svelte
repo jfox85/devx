@@ -381,7 +381,7 @@
     : running && !isPi && queueInsteadOfStop && s.delivery==='steer' ? agentLabel+' sees this after its current tool call'
     : running ? (flags.queue ? 'Queue a follow-up or redirect '+agentLabel+' now.' : agentLabel+' is working')
     : s.pending ? 'Resolve the previous message first'
-    : s.promptHistoryIndex>=0 ? 'History '+(s.promptHistoryIndex+1)+' of '+(s.promptHistory?.length || 0)+' · Esc restores your draft' : ''
+    : s.promptHistoryIndex>=0 ? 'History '+(s.promptHistoryIndex+1)+' of '+(s.promptHistory?.length || 0)+' · Esc restores your draft' : s.commandNote
 
   // Keep the view pinned to the newest message unless the reader scrolled up.
   $: if (listEl && (items || s.echo)) scrollIfPinned()
@@ -1106,6 +1106,7 @@
 <section class="chat-pane relative flex flex-col h-full min-h-0 bg-[#0a0e1a] text-gray-200 font-sans font-normal" aria-label="{agentLabel} chat for {sessionName}">
   <span class="sr-only" role="status" aria-live="polite">{copyNotice}</span>
   <span class="sr-only" role="status" aria-live="polite">{historyNotice}</span>
+  <span class="sr-only" role="status" aria-live="polite" data-command-note>{s.commandNote}</span>
   <!-- A single toolbar responds to the pane width, including split views. -->
   <header aria-label="Chat toolbar" class="chat-toolbar" class:searching={searchOpen} data-attention={connectionAttention || undefined}>
     <div class="chat-connection" class:attention={connectionAttention} role="status" aria-live="polite" title={connectionLabel}>

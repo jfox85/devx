@@ -180,6 +180,7 @@ test('commands: mode, new conversation, agy slash commands and rejections', asyn
   const fresh = cmd('command', { text: '/new' });
   await tick(); await tick();
   assert.equal(chat.receipt(fresh.request_id).state, 'accepted');
+  assert.equal(chat.receipt(fresh.request_id).result, undefined);
   assert.equal(chat.sessionId, 'fresh-1');
   assert.equal(chat.snapshot().messages.length, 0);
   assert.equal(chat.snapshot().history_generation, generation + 1);
