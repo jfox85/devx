@@ -6,6 +6,11 @@ breaking changes, which are always called out).
 
 ## [Unreleased]
 
+### Artifacts
+- `devx session rm` no longer refuses to remove a session because a retained
+  document links to a file that is not among its artifacts. A missing retained
+  artifact still stops the removal.
+
 ### Picking the project
 - The start box asks a decision model which project a prompt is about when the
   prompt names none or several. It uses `dictation_api_key` and sends OpenAI the
