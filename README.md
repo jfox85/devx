@@ -643,7 +643,8 @@ that finds none or several and dictation has a key (`dictation_api_key` or
 `DEVX_DICTATION_API_KEY`), DevX asks OpenAI's `gpt-6-luna` decision model. That
 sends the first 2,000 characters of the prompt as you type, and each project's
 name, description and last eight session titles, with credentials in common forms
-removed; `project_guess: off` in your own config turns it off. If the model is not
+removed; `project_guess: off` in your own config (or `DEVX_PROJECT_GUESS=off`, which
+wins over the config) turns it off. If the model is not
 sure either, the box stays on the last project used. Session type, branch name and
 permission prompts are under **advanced**. The model applies to the first
 launch; after that the conversation keeps whatever model it is on.

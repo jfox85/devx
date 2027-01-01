@@ -82,7 +82,7 @@ var (
 		regexp.MustCompile(`(?i)((?:^|\s)--?(?:token|secret|pass|password|api-?key)[ =]+)\S+`),
 		regexp.MustCompile(`(?i)((?:^|\s)(?:-u|--user)[ =]*)[^\s:]+:\S+`),
 		regexp.MustCompile(`(?i)(\b(?:bearer|basic) +)[\w.~+/=-]{8,}`),
-		regexp.MustCompile(`(://)[^/\s@]+@`),
+		regexp.MustCompile(`(://)[^/\s]+@`),
 		regexp.MustCompile(`\b(?:sk-|[sr]k_(?:live|test)_|whsec_|gh[a-z]_|github_pat_|glpat-|xox[a-z]-|AKIA|ASIA|AIza|eyJ)[\w.-]{8,}`),
 	}
 	// Long runs with several digits are keys, hashes or IDs, which nobody says.
