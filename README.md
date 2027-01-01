@@ -638,7 +638,12 @@ The start box shows the prompt, project, agent and model (Pi's enabled models, o
 your agy account's models for Antigravity host sessions; `devx session create
 --model` does the same). Until you pick a project yourself, it
 follows a single project named in the prompt (by alias or display name; links and
-paths don't count) and otherwise stays on the last one used. Session type, branch name and
+paths don't count). When the prompt names none or several and a
+`dictation_api_key` is set, DevX asks OpenAI's `gpt-6-luna` decision model. That
+sends the first 2,000 characters of the prompt as you type, and each project's
+name, description and last eight session titles, with credentials in common forms
+removed; `project_guess: off` in your own config turns it off. If the model is not
+sure either, the box stays on the last project used. Session type, branch name and
 permission prompts are under **advanced**. The model applies to the first
 launch; after that the conversation keeps whatever model it is on.
 
@@ -1229,6 +1234,8 @@ auto_resume: on                         # "off": do not continue agents when the
 done_command: ""                        # e.g. "docker compose stop": runs in the worktree when
                                         # a session is filed Done (owner config only)
 done_commands: {}                       # per project alias, e.g. {web: "docker compose stop"}
+project_guess: on                       # "off": never ask a model which project a prompt is
+                                        # about (needs dictation_api_key; owner config only)
 session_title_model: ""                 # e.g. "anthropic/claude-haiku-4-5": a Pi model that
                                         # writes a short title for a session started from a
                                         # prompt. Empty keeps the title taken from the prompt.

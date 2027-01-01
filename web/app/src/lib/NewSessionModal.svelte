@@ -1,10 +1,11 @@
 <!-- web/app/src/lib/NewSessionModal.svelte -->
 <script>
   import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte'
-  import { createSession, startSession, getSettings, getTidyPlan, listModels, listProjects } from '../api.js'
+  import { askProject, createSession, startSession, getSettings, getTidyPlan, listModels, listProjects } from '../api.js'
   import { trapTab } from './focusTrap.js'
   import { portal } from './portal.js'
   import { guessProject } from './guessProject.js'
+  import { createProjectAsker } from './projectAsker.js'
   import TidyPanel from './TidyPanel.svelte'
   import { tidySummary } from './tidySummary.js'
   import ModelPicker from './chat/ModelPicker.svelte'
@@ -114,6 +115,13 @@
   let projectSettled = initial.project !== undefined
   let usualProject = project
   let projectGuessed = false
+  // When the prompt names no project or several, a model is asked. Its last
+  // answer stays while the next one is on its way, so the box does not flicker.
+  let askEnabled = false
+  let askedProject = ''
+  let closed = false
+  const projectAsker = createProjectAsker({ ask: askProject, onAnswer: answer => { askedProject = answer } })
+  onDestroy(() => { closed = true; projectAsker.stop() })
   // Settings most sessions never change; the closed row says what is set.
   let advancedOpen = false
   let yolo = localStorage.getItem(YOLO_KEY) === '1'
@@ -145,10 +153,12 @@
   // Written out here, above everything that depends on project, so the agent
   // and target always belong to the project shown.
   $: if (!projectSettled && !projectsLoading) {
-    const guess = guessProject(prompt, projects, projectNames, noWorktree)
+    const named = guessProject(prompt, projects, projectNames, noWorktree)
+    const guess = named || (prompt.trim() && projects.includes(askedProject) ? askedProject : '')
     projectGuessed = !!guess && guess !== usualProject
     project = guess || usualProject
-  }
+    projectAsker.update(askEnabled && !named ? prompt : '')
+  } else projectAsker.stop()
   $: effectiveDefaultTarget = projectTargets[project] || defaultTarget
   // A project without a worktree runs Pi on this machine and nothing else.
   $: piOnly = noWorktree.includes(project)
@@ -533,6 +543,7 @@
       agents = settings.agents || []
       defaultAgent = settings.default_agent || 'pi'
       dictationEnabled = !!settings.dictation_enabled
+      askEnabled = !!settings.project_guess_enabled
     } catch { /* settings are optional; keep fallback */ }
     try {
       const projectData = await listProjects()
@@ -586,6 +597,13 @@
     loading = true
     error = ''
     progress = []
+    // Started before the project was clear, as when dictation starts it. The
+    // agent and target below follow the project.
+    if (text && projectAsker.waiting()) {
+      await projectAsker.settle()
+      await tick()
+      if (closed) return
+    }
     const options = {
       target: selectedTarget,
       agent: agents.length || model ? selectedAgent : undefined,

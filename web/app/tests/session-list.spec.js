@@ -1971,6 +1971,37 @@ test('the project follows one named in the prompt until you pick one yourself', 
   await expect(project).toHaveValue('devx')
 })
 
+test('a model picks the project when the prompt names several, also for a quick start', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('devx_last_project', 'nibit'))
+  const dialog = await openNewSession(page)
+  await page.route('**/api/settings', route => route.fulfill({ json: { ...agentSettings, project_guess_enabled: true } }))
+  const asked = []
+  await page.route('**/api/projects/guess', route => {
+    asked.push(route.request().postDataJSON().prompt)
+    return route.fulfill({ json: { project: 'toneclone' } })
+  })
+  const api = await mockStartAPI(page)
+  // Opened again, now with the setting on.
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.keyboard.press('Control+Shift+C')
+  const project = dialog.locator('#session-project'), prompt = dialog.locator('#session-prompt')
+  await expect(project).toHaveValue('nibit')
+  await prompt.fill('In ToneClone, do what the agent library does')
+  await expect(project).toHaveValue('toneclone')
+  await expect(dialog).toContainText('Picked from your prompt')
+  // A single name needs no model.
+  await prompt.fill('Fix the agent library')
+  await expect(project).toHaveValue('agent-library')
+  expect(asked).toEqual(['In ToneClone, do what the agent library does'])
+  // Started at once, before the pause that asks.
+  await prompt.fill('Make the voices sound right')
+  await prompt.press('Enter')
+  await expect(dialog).toBeHidden()
+  expect(asked).toHaveLength(2)
+  expect(api.posted[0].project).toBe('toneclone')
+})
+
 test('Pinned folds away, says what is happening inside, and stays folded after a reload', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   const api = await mockInboxAPI(page)
