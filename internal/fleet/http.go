@@ -20,6 +20,8 @@ type Access struct {
 	Workers     []WorkerKey       `json:"workers"`
 	ViewerToken string            `json:"viewer_token,omitempty"`
 	Origins     map[string]string `json:"origins,omitempty"`
+	JobKey      string            `json:"job_key,omitempty"`
+	Runners     map[string]string `json:"runners,omitempty"`
 }
 
 type WorkerKey struct {
@@ -55,6 +57,11 @@ func (r *Registry) Handler(access Access) (http.Handler, error) {
 		}
 	}
 	mux := http.NewServeMux()
+	if access.JobKey != "" || len(access.Runners) > 0 {
+		if err := r.jobRoutes(mux, access, keys, ids); err != nil {
+			return nil, err
+		}
+	}
 	worker := func(pattern string, heartbeat bool) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, req *http.Request) {
 			id, ok := authenticate(w, req, keys)
