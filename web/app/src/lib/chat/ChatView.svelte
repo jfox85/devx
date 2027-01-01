@@ -40,7 +40,7 @@
   import ComposerMenu from './ComposerMenu.svelte'
   import DictationSettings from './DictationSettings.svelte'
   import { cleanupContext, dictatedElsewhere, dictationNotice, dictationSupported, placeDictation, restoreSpoken, startDictation } from './dictation.js'
-  import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './dictationHotkey.js'
+  import { createDictationHotkey, dictationShortcut, hasKeyboard, isCovered, shortcutAria, shortcutText } from './dictationHotkey.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
   import ModelPicker from './ModelPicker.svelte'
@@ -281,7 +281,8 @@
   function openCommands() {
     actionsOpen = false; commandsOpen = true; paletteHidden = false
     // Its keys are the editor's. On a phone that would open the keyboard over it.
-    if (!window.matchMedia?.('(pointer: coarse)').matches) tick().then(() => inputEl?.focus())
+    const touch = window.matchMedia?.('(pointer: coarse)').matches && !$hasKeyboard
+    tick().then(() => (touch ? actionsButton : inputEl)?.focus())
   }
   function closeActions(refocus) { actionsOpen = false; if (refocus) actionsButton?.focus() }
   // The picker opens over the page; focus waits on the plus button.

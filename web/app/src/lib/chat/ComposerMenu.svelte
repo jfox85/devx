@@ -25,6 +25,10 @@
 
   const GAP = 8, LEAST = 160
   let menu, maxHeight = null, lowered = 0
+  function scrollerOf(element) {
+    while (element && !/auto|scroll/.test(getComputedStyle(element).overflowY)) element = element.parentElement
+    return element
+  }
   // All of it stays in reach, also when it grows or the window shrinks.
   function fit() {
     const box = menu?.offsetParent
@@ -36,9 +40,7 @@
       maxHeight = Math.max(room, Math.min(LEAST, pane.height - 2 * GAP))
       lowered = maxHeight - room
     } else {
-      let scroller = box.parentElement
-      while (scroller && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement
-      maxHeight = (scroller?.clientHeight || innerHeight) - 2 * GAP
+      maxHeight = (scrollerOf(box.parentElement)?.clientHeight || innerHeight) - 2 * GAP
       menu.scrollIntoView?.({ block: 'nearest' })
     }
   }
@@ -48,7 +50,9 @@
     fit()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(fit)
-    for (const element of [menu, menu.offsetParent, menu.closest('.chat-pane')]) if (element) observer.observe(element)
+    // The box's parent too: notes that come below the box move it up.
+    const box = menu.offsetParent
+    for (const element of [menu, box, box?.parentElement, above ? menu.closest('.chat-pane') : scrollerOf(box?.parentElement)]) if (element) observer.observe(element)
     return () => observer.disconnect()
   })
 
