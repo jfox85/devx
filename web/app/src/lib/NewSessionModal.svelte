@@ -747,6 +747,7 @@
             bind:this={promptEl}
             bind:value={prompt}
             on:keydown={onPromptKeydown}
+            on:blur={() => projectAsker.flush()}
             on:input={() => { if (cleaned && restoreSpoken(promptEl.value, cleaned) === null) cleaned = null; discarded = null }}
             rows={initial.handoff ? 12 : 5}
             readonly={dictating || loading}

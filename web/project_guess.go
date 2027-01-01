@@ -35,7 +35,7 @@ const projectGuessPrompt = `A developer typed this request to start a new coding
 
 var (
 	projectGuessURL = "https://api.openai.com/v1/decisions"
-	// The box asks at every pause in typing, and every question costs a little.
+	// The box asks when typing stops, and every question costs a little.
 	projectGuesses = newSimpleRateLimiter(60, time.Minute)
 )
 

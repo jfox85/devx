@@ -640,8 +640,9 @@ your agy account's models for Antigravity host sessions; `devx session create
 follows a single project named in the prompt (by alias or display name; links and
 paths don't count, and neither do "devx" and projects without a worktree). When
 that finds none or several and dictation has a key (`dictation_api_key` or
-`DEVX_DICTATION_API_KEY`), DevX asks OpenAI's `gpt-6-luna` decision model. That
-sends the first 2,000 characters of the prompt as you type, and each project's
+`DEVX_DICTATION_API_KEY`), DevX asks OpenAI's `gpt-6-luna` decision model once you
+stop typing for 1.5 seconds, leave the prompt or press start. That
+sends the first 2,000 characters of the prompt, and each project's
 name, description and last eight session titles, with credentials in common forms
 removed; `project_guess: off` in your own config (or `DEVX_PROJECT_GUESS=off`, which
 wins over the config) turns it off. If the model is not

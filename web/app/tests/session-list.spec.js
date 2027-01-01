@@ -1990,12 +1990,16 @@ test('a model picks the project when the prompt names several, also for a quick 
   const project = dialog.locator('#session-project'), prompt = dialog.locator('#session-prompt')
   await expect(project).toHaveValue('nibit')
   await prompt.fill('In ToneClone, do what the agent library does')
-  await expect(project).toHaveValue('toneclone')
+  await page.waitForTimeout(600) // a short pause in typing does not ask
+  expect(asked).toEqual([])
+  // Leaving the prompt asks without waiting for the idle time.
+  await dialog.locator('#session-model').focus()
+  await expect(project).toHaveValue('toneclone', { timeout: 700 })
   await expect(dialog).toContainText('Picked from your prompt')
   // A single name needs no model.
   await prompt.fill('Fix the agent library')
   await expect(project).toHaveValue('agent-library')
-  await page.waitForTimeout(700) // longer than the pause that asks
+  await page.waitForTimeout(1800) // longer than the idle time that asks
   expect(asked).toEqual(['In ToneClone, do what the agent library does'])
   // The answer for the first prompt is not used for a new one.
   await prompt.fill('Make the voices sound right')

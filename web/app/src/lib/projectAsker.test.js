@@ -19,6 +19,18 @@ test('asks once typing pauses, and not again for the same words', async () => {
   assert.deepEqual(asked, ['fix the bots'])
   assert.deepEqual(answers, ['brigade'])
 })
+test('flush asks at once, and only once', async () => {
+  const { asker, asked, answers } = setup(async () => 'brigade')
+  asker.flush()
+  asker.update('fix the bots')
+  asker.flush()
+  asker.flush()
+  assert.deepEqual(asked, ['fix the bots'])
+  await wait(40)
+  asker.flush()
+  assert.deepEqual(asked, ['fix the bots'])
+  assert.deepEqual(answers, ['brigade'])
+})
 test('an answer for older words is dropped', async () => {
   const { asker, answers } = setup(async text => { await wait(text === 'old' ? 60 : 5); return text })
   asker.update('old')
