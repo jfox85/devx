@@ -93,7 +93,7 @@ for (const [agent, width] of [['pi', 1280], ['agy', 1280], ['pi', 390], ['agy', 
       const fitted = (await image.boundingBox()).width
       await message.getByRole('button', { name: 'Full size', exact: true }).click()
       expect((await image.boundingBox()).width).toBeGreaterThan(fitted * 1.5)
-      const region = message.getByRole('region', { name: 'Diagram' })
+      const region = message.getByRole('region', { name: 'Diagram, scrolls sideways' })
       expect(await region.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
       expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
       await captureEvidence(page, evidence(`${agent}-${width}-full-size.png`))
@@ -118,6 +118,37 @@ test('shows the source while streaming, then draws once the fence closes', async
   await expect(message.locator('pre')).toContainText('A --> B')
   await expect(message.locator('[data-mermaid]')).toHaveCount(0)
   await page.evaluate(text => window.pushSnapshot({ revision: 2, messages: [{ id: 'a1', role: 'assistant', text }] }), fenced('flowchart TD\n  A --> B'))
+  await expect(message.getByRole('img', { name: /Mermaid diagram/ })).toBeVisible()
+})
+
+test('keeps the source view open while the rest of the reply streams', async ({ page }) => {
+  const text = fenced('flowchart TD\n  A --> B') + '\n\nMore'
+  const message = await open(page, text, { streaming: true })
+  await message.getByRole('button', { name: 'Source', exact: true }).click()
+  await page.evaluate(text => window.pushSnapshot({ revision: 2, messages: [{ id: 'a1', role: 'assistant', text, streaming: true }] }), text + ' text arrives.')
+  await expect(message).toContainText('More text arrives.')
+  await expect(message.getByRole('button', { name: 'Diagram', exact: true })).toBeVisible()
+})
+
+test('draws every diagram in a reply', async ({ page }) => {
+  const message = await open(page, [1, 2, 3].map(n => fenced(`flowchart LR\n  A${n} --> B${n}`)).join('\n\n'))
+  const images = message.getByRole('img', { name: /Mermaid diagram/ })
+  await expect(images).toHaveCount(3)
+  for (const image of await images.all()) await loaded(image)
+  expect(new Set(await images.evaluateAll(all => all.map(image => image.src))).size).toBe(3)
+})
+
+test('offers another try when the diagram viewer does not load', async ({ page }) => {
+  // Only the library, not this app's own mermaid.js.
+  const library = /\/deps\/mermaid\.js/
+  await page.route(library, route => route.abort())
+  const message = await open(page, fenced('flowchart TD\n  A --> B'))
+  await expect(message.getByRole('status').filter({ hasText: 'Couldn’t load the diagram viewer' })).toBeVisible()
+  await expect(message.locator('pre')).toContainText('A --> B')
+  await expect(message.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await captureEvidence(message, evidence('load-failed.png'))
+  await page.unroute(library)
+  await message.getByRole('button', { name: 'Try again' }).click()
   await expect(message.getByRole('img', { name: /Mermaid diagram/ })).toBeVisible()
 })
 

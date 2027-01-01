@@ -4,7 +4,17 @@
 // scripts, follow no links and load no remote files inside an <img>, so message
 // content never becomes live page markup.
 
+const CACHE_LIMIT = 50
+const MAX_SIDE = 16384
+// Errors that come from the diagram text, so trying again cannot help.
+const SOURCE_ERRORS = new Set(['SYNTAX', 'UNSUPPORTED_DIAGRAM', 'LIMIT', 'SIZE'])
+// SVG images are parsed as strict XML, which rejects these characters.
+const INVALID_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
+
+const cache = new Map()
 let library = null
+let queue = Promise.resolve()
+let nextID = 0
 
 function loadMermaid() {
   library ??= import('mermaid').then(({ default: mermaid }) => {
@@ -14,11 +24,32 @@ function loadMermaid() {
   return library
 }
 
-export const isMermaid = block => block?.type === 'code' && !block.open && /^(mermaid|mmd)$/i.test(block.lang)
+export const isMermaid = block => block?.type === 'code' && !block.open && /^(mermaid|mmd)$/i.test(block.lang) && !!block.text.trim()
 
-/** Resolves to {src, width, height}; rejects when the source is not a valid diagram. */
-export async function renderMermaid(source) {
+export const isSourceError = error => SOURCE_ERRORS.has(error?.code)
+
+/** An already drawn diagram, so a remounted message does not flash its source. */
+export const cachedMermaid = source => cache.get(source) ?? null
+
+async function draw(source) {
+  const cached = cache.get(source)
+  if (cached) return cached
   const mermaid = await loadMermaid()
-  const { svg, width, height } = await mermaid.render('chat-diagram', source)
-  return { src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg), width: Math.ceil(width), height: Math.ceil(height) }
+  const { svg, width, height } = await mermaid.render(`chat-diagram-${++nextID}`, source.replace(INVALID_XML, ''))
+  if (![width, height].every(side => side > 0 && side <= MAX_SIDE)) throw Object.assign(new Error('Diagram size is out of range'), { code: 'SIZE' })
+  const result = { src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg), width: Math.ceil(width), height: Math.ceil(height) }
+  cache.set(source, result)
+  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value)
+  return result
+}
+
+/**
+ * Resolves to {src, width, height}; rejects when the diagram cannot be drawn.
+ * Diagrams are drawn one at a time with a pause between them, so a long
+ * conversation full of diagrams does not freeze the page.
+ */
+export function renderMermaid(source) {
+  const result = queue.then(() => draw(source))
+  queue = result.catch(() => {}).then(() => new Promise(resolve => setTimeout(resolve)))
+  return result
 }
