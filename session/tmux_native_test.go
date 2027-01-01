@@ -171,3 +171,50 @@ exit 0
 		t.Fatal("killed a session this load did not create")
 	}
 }
+
+func TestLaunchNativeTmuxLayoutDiscoversGlobalBaseIndexWithoutTemplateOption(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stubs need a POSIX shell")
+	}
+	bin, worktree := t.TempDir(), t.TempDir()
+	logFile := filepath.Join(bin, "tmux.log")
+	// Simulate a user tmux.conf with global `base-index 1` even though the
+	// template omits `options.base-index`: new-session prints "1".
+	tmuxScript := `#!/bin/sh
+echo "$*" >> "` + logFile + `"
+case "$1" in
+  new-session) echo "1" ;;
+  display-message) echo "%1" ;;
+  split-window) echo "%2" ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(tmuxScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
+
+	cfgPath := filepath.Join(worktree, ".tmuxp.yaml")
+	yaml := "windows:\n- window_name: editor\n  layout: tiled\n  panes:\n  - echo first\n  - echo second\n"
+	if err := os.WriteFile(cfgPath, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	layout, ok, err := parseNativeTmuxLayout(cfgPath)
+	if err != nil || !ok {
+		t.Fatalf("parseNativeTmuxLayout: ok=%v err=%v", ok, err)
+	}
+	if err := launchNativeTmuxLayout(context.Background(), layout, worktree, "demo"); err != nil {
+		t.Fatalf("launchNativeTmuxLayout: %v", err)
+	}
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	if strings.Contains(log, "=demo:0") {
+		t.Errorf("targeted nonexistent window 0 when global base-index was 1:\n%s", log)
+	}
+	if !strings.Contains(log, "split-window -d -t =demo:1") || !strings.Contains(log, "select-window -t =demo:1") {
+		t.Errorf("expected window 1 to be targeted:\n%s", log)
+	}
+}

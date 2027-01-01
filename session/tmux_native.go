@@ -196,10 +196,10 @@ func launchNativeTmuxLayout(ctx context.Context, layout *nativeTmuxLayout, workt
 	}
 
 	// Determine desired starting window index from session options (e.g. base-index: 1).
-	baseIndex := 0
+	wantBaseIndex, hasBaseIndex := 0, false
 	if bi, ok := layout.Options["base-index"]; ok {
 		if parsed, err := strconv.Atoi(strings.TrimSpace(bi)); err == nil && parsed >= 0 {
-			baseIndex = parsed
+			wantBaseIndex, hasBaseIndex = parsed, true
 		}
 	}
 
@@ -209,13 +209,16 @@ func launchNativeTmuxLayout(ctx context.Context, layout *nativeTmuxLayout, workt
 		win0Dir = defaultDir
 	}
 
-	// 1. Create the detached session with window 0 (the agent window in standard templates).
-	newArgs := []string{"new-session", "-d", "-s", sessionName, "-c", win0Dir}
+	// 1. Create the detached session with window 0 (the agent window in standard templates)
+	// and always capture the actual window index tmux assigned (which respects
+	// the user's global tmux base-index even when the template omits base-index).
+	newArgs := []string{"new-session", "-d", "-s", sessionName, "-c", win0Dir, "-P", "-F", "#{window_index}"}
 	if win0.Name != "" {
 		newArgs = append(newArgs, "-n", win0.Name)
 	}
-	if out, err := exec.CommandContext(ctx, "tmux", newArgs...).CombinedOutput(); err != nil {
-		return wrapNativeTmuxErr(err, out)
+	newOut, err := exec.CommandContext(ctx, "tmux", newArgs...).CombinedOutput()
+	if err != nil {
+		return wrapNativeTmuxErr(err, newOut)
 	}
 
 	// From here on we own the session; clean it up if adding windows/panes fails.
@@ -235,26 +238,24 @@ func launchNativeTmuxLayout(ctx context.Context, layout *nativeTmuxLayout, workt
 		_ = exec.CommandContext(ctx, "tmux", "set-window-option", "-t", sessionTarget, k, layout.WindowOptions[k]).Run()
 	}
 
-	// If base-index > 0 and tmux's global base-index created window 0, move it
-	// to baseIndex so window numbering matches the template cleanly.
+	// Discover the created window's index from new-session -P output (or
+	// list-windows if -P produced nothing, e.g. in minimal stubs).
 	firstWinIdx := 0
-	if baseIndex > 0 {
-		out, err := exec.CommandContext(ctx, "tmux", "list-windows", "-t", sessionTarget, "-F", "#{window_index}").Output()
-		if err == nil {
-			fields := strings.Fields(string(out))
-			if len(fields) == 1 && fields[0] != strconv.Itoa(baseIndex) {
-				if exec.CommandContext(ctx, "tmux", "move-window", "-s", sessionTarget+":"+fields[0], "-t", sessionTarget+":"+strconv.Itoa(baseIndex)).Run() == nil {
-					firstWinIdx = baseIndex
-				} else if parsed, pErr := strconv.Atoi(fields[0]); pErr == nil {
-					firstWinIdx = parsed
-				}
-			} else if len(fields) >= 1 {
-				if parsed, pErr := strconv.Atoi(fields[0]); pErr == nil {
-					firstWinIdx = parsed
-				}
+	if parsed, pErr := strconv.Atoi(strings.TrimSpace(string(newOut))); pErr == nil && parsed >= 0 {
+		firstWinIdx = parsed
+	} else if out, err := exec.CommandContext(ctx, "tmux", "list-windows", "-t", sessionTarget, "-F", "#{window_index}").Output(); err == nil {
+		if fields := strings.Fields(string(out)); len(fields) >= 1 {
+			if parsed, pErr := strconv.Atoi(fields[0]); pErr == nil && parsed >= 0 {
+				firstWinIdx = parsed
 			}
-		} else {
-			firstWinIdx = baseIndex
+		}
+	}
+
+	// If the template explicitly requested a base-index different from what
+	// tmux's global base-index created, move the initial window to match.
+	if hasBaseIndex && firstWinIdx != wantBaseIndex {
+		if exec.CommandContext(ctx, "tmux", "move-window", "-s", fmt.Sprintf("%s:%d", sessionTarget, firstWinIdx), "-t", fmt.Sprintf("%s:%d", sessionTarget, wantBaseIndex)).Run() == nil {
+			firstWinIdx = wantBaseIndex
 		}
 	}
 

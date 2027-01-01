@@ -61,6 +61,7 @@ func registerAPIRoutesWithHub(mux *http.ServeMux, hub *sseHub) {
 	mux.HandleFunc("GET /api/pane-content/view", handlePaneContentView)
 	mux.HandleFunc("GET /api/projects", handleListProjects)
 	mux.HandleFunc("POST /api/projects/prefetch", handlePrefetchProject)
+	mux.HandleFunc("POST /api/projects/guess", handleGuessProject)
 	mux.HandleFunc("GET /api/projects/tidy", handleTidyPlan)
 	mux.HandleFunc("POST /api/projects/tidy", handleTidy)
 	mux.HandleFunc("GET /api/asks/pending", handleAskPending)
@@ -246,6 +247,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"agents":                 agents,
 		"default_agent":          defaultAgent,
 		"dictation_enabled":      dictationKey() != "",
+		"project_guess_enabled":  projectGuessKey() != "",
 		"usage_enabled":          s.usageEnabled(),
 		"usage_dashboard_url":    s.usageDashboardURL(),
 	}

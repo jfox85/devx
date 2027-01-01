@@ -79,10 +79,10 @@ var (
 		regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?)(?:bearer|basic|digest|token) +[^\s"']+`),
 		regexp.MustCompile(`(?i)(cookie["']?\s*[:=]\s*)[\w.-]+=[^\r\n]+`),
 		regexp.MustCompile(`(?i)([\w-]*(?:token|secret|passw(?:or)?d|passphrase|pwd|credential|(?:api|access|private|signing|encryption)[_-]?key)[\w-]*["'` + "`" + `]*\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)`),
-		regexp.MustCompile(`(?i)(\s--?(?:token|secret|pass|password|api-?key)[ =]+)\S+`),
-		regexp.MustCompile(`(?i)(\s(?:-u|--user)[ =]*)[^\s:]+:\S+`),
+		regexp.MustCompile(`(?i)((?:^|\s)--?(?:token|secret|pass|password|api-?key)[ =]+)(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)`),
+		regexp.MustCompile(`(?i)((?:^|\s)(?:-u|--user)[ =]*)(?:"[^":\r\n]+:[^"\r\n]*"|'[^':\r\n]+:[^'\r\n]*'|[^\s:]+:\S+)`),
 		regexp.MustCompile(`(?i)(\b(?:bearer|basic) +)[\w.~+/=-]{8,}`),
-		regexp.MustCompile(`(://)[^/\s@]+@`),
+		regexp.MustCompile(`(://)[^/\s]+@`),
 		regexp.MustCompile(`\b(?:sk-|[sr]k_(?:live|test)_|whsec_|gh[a-z]_|github_pat_|glpat-|xox[a-z]-|AKIA|ASIA|AIza|eyJ)[\w.-]{8,}`),
 	}
 	// Long runs with several digits are keys, hashes or IDs, which nobody says.
