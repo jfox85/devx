@@ -24,7 +24,7 @@
     diagram = cachedMermaid(text)
     if (diagram) return
     try {
-      const result = await renderMermaid(text)
+      const result = await renderMermaid(text, () => current !== attempt)
       if (current !== attempt) return
       diagram = result
     } catch (error) {

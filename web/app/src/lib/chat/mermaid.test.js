@@ -29,12 +29,20 @@ describe('mermaid chat blocks', () => {
 
   it('keeps diagrams drawn together separate and remembers them', async () => {
     const sources = ['flowchart TD\n  A[First one] --> B', '%%{init: {"theme": "forest"}}%%\npie\n  "Second one": 1', 'flowchart TD\n  A[broken -->', 'flowchart LR\n  C[Fourth one] --> D']
-    const results = await Promise.allSettled(sources.map(renderMermaid))
+    const results = await Promise.allSettled(sources.map(source => renderMermaid(source)))
     expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'rejected', 'fulfilled'])
     expect(decodeURIComponent(results[0].value.src)).toContain('First one')
     expect(decodeURIComponent(results[3].value.src)).toContain('Fourth one')
     expect(cachedMermaid(sources[0])).toBe(results[0].value)
     expect(cachedMermaid(sources[2])).toBe(null)
+  })
+
+  it('skips a diagram cancelled while it waited', async () => {
+    const source = 'flowchart TD\n  A[Left behind] --> B'
+    const [skipped, drawn] = await Promise.all([renderMermaid(source, () => true), renderMermaid('flowchart TD\n  A[Still here] --> B')])
+    expect(skipped).toBe(null)
+    expect(cachedMermaid(source)).toBe(null)
+    expect(drawn.src).toContain('Still%20here')
   })
 
   it('drops characters that would break the image', async () => {

@@ -46,10 +46,12 @@ async function draw(source) {
 /**
  * Resolves to {src, width, height}; rejects when the diagram cannot be drawn.
  * Diagrams are drawn one at a time with a pause between them, so a long
- * conversation full of diagrams does not freeze the page.
+ * conversation full of diagrams does not freeze the page. One whose `cancelled`
+ * returns true by its turn is skipped and resolves to null.
  */
-export function renderMermaid(source) {
-  const result = queue.then(() => draw(source))
-  queue = result.catch(() => {}).then(() => new Promise(resolve => setTimeout(resolve)))
+export function renderMermaid(source, cancelled = () => false) {
+  const result = queue.then(() => cancelled() ? null : draw(source))
+  const pause = () => new Promise(resolve => setTimeout(resolve))
+  queue = result.then(drawn => drawn && pause(), pause)
   return result
 }
