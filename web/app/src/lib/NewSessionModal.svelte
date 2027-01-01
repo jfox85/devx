@@ -119,6 +119,7 @@
   // answer stays while the next one is on its way, so the box does not flicker.
   let askEnabled = false
   let askedProject = ''
+  let pickingProject = false
   let closed = false
   const projectAsker = createProjectAsker({ ask: askProject, onAnswer: answer => { askedProject = answer } })
   onDestroy(() => { closed = true; projectAsker.stop() })
@@ -154,10 +155,12 @@
   // and target always belong to the project shown.
   $: if (!projectSettled && !projectsLoading) {
     const named = guessProject(prompt, projects, projectNames, noWorktree)
-    const guess = named || (prompt.trim() && projects.includes(askedProject) ? askedProject : '')
+    // An answer is not carried over to a prompt begun afresh.
+    if (named || !prompt.trim()) askedProject = ''
+    const guess = named || (projects.includes(askedProject) ? askedProject : '')
     projectGuessed = !!guess && guess !== usualProject
     project = guess || usualProject
-    projectAsker.update(askEnabled && !named ? prompt : '')
+    projectAsker.update(askEnabled && !named && !dictating ? prompt : '')
   } else projectAsker.stop()
   $: effectiveDefaultTarget = projectTargets[project] || defaultTarget
   // A project without a worktree runs Pi on this machine and nothing else.
@@ -600,8 +603,10 @@
     // Started before the project was clear, as when dictation starts it. The
     // agent and target below follow the project.
     if (text && projectAsker.waiting()) {
+      pickingProject = true
       await projectAsker.settle()
       await tick()
+      pickingProject = false
       if (closed) return
     }
     const options = {
@@ -744,7 +749,7 @@
             on:keydown={onPromptKeydown}
             on:input={() => { if (cleaned && restoreSpoken(promptEl.value, cleaned) === null) cleaned = null; discarded = null }}
             rows={initial.handoff ? 12 : 5}
-            readonly={dictating}
+            readonly={dictating || loading}
             class:hidden={dictating && !hasPrompt}
             aria-describedby="session-prompt-hint"
             placeholder="Describe a task, a bug, or a question…"
@@ -836,9 +841,12 @@
         {/if}
       {/if}
       <div>
-        <label for="session-project" class="block text-gray-600 text-[11px] font-mono mb-1">
-          project
-        </label>
+        <div class="flex items-baseline justify-between gap-2 mb-1">
+          <label for="session-project" class="block text-gray-600 text-[11px] font-mono">project</label>
+          <!-- Always there, so that screen readers read out what appears in it,
+               and beside the label, so that nothing moves when it does. -->
+          <span role="status" aria-label="Project guess" class="text-right text-[11px] font-sans text-cyan-300/80">{#if projectGuessed}<span class="sr-only">{project}: </span>Picked from your prompt. Change it if that's wrong.{/if}</span>
+        </div>
         <div class="relative">
           <input
             id="session-project"
@@ -903,7 +911,6 @@
             </ul>
           {/if}
         </div>
-        {#if projectGuessed}<p role="status" class="mt-1 text-[11px] font-sans text-cyan-300/80">Picked from your prompt. Change it if that's wrong.</p>{/if}
         {#if tidyHint}
           <div class="mt-1 flex items-center gap-2 text-[11px] font-sans text-amber-200/80">
             <span class="min-w-0">{tidyHint}</span>
@@ -1110,7 +1117,7 @@
           type="submit"
           disabled={loading || preparing > 0 || dictating}
           class="flex-1 bg-cyan-400 hover:bg-cyan-300 text-[#06222b] py-2 min-h-11 lg:min-h-0 text-xs font-mono font-bold transition-colors disabled:opacity-40 rounded-md"
-        >{loading ? 'starting...' : prepared ? 'confirm start' : boat && hasPrompt ? (workers[worker]?.fresh ? 'start Boat VM and send' : 'start on Boat and send') : workers[worker]?.fresh ? 'create Boat VM' : emptySession ? 'create empty session' : managedStart ? 'review startup' : 'start'}</button>
+        >{pickingProject ? 'picking project...' : loading ? 'starting...' : prepared ? 'confirm start' : boat && hasPrompt ? (workers[worker]?.fresh ? 'start Boat VM and send' : 'start on Boat and send') : workers[worker]?.fresh ? 'create Boat VM' : emptySession ? 'create empty session' : managedStart ? 'review startup' : 'start'}</button>
         {/if}
       </div>
     </form>

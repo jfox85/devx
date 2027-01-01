@@ -35,12 +35,30 @@ test('settle asks at once and waits for the answer', async () => {
   assert.deepEqual(answers, ['brigade'])
   assert.equal(asker.waiting(), false)
 })
-test('settle gives up on a slow answer, which then changes nothing', async () => {
+test('after stop, the same words are asked about again', async () => {
+  const { asker, asked } = setup(async () => 'brigade')
+  asker.update('fix the bots')
+  asker.stop()
+  assert.equal(asker.waiting(), false)
+  asker.update('fix the bots')
+  await wait(40)
+  assert.deepEqual(asked, ['fix the bots'])
+})
+test('new words during settle are still asked about', async () => {
+  const { asker, answers } = setup(async text => { await wait(20); return text })
+  asker.update('old')
+  const settled = asker.settle()
+  asker.update('new')
+  await settled
+  await wait(80)
+  assert.deepEqual(answers, ['new'])
+})
+test('settle counts a slow answer as no guess, and drops it when it comes', async () => {
   const { asker, answers } = setup(async () => { await wait(50); return 'brigade' })
   asker.update('fix the bots')
   await asker.settle(5)
   await wait(80)
-  assert.deepEqual(answers, [])
+  assert.deepEqual(answers, [''])
 })
 test('a failure counts as no guess', async () => {
   const { asker, answers } = setup(async () => { throw new Error('offline') })

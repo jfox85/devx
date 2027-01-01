@@ -1976,9 +1976,11 @@ test('a model picks the project when the prompt names several, also for a quick 
   const dialog = await openNewSession(page)
   await page.route('**/api/settings', route => route.fulfill({ json: { ...agentSettings, project_guess_enabled: true } }))
   const asked = []
-  await page.route('**/api/projects/guess', route => {
+  await page.route('**/api/projects/guess', async route => {
     asked.push(route.request().postDataJSON().prompt)
-    return route.fulfill({ json: { project: 'toneclone' } })
+    if (asked.length === 1) return route.fulfill({ json: { project: 'toneclone' } })
+    await new Promise(resolve => setTimeout(resolve, 500))
+    return route.fulfill({ json: { project: 'tc-cache' } })
   })
   const api = await mockStartAPI(page)
   // Opened again, now with the setting on.
@@ -1993,13 +1995,19 @@ test('a model picks the project when the prompt names several, also for a quick 
   // A single name needs no model.
   await prompt.fill('Fix the agent library')
   await expect(project).toHaveValue('agent-library')
+  await page.waitForTimeout(700) // longer than the pause that asks
   expect(asked).toEqual(['In ToneClone, do what the agent library does'])
-  // Started at once, before the pause that asks.
+  // The answer for the first prompt is not used for a new one.
   await prompt.fill('Make the voices sound right')
+  await expect(project).toHaveValue('nibit')
+  // Started at once: it waits for the answer, and the words stay as they were.
   await prompt.press('Enter')
+  await expect(dialog).toContainText('picking project...')
+  await expect(prompt).not.toBeEditable()
   await expect(dialog).toBeHidden()
   expect(asked).toHaveLength(2)
-  expect(api.posted[0].project).toBe('toneclone')
+  expect(api.posted).toHaveLength(1)
+  expect(api.posted[0]).toMatchObject({ prompt: 'Make the voices sound right', project: 'tc-cache' })
 })
 
 test('Pinned folds away, says what is happening inside, and stays folded after a reload', async ({ page }) => {

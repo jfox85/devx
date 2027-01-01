@@ -429,9 +429,10 @@ export async function listProjects() {
   return { projects: data.projects || [], targets: data.targets || {}, agents: data.agents || {}, no_worktree: data.no_worktree || [], names: data.names || {} }
 }
 
-// askProject resolves to the project a prompt seems to be about, or ''.
+// askProject resolves to the project a prompt seems to be about, or ''. It runs
+// while the owner types, so an expired login must not reload the page here.
 export async function askProject(prompt, signal) {
-  const res = await apiFetch('/projects/guess', { method: 'POST', body: JSON.stringify({ prompt }), signal })
+  const res = await apiFetch('/projects/guess', { method: 'POST', body: JSON.stringify({ prompt }), signal, ignore401: true })
   if (!res.ok) throw new Error('Could not guess the project')
   return (await res.json()).project || ''
 }

@@ -84,6 +84,30 @@ func TestGuessProjectLeavesUnclearAnswersAlone(t *testing.T) {
 	}
 }
 
+func TestGuessProjectSendsNoLeadingCredentialAndNotTheWholePrompt(t *testing.T) {
+	setOwnerYAML(t, "")
+	t.Setenv("DEVX_DICTATION_API_KEY", "sk-test")
+	for _, prompt := range []string{"--token mysecret123 debug this", "-u admin:mysecret123 log in"} {
+		if _, sent := askGuess(t, prompt, 200, "brigade", 0.5); sent == "" || strings.Contains(sent, "mysecret123") {
+			t.Errorf("sent = %s", sent)
+		}
+	}
+	w, sent := askGuess(t, strings.Repeat("é", projectGuessMaxRunes)+"THE END", 200, "brigade", 0.5)
+	if !strings.Contains(w.Body.String(), `"project":"brigade"`) || strings.Contains(sent, "THE END") {
+		t.Errorf("reply = %s", w.Body)
+	}
+}
+
+func TestGuessProjectRefusesOtherSites(t *testing.T) {
+	r := httptest.NewRequest("POST", "http://devx.test/api/projects/guess", strings.NewReader(`{"prompt":"x"}`))
+	r.Header.Set("Origin", "http://evil.test")
+	w := httptest.NewRecorder()
+	handleGuessProject(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("code = %d", w.Code)
+	}
+}
+
 func TestGuessProjectCanBeTurnedOff(t *testing.T) {
 	t.Setenv("DEVX_DICTATION_API_KEY", "sk-test")
 	setOwnerYAML(t, "project_guess: off\n")

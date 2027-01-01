@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -73,10 +72,7 @@ func handleGuessProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "guessing the project is not configured"})
 		return
 	}
-	prompt, _ := redactDictation(strings.ToValidUTF8(strings.TrimSpace(req.Prompt), ""), 0)
-	if runes := []rune(prompt); len(runes) > projectGuessMaxRunes {
-		prompt = string(runes[:projectGuessMaxRunes])
-	}
+	prompt := strings.TrimSpace(strings.ToValidUTF8(req.Prompt, ""))
 	if prompt == "" {
 		writeJSON(w, http.StatusOK, map[string]string{"project": ""})
 		return
@@ -84,6 +80,11 @@ func handleGuessProject(w http.ResponseWriter, r *http.Request) {
 	if !projectGuesses.allow("guess", time.Now()) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many guesses, try again in a minute"})
 		return
+	}
+	// Redacted before the cut, which could hide what a secret is.
+	prompt, _ = redactDictation(prompt, 0)
+	if runes := []rune(prompt); len(runes) > projectGuessMaxRunes {
+		prompt = string(runes[:projectGuessMaxRunes])
 	}
 	registry, err := config.LoadProjectRegistry()
 	if err != nil {
@@ -97,7 +98,7 @@ func handleGuessProject(w http.ResponseWriter, r *http.Request) {
 	project, err := guessProject(r.Context(), key, prompt, projectChoices(registry.Projects, sessions))
 	if err != nil {
 		if r.Context().Err() == nil { // not when the prompt changed meanwhile
-			log.Printf("guess project: %v", err)
+			logWebError("guess project: %v", err)
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not guess the project"})
 		return

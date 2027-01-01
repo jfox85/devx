@@ -6,7 +6,7 @@ export function createProjectAsker({ ask, onAnswer, delay = 400 }) {
   let pending = null
   let controller = null
 
-  function stop() {
+  function cancel() {
     clearTimeout(timer)
     controller?.abort()
     timer = pending = controller = null
@@ -24,25 +24,32 @@ export function createProjectAsker({ ask, onAnswer, delay = 400 }) {
     })()
   }
   return {
-    stop,
+    // Forgets the prompt too, so that the same words can be asked about again.
+    stop() {
+      cancel()
+      text = ''
+    },
     // '' when there is nothing to ask.
     update(prompt) {
       const next = prompt.trim()
       if (next === text) return
-      stop()
+      cancel()
       text = next
       if (text) timer = setTimeout(run, delay)
     },
     waiting: () => !!(timer || pending),
-    // Resolves once the answer is in, or after limit ms without it. A later
-    // answer is dropped, so the project cannot change after that.
+    // Resolves once the answer is in. After limit ms it counts as no guess, so
+    // neither an answer for older words nor a late one is used.
     async settle(limit = 1500) {
       if (timer) run()
-      if (!pending) return
+      const mine = pending
+      if (!mine) return
       let timeout
-      await Promise.race([pending, new Promise(resolve => { timeout = setTimeout(resolve, limit) })])
+      await Promise.race([mine, new Promise(resolve => { timeout = setTimeout(resolve, limit) })])
       clearTimeout(timeout)
-      stop()
+      if (pending !== mine) return // answered, or newer words took over
+      cancel()
+      onAnswer('')
     },
   }
 }
