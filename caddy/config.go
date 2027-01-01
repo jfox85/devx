@@ -1,14 +1,17 @@
 package caddy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"hash/crc32"
+	"io"
+	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -301,20 +304,35 @@ func SyncRoutes(sessions map[string]*SessionInfo) error {
 		return fmt.Errorf("failed to rename config file: %w", err)
 	}
 
-	// Try to reload Caddy
-	if err := reloadCaddy(cfgPath); err != nil {
+	// Try to reload Caddy via its Admin HTTP API (fast, no CLI subprocess).
+	if err := reloadCaddyHTTP(jsonData); err != nil {
 		fmt.Printf("Warning: Caddy reload failed (config saved for next start): %v\n", err)
 	}
 
 	return nil
 }
 
-// reloadCaddy runs `caddy reload` pointing at the config file.
-func reloadCaddy(cfgPath string) error {
-	cmd := exec.Command("caddy", "reload", "--config", cfgPath)
-	output, err := cmd.CombinedOutput()
+// reloadCaddyHTTP posts the generated JSON config directly to Caddy's Admin
+// API (/load), avoiding spawning a `caddy reload` subprocess on every create.
+func reloadCaddyHTTP(jsonData []byte) error {
+	baseURL := strings.TrimRight(viper.GetString("caddy_api"), "/")
+	if baseURL == "" {
+		baseURL = "http://localhost:2019"
+	}
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/load", bytes.NewReader(jsonData))
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, string(output))
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("caddy admin API returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
 }

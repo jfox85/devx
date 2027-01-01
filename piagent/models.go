@@ -84,12 +84,22 @@ type thinkingCatalog struct {
 }
 
 // AvailableModels returns the provider/model refs the owner's Pi can use,
-// sorted. Successful listings are cached briefly; failures are not cached.
+// sorted. Successful listings are cached briefly in memory and on disk (for
+// cross-process reuse between devx web and CLI subprocesses); failures are not
+// cached.
 func (m *Manager) AvailableModels() ([]string, error) {
 	m.models.mu.Lock()
 	defer m.models.mu.Unlock()
 	if m.models.models != nil && time.Since(m.models.at) < modelCatalogTTL {
 		return m.models.models, nil
+	}
+	cachePath := ""
+	if m.listModels == nil {
+		cachePath = m.catalogCachePath("pi-models")
+		if cached, ok := readModelsDiskCache(cachePath, modelDiskCacheTTL); ok {
+			m.models.models, m.models.at = cached, time.Now()
+			return cached, nil
+		}
 	}
 	list := m.listModels
 	if list == nil {
@@ -105,6 +115,9 @@ func (m *Manager) AvailableModels() ([]string, error) {
 	models = append([]string(nil), models...)
 	sort.Strings(models)
 	m.models.models, m.models.at = models, time.Now()
+	if cachePath != "" {
+		writeModelsDiskCache(cachePath, models)
+	}
 	return models, nil
 }
 

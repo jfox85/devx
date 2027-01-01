@@ -876,13 +876,13 @@ test('a session you already opened yourself is not offered as ready', async ({ p
   await page.setViewportSize({ width: 1280, height: 800 })
   const dialog = await openNewSession(page)
   // The record is listed before the create job reports back.
-  await mockStartAPI(page, { createAfterPolls: 3, listedEarly: true })
+  await mockStartAPI(page, { createAfterPolls: 6, listedEarly: true })
+  const created = page.waitForResponse(response => response.url().includes('create-status') && response.status() === 200)
   await dialog.locator('#session-prompt').fill('Fix the login redirect')
   await dialog.getByRole('button', { name: 'start', exact: true }).click()
   // Go elsewhere, then open the new session from its row before it is ready.
   await page.getByRole('button', { name: /^Older alpha/ }).click()
   await page.getByRole('button', { name: /^Fix the login redirect/ }).click()
-  const created = page.waitForResponse(response => response.url().includes('create-status') && response.status() === 200)
   await created
   await expect(page.getByRole('listitem').filter({ hasText: 'Fix the login redirect' })).toHaveAttribute('aria-current', 'true')
   await expect(page.getByRole('status').filter({ hasText: 'is ready' })).toHaveCount(0)

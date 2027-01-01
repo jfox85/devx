@@ -26,6 +26,7 @@ import (
 
 	"github.com/jfox85/devx/ask"
 	"github.com/jfox85/devx/caddy"
+	"github.com/jfox85/devx/cloudflare"
 	"github.com/jfox85/devx/config"
 	"github.com/jfox85/devx/internal/directory"
 	"github.com/jfox85/devx/internal/reporter"
@@ -59,6 +60,7 @@ func registerAPIRoutesWithHub(mux *http.ServeMux, hub *sseHub) {
 	mux.HandleFunc("GET /api/pane-content.txt", handlePaneContentText)
 	mux.HandleFunc("GET /api/pane-content/view", handlePaneContentView)
 	mux.HandleFunc("GET /api/projects", handleListProjects)
+	mux.HandleFunc("POST /api/projects/prefetch", handlePrefetchProject)
 	mux.HandleFunc("POST /api/projects/guess", handleGuessProject)
 	mux.HandleFunc("GET /api/projects/tidy", handleTidyPlan)
 	mux.HandleFunc("POST /api/projects/tidy", handleTidy)
@@ -849,7 +851,7 @@ func startSessionCreateJob(req createSessionRequest, displayName string, after f
 			return false
 		}
 	}
-	args := []string{"session", "create", "--no-tmux"}
+	args := []string{"session", "create", "--no-tmux", "--skip-route-sync"}
 	if displayName != "" {
 		// One argument, so a title that starts with a dash is never read as a flag.
 		args = append(args, "--display-name="+displayName)
@@ -888,11 +890,104 @@ func startSessionCreateJob(req createSessionRequest, displayName string, after f
 		// Keep job in map for 60s after completion so the status endpoint can
 		// return the error to the browser even if it polls slightly late.
 		time.AfterFunc(60*time.Second, func() { sessionCreateJobs.CompareAndDelete(req.Name, job) })
+		if job.Err == nil {
+			scheduleAsyncRouteSync()
+		}
 		if after != nil {
 			after(job.Err)
 		}
 	}()
 	return true
+}
+
+// scheduleAsyncRouteSync is a test seam; in production it triggers a coalesced
+// background Caddy + Cloudflare route sync so session creation and tmux/agent
+// launch do not block on reverse-proxy reloads.
+var scheduleAsyncRouteSync = triggerAsyncRouteSync
+
+var asyncRouteSyncState struct {
+	mu      sync.Mutex
+	running bool
+	pending bool
+}
+
+func triggerAsyncRouteSync() {
+	asyncRouteSyncState.mu.Lock()
+	if asyncRouteSyncState.running {
+		asyncRouteSyncState.pending = true
+		asyncRouteSyncState.mu.Unlock()
+		return
+	}
+	asyncRouteSyncState.running = true
+	asyncRouteSyncState.mu.Unlock()
+
+	go func() {
+		for {
+			syncAllRoutesBackground()
+			asyncRouteSyncState.mu.Lock()
+			if !asyncRouteSyncState.pending {
+				asyncRouteSyncState.running = false
+				asyncRouteSyncState.mu.Unlock()
+				return
+			}
+			asyncRouteSyncState.pending = false
+			asyncRouteSyncState.mu.Unlock()
+		}
+	}()
+}
+
+func syncAllRoutesBackground() {
+	store, err := session.LoadSessions()
+	if err != nil {
+		logWebError("async route sync: load sessions: %v", err)
+		return
+	}
+	registry, err := config.LoadProjectRegistry()
+	if err != nil {
+		logWebError("async route sync: load project registry: %v", err)
+		return
+	}
+	infos := make(map[string]*caddy.SessionInfo, len(store.Sessions))
+	for name, sess := range store.Sessions {
+		info := &caddy.SessionInfo{
+			Name:      name,
+			Ports:     sess.Ports,
+			LocalOnly: sess.IsLocalOnly(),
+		}
+		for alias, project := range registry.Projects {
+			if sess.ProjectPath == project.Path {
+				info.ProjectAlias = alias
+				break
+			}
+		}
+		infos[name] = info
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := caddy.SyncRoutes(infos); err != nil {
+			logWebError("async route sync: caddy: %v", err)
+		}
+	}()
+	domain := viper.GetString("external_domain")
+	tunnelID := viper.GetString("cloudflare_tunnel_id")
+	if domain != "" && tunnelID != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cfgPath := viper.GetString("cloudflare_tunnel_config")
+			creds := viper.GetString("cloudflare_credentials_file")
+			if err := cloudflare.SyncTunnel(infos, tunnelID, creds, domain, cfgPath); err != nil {
+				logWebError("async route sync: cloudflare config: %v", err)
+				return
+			}
+			if err := cloudflare.ReloadDaemon(cfgPath, tunnelID, cloudflare.DefaultPIDPath()); err != nil {
+				logWebError("async route sync: cloudflare reload: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func handleSessionCreateStatus(w http.ResponseWriter, r *http.Request) {

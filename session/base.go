@@ -5,28 +5,57 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 )
+
+// DefaultFetchFreshness is how long a successful `git fetch origin --prune`
+// (for example from speculative modal-open prefetch) is considered fresh enough
+// to reuse without another network round-trip.
+const DefaultFetchFreshness = 45 * time.Second
+
+// PrepareSessionBaseResult holds the resolved base ref and fetch outcome from
+// PrepareSessionBaseWithFreshness.
+type PrepareSessionBaseResult struct {
+	Base           string
+	Warnings       []string
+	FetchAttempted bool
+	FetchSucceeded bool
+}
 
 // PrepareSessionBase returns the ref new session branches should start from
 // (see originBase) and fast-forwards the project folder when that is safe.
 // Nothing here is fatal, and no local file or commit is ever discarded:
 // whatever could not be done is described in warnings.
 func PrepareSessionBase(repoPath, branch string) (base string, warnings []string) {
-	base, warnings, fetchErr := originBase(repoPath, branch, 30*time.Second)
+	res := PrepareSessionBaseWithFreshness(repoPath, branch, 0)
+	return res.Base, res.Warnings
+}
+
+// PrepareSessionBaseWithFreshness behaves like PrepareSessionBase, but skips
+// re-fetching origin if a full `git fetch origin --prune` succeeded within
+// freshness (when freshness > 0).
+func PrepareSessionBaseWithFreshness(repoPath, branch string, freshness time.Duration) PrepareSessionBaseResult {
+	base, warnings, fetchAttempted, fetchErr := originBaseWithFreshness(repoPath, branch, 30*time.Second, freshness)
 	if fetchErr != nil {
 		warnings = append([]string{fmt.Sprintf("could not fetch from origin, using the last fetched version: %v", fetchErr)}, warnings...)
 	}
+	res := PrepareSessionBaseResult{
+		Base:           base,
+		Warnings:       warnings,
+		FetchAttempted: fetchAttempted,
+		FetchSucceeded: fetchAttempted && fetchErr == nil,
+	}
 	if base == "" {
-		return "", warnings
+		return res
 	}
 	branch = strings.TrimPrefix(base, "refs/remotes/origin/")
 	if err := fastForwardFolder(repoPath, branch, base); err != nil {
-		warnings = append(warnings, fmt.Sprintf("project folder %s was not updated: %v. New session branches still start from origin/%s. To clean the folder up, run 'devx project tidy'", repoPath, err, branch))
+		res.Warnings = append(res.Warnings, fmt.Sprintf("project folder %s was not updated: %v. New session branches still start from origin/%s. To clean the folder up, run 'devx project tidy'", repoPath, err, branch))
 	}
-	return base, warnings
+	return res
 }
 
 // originBase fetches origin and returns its copy of branch as the ref to start
@@ -36,14 +65,24 @@ func PrepareSessionBase(repoPath, branch string) (base string, warnings []string
 // It leaves the folder alone. warnings never hold git's own output, which can
 // name paths and hosts; the reason a fetch failed is in fetchErr.
 func originBase(repoPath, branch string, fetchTimeout time.Duration) (base string, warnings []string, fetchErr error) {
+	base, warnings, _, fetchErr = originBaseWithFreshness(repoPath, branch, fetchTimeout, 0)
+	return base, warnings, fetchErr
+}
+
+func originBaseWithFreshness(repoPath, branch string, fetchTimeout, freshness time.Duration) (base string, warnings []string, fetchAttempted bool, fetchErr error) {
 	if _, err := runBaseGit(repoPath, "remote", "get-url", "origin"); err != nil {
-		return "", nil, nil // a purely local repository has nothing to update from
+		return "", nil, false, nil // a purely local repository has nothing to update from
 	}
-	fetchErr = RefreshOrigin(repoPath, branch, fetchTimeout)
+	fetchAttempted = true
+	if freshness > 0 && IsOriginFetchFresh(repoPath, freshness) && (branch != "" || hasOriginHeadRef(repoPath)) {
+		fetchErr = nil
+	} else {
+		fetchErr = RefreshOrigin(repoPath, branch, fetchTimeout)
+	}
 	branch = resolveDefaultBranch(repoPath, branch)
 	base = "refs/remotes/origin/" + branch
 	if _, err := runBaseGit(repoPath, "rev-parse", "--verify", "--quiet", base+"^{commit}"); err != nil {
-		return "", append(warnings, fmt.Sprintf("origin/%s not found; a new branch will start from the project folder's current commit", branch)), fetchErr
+		return "", append(warnings, fmt.Sprintf("origin/%s not found; a new branch will start from the project folder's current commit", branch)), fetchAttempted, fetchErr
 	}
 	if ahead, err := runBaseGit(repoPath, "rev-list", "--count", base+"..refs/heads/"+branch); err == nil && ahead != "0" {
 		warnings = append(warnings, fmt.Sprintf("local %s has %s commit(s) that are not on origin/%s; a new session branch will not include them", branch, ahead, branch))
@@ -56,22 +95,78 @@ func originBase(repoPath, branch string, fetchTimeout time.Duration) (base strin
 	if ahead, err := runBaseGit(repoPath, args...); err == nil && ahead != "0" {
 		warnings = append(warnings, fmt.Sprintf("the project folder's checkout has %s commit(s) that are not on origin/%s; a new session branch will not include them", ahead, branch))
 	}
-	return base, warnings, fetchErr
+	return base, warnings, fetchAttempted, fetchErr
 }
 
-// RefreshOrigin fetches origin within timeout. With no configured branch it
-// also asks origin which branch is its default now; a fetch does not.
+// RefreshOrigin fetches origin with --prune within timeout and records the
+// fetch timestamp so subsequent steps or creates within the freshness window
+// can avoid duplicate network round-trips. With no configured branch it also
+// asks origin which branch is its default now; a fetch does not.
 func RefreshOrigin(repoPath, branch string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	// No background maintenance: it would look like a program in the folder.
-	if _, err := runGitWith(repoPath, gitRun{timeout: timeout}, "-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "origin"); err != nil {
+	if _, err := runGitWith(repoPath, gitRun{timeout: timeout}, "-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "origin", "--prune"); err != nil {
 		return err
 	}
 	if left := time.Until(deadline); branch == "" && left > 0 {
 		// Best effort: the last known default still works.
 		_, _ = runGitWith(repoPath, gitRun{timeout: left}, "remote", "set-head", "origin", "--auto")
 	}
+	recordOriginFetch(repoPath)
 	return nil
+}
+
+// PrefetchOrigin refreshes origin in the background if it has not been fetched
+// within DefaultFetchFreshness. Safe to call speculatively (e.g. on modal open).
+func PrefetchOrigin(repoPath, branch string, timeout time.Duration) error {
+	if _, err := runBaseGit(repoPath, "remote", "get-url", "origin"); err != nil {
+		return nil
+	}
+	if IsOriginFetchFresh(repoPath, DefaultFetchFreshness) {
+		return nil
+	}
+	return RefreshOrigin(repoPath, branch, timeout)
+}
+
+func originFetchMarkerPath(repoPath string) (string, error) {
+	commonDir, err := runBaseGit(repoPath, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(repoPath, commonDir)
+	}
+	return filepath.Join(commonDir, "devx-last-fetch"), nil
+}
+
+func recordOriginFetch(repoPath string) {
+	marker, err := originFetchMarkerPath(repoPath)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), 0o644)
+}
+
+// IsOriginFetchFresh reports whether a full RefreshOrigin succeeded for
+// repoPath within maxAge.
+func IsOriginFetchFresh(repoPath string, maxAge time.Duration) bool {
+	if maxAge <= 0 {
+		return false
+	}
+	marker, err := originFetchMarkerPath(repoPath)
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(marker)
+	if err != nil {
+		return false
+	}
+	return time.Since(info.ModTime()) <= maxAge
+}
+
+func hasOriginHeadRef(repoPath string) bool {
+	_, err := runBaseGit(repoPath, "symbolic-ref", "refs/remotes/origin/HEAD")
+	return err == nil
 }
 
 // resolveDefaultBranch is branch, or origin's default branch if that is empty.

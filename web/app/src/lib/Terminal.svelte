@@ -1708,6 +1708,13 @@
     undeliveredCheckKey = key
   }
 
+  let sessionOpenedAt = Date.now()
+  let lastOpenedSessionName = ''
+  $: if (session?.name && session.name !== lastOpenedSessionName) {
+    lastOpenedSessionName = session.name
+    sessionOpenedAt = Date.now()
+  }
+
   onMount(() => {
     window.addEventListener(UNDELIVERED_PROMPT_EVENT, handleUndeliveredPrompt)
     // Defer non-critical chrome/artifact settings so switching sessions prioritizes
@@ -1720,9 +1727,13 @@
     }
     windowPollTimer = setInterval(() => {
       if (document.hidden) return
-      if (eventsConnected && Date.now() - lastWindowPollAt < 15_000) return
+      // While a newly opened session is waiting for its agent chat bridge to
+      // register, poll quickly (500ms) instead of waiting 15s for SSE fallback.
+      const discoveringChat = !piChat && (Date.now() - sessionOpenedAt) < 12_000
+      const minGap = discoveringChat ? 500 : (eventsConnected ? 15_000 : 3_000)
+      if (Date.now() - lastWindowPollAt < minGap) return
       loadWindows({ poll: true })
-    }, 3000)
+    }, 500)
     // visualViewport fires on mobile when the address bar hides/shows or the
     // soft keyboard appears — more reliable than ResizeObserver alone.
     window.visualViewport?.addEventListener('resize', scheduleRefresh)
