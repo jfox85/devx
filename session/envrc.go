@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -98,20 +99,39 @@ func GenerateEnvrc(worktreePath string, data EnvrcData) error {
 		return fmt.Errorf("failed to write .envrc file: %w", err)
 	}
 
-	// Run direnv allow if direnv is available
+	// Run direnv allow if direnv is available. A failure does not fail the
+	// session, but the owner has to know the variables will not load.
 	if err := runDirenvAllow(worktreePath); err != nil {
-		// Don't fail if direnv is not available, just log it
-		fmt.Printf("Note: direnv not available or failed to allow: %v\n", err)
+		fmt.Print(direnvAllowWarning(worktreePath, err))
 	}
 
 	return nil
+}
+
+// errDirenvMissing reports that direnv is not installed (or not on PATH).
+var errDirenvMissing = errors.New("direnv not found in PATH")
+
+// direnvAllowWarning explains what a failed 'direnv allow' costs the session
+// and how to recover, since the session is still created without it.
+func direnvAllowWarning(worktreePath string, err error) string {
+	const effect = "the session's ports and hostnames in .envrc will not load into its shells"
+	if errors.Is(err, errDirenvMissing) {
+		return fmt.Sprintf("Warning: direnv was not found in PATH, so %s.\n"+
+			"  Install direnv (macOS: brew install direnv) and add its hook to your shell, then run 'direnv allow' in %s.\n"+
+			"  Until then, run 'source .envrc' in that directory to load them by hand.\n",
+			effect, worktreePath)
+	}
+	return fmt.Sprintf("Warning: 'direnv allow' failed in %s, so %s until it succeeds:\n"+
+		"  %s\n"+
+		"  Fix the problem above and run 'direnv allow' in that directory, or run 'source .envrc' there to load them by hand.\n",
+		worktreePath, effect, strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", "\n  "))
 }
 
 // runDirenvAllow runs 'direnv allow' in the specified directory
 func runDirenvAllow(path string) error {
 	// Check if direnv is available
 	if _, err := exec.LookPath("direnv"); err != nil {
-		return fmt.Errorf("direnv not found in PATH")
+		return errDirenvMissing
 	}
 
 	cmd := exec.Command("direnv", "allow")
