@@ -44,6 +44,14 @@ try {
   await composer.fill(text);
   await page.getByRole('button',{name:'Send',exact:true}).click();
  };
+ // An "unknown" reply shows the "Not sure Pi got your last message" alert, so
+ // check the reply to the original POST rather than a later receipt.
+ const submitAccepted = async text => {
+  const reply=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().includes('/api/pi-chat/commands')&&response.request().postDataJSON().text===text);
+  await submit(text);
+  expect((await (await reply).json()).state).toBe('accepted');
+  await expect(page.getByText(/^Not sure Pi got your last message/)).toHaveCount(0);
+ };
  // Real command discovery and native execution must not create model prompts.
  await composer.fill('/e2e-c');
  await expect(page.getByRole('option')).toHaveCount(1);
@@ -68,7 +76,7 @@ try {
  await expect(page.getByRole('button',{name:'Dismiss command result',exact:true})).toBeVisible();
  expect((await snapshot()).messages.length).toBe(beforeHelp);
  await page.getByRole('button',{name:'Dismiss command result',exact:true}).click();
- await submit('/name Pixel preview');
+ await submitAccepted('/name Pixel preview');
  await submit('/session');
  await expect(page.locator('pre').filter({hasText:'Name: Pixel preview'})).toBeVisible();
  expect((await snapshot()).messages.length).toBe(beforeHelp);
@@ -299,9 +307,13 @@ try {
  await expectComposerValue(composer,'new draft survives the interrupted upload');
  await expect(page.getByLabel('Remove durable.png',{exact:true})).toHaveCount(1);
  expect((await snapshot()).messages.filter(message=>message.role==='user'&&message.text.startsWith(uncertainText))).toHaveLength(1);
- await page.unroute('**/api/pi-chat/commands?**',hideReceipt);
+ // Chat also checks by itself, and that removes this button. Press it while
+ // receipts are still hidden, then let either check find the answer.
  await page.getByRole('button',{name:'Check again',exact:true}).click();
- await expect(page.getByLabel('Remove durable.png',{exact:true})).toHaveCount(0);
+ await expect(page.getByLabel('Remove durable.png',{exact:true})).toHaveCount(1);
+ await page.unroute('**/api/pi-chat/commands?**',hideReceipt);
+ await expect(page.getByLabel('Remove durable.png',{exact:true})).toHaveCount(0,{timeout:15000});
+ await expect(page.getByRole('button',{name:'Check again',exact:true})).toHaveCount(0);
  await expectComposerValue(composer,'new draft survives the interrupted upload');
  expect(commandPosts.filter(command=>command.text===uncertainText)).toHaveLength(1);
  const uncertainImageMessage=(await snapshot()).messages.find(message=>message.role==='user'&&message.text.startsWith(uncertainText));
@@ -400,7 +412,17 @@ try {
  await submit('/e2e-seed-history');
  await expect.poll(async()=> (await snapshot()).history_has_more,{timeout:20000}).toBe(true);
  await idle();
- await page.getByRole('button',{name:'Load earlier messages',exact:true}).click();
+ // Chat opens with the newest 40 messages and each tap adds up to 50, so the
+ // first seeded item and the older image take several pages.
+ const loadEarlier=page.getByRole('button',{name:'Load earlier messages',exact:true});
+ await expect(loadEarlier).toBeVisible();
+ let historyPages=0;
+ while(await loadEarlier.count()){
+  expect(++historyPages).toBeLessThan(20);
+  await loadEarlier.click();
+  await expect(page.getByRole('button',{name:'Loading earlier messages…',exact:true})).toHaveCount(0);
+ }
+ progress('EXPANDED: loaded all older history in '+historyPages+' pages');
  await page.getByRole('button',{name:'Search messages',exact:true}).click();
  await page.getByRole('textbox',{name:'Search loaded messages',exact:true}).fill('HISTORY_ITEM_000');
  await expect(page.getByRole('button',{name:/Pi · HISTORY_ITEM_000/})).toBeVisible();
@@ -418,7 +440,7 @@ try {
  }
  await page.setViewportSize({width:390,height:844});
  const beforeCompact=await snapshot();
- await submit('/compact');
+ await submitAccepted('/compact');
  await expect.poll(async()=> (await snapshot()).history_generation,{timeout:30000}).toBeGreaterThan(beforeCompact.history_generation);
  await idle();
  expect((await snapshot()).messages.some(message=>message.text.startsWith('[Context compacted]'))).toBe(true);

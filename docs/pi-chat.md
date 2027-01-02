@@ -87,8 +87,10 @@ directory; project files cannot select executable update code.
   command-result entries, including reconnect failures. These entries are shown
   in Chat history but excluded from model context. A brief “Sent /name” under
   the composer clears itself. It means the command was dispatched, not that it
-  completed: Pi's public command API is asynchronous. Only commands that
-  answer directly, such as `/help` and `/session`, show a result to dismiss.
+  completed: Pi's public command API is asynchronous. If `/compact`, `/model`,
+  `/name` or `/thinking` fails after that, the error appears in Chat history.
+  Only commands that answer directly, such as `/help` and `/session`, show a
+  result to dismiss.
   Notifications from unrelated Terminal commands and model turns are not copied.
   Notification attribution expires after two minutes or the first informational/
   error result (intermediate warnings can precede it). Submission receipts remain
