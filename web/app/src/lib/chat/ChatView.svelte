@@ -37,9 +37,10 @@
   import { isDesktop } from '../desktopBridge.js'
   import { createInlineComposer } from './inlineComposer.js'
   import DictationBar from './DictationBar.svelte'
+  import ComposerMenu from './ComposerMenu.svelte'
   import DictationSettings from './DictationSettings.svelte'
   import { cleanupContext, dictatedElsewhere, dictationNotice, dictationSupported, placeDictation, restoreSpoken, startDictation } from './dictation.js'
-  import { createDictationHotkey, dictationShortcut, isCovered, shortcutAria, shortcutText } from './dictationHotkey.js'
+  import { createDictationHotkey, dictationShortcut, hasKeyboard, isCovered, shortcutAria, shortcutText } from './dictationHotkey.js'
   import { linkPresentation } from './chatLinks.js'
   import { trapTab } from '../focusTrap.js'
   import ModelPicker from './ModelPicker.svelte'
@@ -271,6 +272,31 @@
   let promptHistoryOpen=false, promptHistoryElement, promptHistoryFilter='', promptHistoryClearArmed=false, historyCaret=null
   $: promptHistoryEntries=(s.promptHistory || []).map((entry,index)=>({...entry,index,time:promptTime(entry.at)})).filter(entry=>entry.text.toLowerCase().includes(promptHistoryFilter.toLowerCase()))
   let actionsOpen = false, commandsOpen = false, paletteHidden = false, selectedCommand = 0
+  let actionsButton
+  function toggleActions() {
+    // Both open above the box.
+    if (composerLink) { composerApi?.clearSelectedLink(); composerLink = null }
+    actionsOpen = !actionsOpen
+  }
+  function openCommands() {
+    actionsOpen = false; commandsOpen = true; paletteHidden = false
+    // Its keys are the editor's. On a phone that would open the keyboard over it.
+    const touch = window.matchMedia?.('(pointer: coarse)').matches && !$hasKeyboard
+    tick().then(() => (touch ? actionsButton : inputEl)?.focus())
+  }
+  function closeActions(refocus) { actionsOpen = false; if (refocus) actionsButton?.focus() }
+  // The picker opens over the page; focus waits on the plus button.
+  function pickFrom(input) { input?.click(); closeActions(true) }
+  $: actionGroups = [
+    [
+      ...(flags.images ? [{ label: 'Photo library', icon: 'photos', disabled: !!s.pending, run: () => pickFrom(photoInput) }, { label: 'Take photo', icon: 'camera', disabled: !!s.pending, run: () => pickFrom(cameraInput) }] : []),
+      ...(flags.text_attachments ? [{ label: 'Choose file', icon: 'file', disabled: !!s.pending, run: () => pickFrom(attachmentInput) }] : []),
+    ],
+    [
+      ...(flags.commands ? [{ label: 'Commands', icon: 'commands', run: openCommands }] : []),
+      { label: 'Prompt history', icon: 'history', run: openPromptHistory },
+    ],
+  ]
   const commandListId = "pi-commands-" + Math.random().toString(36).slice(2)
   let settingsGeneration = 0
   // pickedThinking is null until the owner picks an effort.
@@ -1514,7 +1540,6 @@
       {#if !selectedHelp.native}<p class="text-amber-200 mt-1">This command opens in Terminal.</p>{/if}
     </div>
   {/if}
-  {#if actionsOpen}<div aria-label="Add to message" class="shrink-0 px-3 py-2 border-t border-white/10 flex flex-wrap gap-2">{#if flags.images}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>photoInput?.click()}>Photo library</button><button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>cameraInput?.click()}>Take photo</button>{/if}{#if flags.text_attachments}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>attachmentInput?.click()}>Choose file</button>{/if}{#if flags.commands}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={()=>{actionsOpen=false;commandsOpen=true;paletteHidden=false}}>Commands</button>{/if}<button type="button" class="min-h-[44px] px-3 rounded-lg border border-white/10" on:click={openPromptHistory}>Prompt history</button>{#if showMic}<DictationSettings />{/if}<button type="button" class="min-h-[44px] px-2 underline" on:click={()=>actionsOpen=false}>Close</button></div>{/if}
   <input bind:this={photoInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden" aria-label="Choose images" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={cameraInput} type="file" accept="image/*" capture="environment" class="hidden" aria-label="Take a photo" disabled={!!s.pending} on:change={chooseFiles} />
   <input bind:this={attachmentInput} type="file" accept="text/*,.md,.json,.csv,.log,.yaml,.yml" multiple class="hidden" aria-label="Choose text files" disabled={!!s.pending} on:change={chooseFiles} />
@@ -1527,7 +1552,12 @@
   >
     <div bind:this={composerBox} class="composer-shell relative max-w-[44rem] mx-auto rounded-[24px] bg-[#141b2b] border border-white/[0.08] focus-within:border-white/20" class:composer-filled={!!s.draft || composerComposing} class:composer-voice={showMic} class:composer-dictating={dictating}>
       {#if dictating}<DictationBar bind:this={dictationBar} keepOnClose held={dictationHeld} addingTo={s.draft.trim() ? 'your draft' : ''} context={() => cleanupContext(dictationPlace.messages, dictationPlace.draft, dictationPlace.at)} start={deps.startDictation ?? startDictation} onDone={finishDictation} canSend={dictationCanSend} sendLabel={running && flags.queue ? (s.delivery==='steer' ? 'redirect' : 'queue') : 'send'} />{/if}
-      <button type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={()=>actionsOpen=!actionsOpen}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
+      <button bind:this={actionsButton} type="button" aria-label="Add attachment or command" title="Add attachment or command" aria-expanded={actionsOpen} class="composer-add composer-control" on:click={toggleActions}><span class="composer-control-face"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 4v16M4 12h16" /></svg></span></button>
+      {#if actionsOpen}
+        <ComposerMenu above label="Add to message" groups={actionGroups} trigger={actionsButton} close={closeActions}>
+          {#if showMic}<DictationSettings />{/if}
+        </ComposerMenu>
+      {/if}
       <div bind:this={inputEl} use:inlineEditor={composerOptions} on:compositionstart={startComposerComposition} on:compositionend={endComposerComposition} on:focusin={()=>composerVisited=true} tabindex="0" role="combobox" aria-label="Message {agentLabel}" aria-expanded={paletteVisible} aria-multiline="true" class="inline-composer flex-1 min-w-0"></div>
       {#if composerLink}
         <section bind:this={composerLinkElement} role="dialog" aria-modal="false" aria-label="Link options" tabindex="-1" on:keydown={composerLinkKeydown} class="absolute left-0 right-0 bottom-full z-40 mb-2 p-2 rounded-xl border border-white/10 bg-[#1c2638] shadow-xl">
@@ -1709,7 +1739,9 @@
   .composer-action { grid-area:action; }
   .composer-control-face { display:flex; align-items:center; justify-content:center; width:36px; height:36px; border-radius:50%; transition:background-color .12s; }
   .composer-control-face svg { width:20px; height:20px; }
-  .composer-add:hover .composer-control-face { background:rgb(255 255 255 / .06); }
+  .composer-add:hover .composer-control-face, .composer-add[aria-expanded="true"] .composer-control-face { background:rgb(255 255 255 / .06); }
+  .composer-add svg { transition:transform .15s; }
+  .composer-add[aria-expanded="true"] svg { transform:rotate(45deg); }
   .composer-send .composer-control-face { color:#0a0e1a; background:#f3f4f6; }
   .composer-send:active .composer-control-face { background:#d1d5db; }
   .composer-send:disabled .composer-control-face { background:rgb(255 255 255 / .1); color:#6b7280; }

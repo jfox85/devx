@@ -80,6 +80,19 @@ export function shortcutFromKey(event, mac = isMac) {
   return used ? { error: text + ' is already used by DevX or the browser.' } : { shortcut: value }
 }
 
+// Keys of a real keyboard: those on a screen do not come with modifiers.
+let keyboardSeen = false
+const keyboardListeners = new Set()
+if (typeof window !== 'undefined') window.addEventListener('keydown', event => {
+  if (keyboardSeen || !(event.altKey || event.ctrlKey || event.metaKey || event.key === 'Tab')) return
+  keyboardSeen = true
+  for (const listener of keyboardListeners) listener(true)
+}, true)
+/** A Svelte store: whether a hardware keyboard was used on this page. */
+export const hasKeyboard = {
+  subscribe(listener) { keyboardListeners.add(listener); listener(keyboardSeen); return () => keyboardListeners.delete(listener) },
+}
+
 export const HOLD_MS = 400
 const KEY_OF = { ctrl: /^Control/, alt: /^Alt/, shift: /^Shift/, meta: /^(Meta|OS)/ }
 
