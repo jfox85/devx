@@ -278,7 +278,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       if(storedPendingMatches(pending.command.request_id)&&pendingStore.clear(sessionName,windowIndex)){
         acceptedPrompt(pending)
         patch.pending=null;patch.echo=null
-        showCommandNote('New conversation started')
+        Object.assign(patch,commandNotePatch('New conversation started'))
       }
     }
     if (!prev || prev.session_id !== binding.session_id) {
@@ -290,6 +290,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
       for(const waiter of completionWaiters.values()){clearTimeout(waiter.timer);waiter.resolve(false)}
       completionWaiters.clear()
       patch.snapshot = null
+      if (patch.commandNote === undefined) Object.assign(patch,commandNotePatch(''))
       stopRequestedFor = null
       patch.echo = null
       patch.catalog = null; patch.catalogLoading=false; patch.historyLoading=false; catalogAttemptedInstance=null
@@ -610,13 +611,13 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
   function pendingKey(record) { return record.channel === 'control' ? controlKey : windowIndex }
 
   // A command may finish without output or a model turn. Say briefly that it
-  // went through; unlike a result, this clears itself.
-  function showCommandNote(text) {
+  // went through; unlike a result, this clears itself. Returns a patch so the
+  // note changes in the same update as the state it describes.
+  function commandNotePatch(text) {
     clearTimeout(commandNoteTimer)
-    commandNoteTimer = text ? setTimeout(() => showCommandNote(''), COMMAND_NOTE_MS) : null
-    set({ commandNote: text })
+    commandNoteTimer = text && !destroyed ? setTimeout(() => set(commandNotePatch('')), COMMAND_NOTE_MS) : null
+    return { commandNote: text }
   }
-
 
   function settle(record, outcome) {
     // A remounted controller now owns this window's draft and pending record.
@@ -640,8 +641,7 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
         if(!receiptCleared){set({[field]:{...state[field],status:'unknown'},error:'Pi received this request, but its saved record could not be updated. Reload before sending again.'});resolveCompletion(record,false);return}
         if(!control&&state.binding?.session_id===record.command.session_id)set({attachments:remaining})
       }
-      if (isCurrent) set({ [field]: null, error: '', ...(!control ? {echo:null} : {}), ...(outcome.result?.text ? {commandResult:outcome.result.text} : {}), ...(record.command.action==='answer' ? {answeredPromptId:record.command.prompt_id} : {}) })
-      if (isCurrent && record.command.action==='command' && !outcome.result?.text) showCommandNote('Sent /'+slashName(record.command.text))
+      if (isCurrent) set({ [field]: null, error: '', ...(!control ? {echo:null} : {}), ...(outcome.result?.text ? {commandResult:outcome.result.text} : record.command.action==='command' ? commandNotePatch('Sent /'+slashName(record.command.text)) : {}), ...(record.command.action==='answer' ? {answeredPromptId:record.command.prompt_id} : {}) })
       resolveCompletion(record,sameBinding(record.command,state.binding))
       return
     }
@@ -703,11 +703,10 @@ export function createPiChatController({ sessionName, windowIndex, initial = nul
     // Send + next also needs the eventual receipt when the POST is ambiguous.
     // Never repeat the send. A session switch or timeout cancels navigation.
     const completion = waitForAcceptance ? waitForReceipt(command) : null
-    showCommandNote('')
     echoBaseline = new Set(state.messages.filter(m => m?.role === 'user').map(m => m.id))
     drafts.clear(binding.session_id)
     resetPromptNavigation()
-    set({ ...promptPatch(), draft: '', error: '', commandHandoff: '', commandResult: '', failedText: null, pending: { ...record, status: 'sending' }, echo: { text, images:command.images || [], request_id: command.request_id } })
+    set({ ...promptPatch(), ...commandNotePatch(''), draft: '', error: '', commandHandoff: '', commandResult: '', failedText: null, pending: { ...record, status: 'sending' }, echo: { text, images:command.images || [], request_id: command.request_id } })
 
     let outcome
     try {

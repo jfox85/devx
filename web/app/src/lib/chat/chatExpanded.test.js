@@ -56,6 +56,10 @@ describe('expanded chat admission and typed controls',()=>{
    expect(f.state.commandResult).toBe('');expect(f.state.commandNote).toBe('Sent /help')
    vi.advanceTimersByTime(4000);expect(f.state.commandNote).toBe('')
    f.controller.destroy()
+   // Unmounting in response to the acceptance must not leave a timer behind.
+   const g=fixture();await flush();g.controller.setDraft('/help now')
+   g.controller.subscribe(value=>{if(value.commandNote){expect(value.pending).toBeNull();g.controller.destroy()}})
+   await g.controller.send();expect(vi.getTimerCount()).toBe(0)
   }finally{vi.useRealTimers()}
  })
  it('busy sends use explicit queue delivery and include ready attachments',async()=>{
