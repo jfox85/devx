@@ -339,15 +339,50 @@ test('native model receipt waits for actual asynchronous success or failure',asy
  assert.equal(f.chat.receipt(action().request_id).state,'rejected');
  assert.match(f.chat.receipt(action().request_id).error,/authentication/);
 });
-test('native compaction waits for Pi callbacks and exposes failures rather than fake success',async t=>{
- const f=richFixture(t);let options;
+const accepted={request_id:action().request_id,state:'accepted'};
+const resultEntries=f=>{const entries=[];f.chat.pi.appendEntry=(type,data)=>{assert.equal(type,'devx-command-result');entries.push(data)};return entries};
+test('/compact is accepted in the POST reply, stays busy while it runs, and shows a later failure in Chat',async t=>{
+ const f=richFixture(t),entries=resultEntries(f);let options;
  f.ctx.compact=value=>{options=value;};
  const cmd=action('command',{text:'/compact keep important context'});
- f.chat.command(cmd);await turn();
- assert.equal(f.chat.receipt(cmd.request_id).state,'unknown');
+ assert.deepEqual({...f.chat.command(cmd)},accepted);await turn();
  assert.equal(options.customInstructions,'keep important context');
+ assert.equal(f.chat.snapshot().state,'running','Pi still looks idle just before compaction starts');
+ assert.equal(f.chat.snapshot().capabilities.queue,false,'Chat must not offer a follow-up that would be refused');
+ f.setIdle(false);
+ const during=f.chat.command(action('send',{text:'next',delivery:'followUp'},'88888888-8888-4888-8888-888888888888'));
+ assert.equal(during.state,'rejected');assert.match(during.error,/still running the last command/);
+ f.setIdle(true);
  options.onError(new Error('Nothing to compact'));await turn();
- assert.equal(f.chat.receipt(cmd.request_id).state,'rejected');assert.match(f.chat.receipt(cmd.request_id).error,/Nothing to compact/);
+ assert.deepEqual(entries,[{text:'Error: Nothing to compact',request_id:cmd.request_id}]);
+ assert.deepEqual({...f.chat.receipt(cmd.request_id)},accepted,'a settled receipt is not rewritten');
+ assert.equal(f.chat.controlPending,null);assert.equal(f.chat.snapshot().state,'idle');assert.equal(f.chat.snapshot().capabilities.queue,true);
+});
+test('/name, /thinking and /model with an argument are accepted in the POST reply',async t=>{
+ for(const [text,check] of [['/name New title',f=>f.name==='New title'],['/thinking high',f=>f.ctx.thinkingLevel==='high'],['/model faux/two',f=>f.ctx.model.id==='two']]){
+  const f=richFixture(t),entries=resultEntries(f);
+  assert.deepEqual({...f.chat.command(action('command',{text}))},accepted,text);
+  await turn();assert.ok(check(f),text);assert.deepEqual(entries,[]);
+ }
+});
+test('/name, /thinking and /model without an argument are accepted before their question is answered',async t=>{
+ for(const [text,kind] of [['/name','input'],['/thinking','select'],['/model','select']]){
+  const f=richFixture(t);let answer;f.ctx.ui[kind]=()=>new Promise(resolve=>answer=resolve);
+  assert.deepEqual({...f.chat.command(action('command',{text}))},accepted,text);
+  answer(undefined);await turn();assert.equal(f.chat.controlPending,null);
+ }
+});
+test('a command that fails before it is accepted is rejected, and one that fails later says so in Chat',async t=>{
+ const early=richFixture(t),none=resultEntries(early);
+ for(const [index,text] of ['/name '+'x'.repeat(257),'/thinking enormous','/model missing'].entries()){
+  const id=`77777777-7777-4777-8777-00000000000${index}`;
+  const reply={...early.chat.command(action('command',{text},id))};assert.equal(reply.state,'rejected',text);assert.ok(reply.error);
+  await turn();assert.deepEqual({...early.chat.receipt(id)},reply);
+ }
+ assert.deepEqual(none,[]);
+ const late=richFixture(t),entries=resultEntries(late);late.chat.pi.setModel=async()=>false;
+ assert.deepEqual({...late.chat.command(action('command',{text:'/model faux/two'}))},accepted);await turn();
+ assert.equal(entries.length,1);assert.match(entries[0].text,/^Error: .*authentication/);
 });
 test('managed observers never install question wrappers or accept any write action',t=>{
  const f=richFixture(t),ui=f.ctx.ui,input=ui.input;

@@ -884,7 +884,10 @@ describe('ChatView', () => {
     ;(buttonByText(m.target, 'Send') || byLabel(m.target, 'Send')).click()
     await flush()
     expect(m.target.textContent).toMatch(/not sure|may have/i)
-    expect(buttonByText(m.target, 'Check again')).toBeTruthy()
+    const receiptChecks = () => m.fetchFn.calls.filter(c => c.method !== 'POST' && c.path.endsWith('/commands')).length
+    const before = receiptChecks()
+    buttonByText(m.target, 'Check again').click()
+    expect(receiptChecks()).toBe(before + 1)
     expect([...m.target.querySelectorAll('button')].some(b => /resend/i.test(b.textContent))).toBe(false)
   })
 })

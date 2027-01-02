@@ -355,9 +355,12 @@ export class ChatSession {
     if(job&&!job.dispatched&&Date.now()-job.sent_at>2000){const id=this.controlPending;this.complete(id,'unknown','Pi did not confirm the native command. Check Terminal before retrying.');this.jobs.delete(id);this.controlPending=null;}
     const messages=[...this.history,...this.live].slice(-MAX_MESSAGES).map(boundMessage);
     const truncated=this.history.length+this.live.length>MAX_MESSAGES||messages.some(m=>m.truncated);
-    const snapshot = {instance:this.instance,session_id:this.sessionId,revision:this.revision,state:this.waiting?'waiting':this.runId||this.pending||!this.ctx.isIdle()?'running':'idle',run_id:this.runId,model:this.ctx.model ? `${this.ctx.model.provider}/${this.ctx.model.id}` : '',messages,...(this.waiting?{waiting:{...this.waiting}}:{}),...(truncated?{truncated:true}:{})};
+    // An accepted command can still be working, and Pi looks idle until
+    // compaction really starts.
+    const commandRunning=this.receipt(this.controlPending)?.state==='accepted';
+    const snapshot = {instance:this.instance,session_id:this.sessionId,revision:this.revision,state:this.waiting?'waiting':this.runId||this.pending||commandRunning||!this.ctx.isIdle()?'running':'idle',run_id:this.runId,model:this.ctx.model ? `${this.ctx.model.provider}/${this.ctx.model.id}` : '',messages,...(this.waiting?{waiting:{...this.waiting}}:{}),...(truncated?{truncated:true}:{})};
     if(snapshot.state==='running')snapshot.activity=this.live.some(m=>m.role==='tool'&&m.streaming)?'working':this.activity||'working';
-    snapshot.capabilities={commands:true,questions:this.questionWrappers.some(wrapper=>wrapper.kind!=='notify'),queue:true,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true,queue_edit:true,runtime_updates:false};
+    snapshot.capabilities={commands:true,questions:this.questionWrappers.some(wrapper=>wrapper.kind!=='notify'),queue:!commandRunning,models:!!this.pi.setModel,thinking:!!this.pi.setThinkingLevel,history:true,images:true,text_attachments:true,queue_edit:true,runtime_updates:false};
     if(this.readOnly){snapshot.read_only=true;snapshot.capabilities={commands:false,questions:false,queue:false,models:false,thinking:false,history:true,images:false,text_attachments:false,queue_edit:false};if(this.managedState)snapshot.managed={agent_id:this.managedState.agent_id,lease:this.managedState.lease};}
     snapshot.queued_followups=this.followups.map(({id,version,text,status,error,command})=>({id,version,text,status,...(error?{error}:{}),image_count:command.images?.length??0,text_attachment_count:command.attachments?.length??0}));snapshot.queue_paused=this.queuePaused;if(this.queuePaused&&this.quotaPaused)snapshot.queue_paused_by='quota';snapshot.native_pending=!!this.ctx.hasPendingMessages();if(this.queueError)snapshot.queue_error=this.queueError;
     if(this.runtimeVersion&&!this.readOnly&&!process.env.DEVX_PI_AGENT_ID&&!process.env.DEVX_PI_CHAT_CONTAINER_ID){snapshot.capabilities.runtime_updates=true;snapshot.bridge_update=this.runtimeUpdate;}
@@ -631,23 +634,37 @@ export class ChatSession {
     job.dispatched=true;
     try {
       await this.execute(job.command,commandCtx);
-      // Admission is not completion: asynchronous model/auth failures must
-      // remain observable through the original request's receipt.
+      // What execute() left open, such as a model picked in settings, has now
+      // really finished.
       this.acceptSubmitted(id);
-    } catch(error) {this.complete(id,'rejected',String(error?.message??error).slice(0,1000));}
+    } catch(error) {this.commandFailed(id,error);}
     finally {this.jobs.delete(id);if(this.controlPending===id)this.controlPending=null;this.revision++;}
   }
+  commandFailed(id,error) {
+    const text=String(error?.message??error).slice(0,1000);
+    if(this.receipt(id)?.state!=='accepted'){this.complete(id,'rejected',text);return;}
+    // The browser already heard that the command was sent and stopped asking.
+    // Show the failure in the conversation instead of rewriting the receipt.
+    try{this.pi.appendEntry('devx-command-result',{text:`Error: ${text}`,request_id:id});}catch{/* Nothing else reaches the browser now. */}
+  }
+  // The POST reply is read as soon as this first awaits. Call acceptSubmitted()
+  // before waiting on a question or slow work, or Chat reports a lost message.
+  // Likewise return commandFailed() for bad input: a throw settles too late.
   async execute(c,ctx) {
     let command=c.action==='command'?parseCommand(c.text):null;
     if(command?.name==='help') {this.complete(c.request_id,'accepted',undefined,{text:this.commands().map(x=>`/${x.name}${x.native?'':' (Terminal)'} — ${x.description}`).join('\n')});return;}
     if(command?.name==='session') {this.complete(c.request_id,'accepted',undefined,{text:`Pi session: ${this.sessionId}${this.pi.getSessionName?.()?`\nName: ${this.pi.getSessionName()}`:''}`});return;}
     if(command?.name==='name') {
+      if(!command.args)this.acceptSubmitted(c.request_id);
       const name=command.args||await ctx.ui.input('Session name','Name');
-      if(name!==undefined){if(Buffer.byteLength(name)>256)throw new Error('Session name is too long');this.pi.setSessionName(name);}
+      if(name!==undefined){if(Buffer.byteLength(name)>256)return this.commandFailed(c.request_id,'Session name is too long');this.pi.setSessionName(name);}
+      this.acceptSubmitted(c.request_id);
       return;
     }
     if(command?.name==='compact') {
-      await new Promise((resolve,reject)=>ctx.compact({...(command.args?{customInstructions:command.args}:{}),onComplete:resolve,onError:reject}));
+      const done=new Promise((resolve,reject)=>ctx.compact({...(command.args?{customInstructions:command.args}:{}),onComplete:resolve,onError:reject}));
+      this.acceptSubmitted(c.request_id);
+      await done;
       return;
     }
     if(command?.name==='new') {if(typeof ctx.newSession!=='function')throw new Error('Native command context is unavailable');await ctx.newSession();return;}
@@ -656,18 +673,22 @@ export class ChatSession {
       let model;
       if(c.action==='set_model')model=available.find(x=>x.provider===c.provider&&x.id===c.model_id);
       else if(command.args) {const matches=available.filter(x=>`${x.provider}/${x.id}`===command.args||x.id===command.args);if(matches.length===1)model=matches[0];}
-      else {const labels=available.slice(0,100).map(x=>`${x.provider}/${x.id}`);const selected=await ctx.ui.select('Choose Pi model',labels);if(selected===undefined)return;model=available.find(x=>`${x.provider}/${x.id}`===selected);}
-      if(!model)throw new Error('Choose an available, unambiguous Pi model');
+      else {this.acceptSubmitted(c.request_id);const labels=available.slice(0,100).map(x=>`${x.provider}/${x.id}`);const selected=await ctx.ui.select('Choose Pi model',labels);if(selected===undefined)return;model=available.find(x=>`${x.provider}/${x.id}`===selected);}
+      if(!model)return this.commandFailed(c.request_id,'Choose an available, unambiguous Pi model');
+      // Settings waits for the real outcome before it changes anything else.
+      if(command)this.acceptSubmitted(c.request_id);
       if(!await this.pi.setModel(model))throw new Error('Model authentication is unavailable');
       return;
     }
     if(c.action==='set_thinking'||command?.name==='thinking') {
       const current=ctx.model??this.ctx.model,fresh=this.freshModel(current),levels=this.thinkingLevels(fresh);
+      if(command&&!command.args)this.acceptSubmitted(c.request_id);
       const level=c.action==='set_thinking'?c.level:command.args||await ctx.ui.select('Thinking level',levels);
       if(level===undefined)return;
-      if(!THINKING_LEVELS.includes(level))throw new Error('Invalid thinking level');
+      if(!THINKING_LEVELS.includes(level))return this.commandFailed(c.request_id,'Invalid thinking level');
       // Pi would quietly use another level instead.
-      if(this.supportedThinkingLevels&&!levels.includes(level))throw new Error(`This model supports these effort levels: ${levels.join(', ')}`);
+      if(this.supportedThinkingLevels&&!levels.includes(level))return this.commandFailed(c.request_id,`This model supports these effort levels: ${levels.join(', ')}`);
+      if(command)this.acceptSubmitted(c.request_id);
       // Pi limits the level to what the session's own copy of the model has.
       if(fresh!==current&&this.thinkingLevels(current).join()!==levels.join()&&!await this.pi.setModel(fresh))throw new Error('Model authentication is unavailable');
       this.pi.setThinkingLevel(level);return;
@@ -711,7 +732,7 @@ export class ChatSession {
         if(c.delivery!==undefined&&!['steer','followUp'].includes(c.delivery))return reject('Invalid delivery mode');
         content=sendContent(c,this.ctx.model);
         if(c.text.trimStart().startsWith('/'))return reject('Use the command action for slash commands');
-        if(c.delivery){if(this.waiting||this.controlPending||this.pending||(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim()))return reject('Pi is waiting for input or admission');}
+        if(c.delivery){if(this.controlPending&&!this.waiting)return reject('Pi is still running the last command. Send this when it finishes.');if(this.waiting||this.controlPending||this.pending||(this.ctx.hasUI&&this.ctx.ui.getEditorText()?.trim()))return reject('Pi is waiting for input or admission');}
         else if(!idle())return reject('Pi is busy or has unsent terminal input. Use Terminal or wait until idle.');
       } else if(['queue_update','queue_remove','queue_resume'].includes(c.action)) {
         if(c.action==='queue_resume'){if(c.after_message!==undefined&&(!idle()||!this.quotaPaused||this.queueError))return reject('The queue is not waiting for a quota, or Pi is busy or has unsent terminal input. Nothing was sent.');if(!this.queuePaused||this.followups.some(item=>item.status!=='queued'))return reject('Resolve uncertain messages before resuming the queue');}
