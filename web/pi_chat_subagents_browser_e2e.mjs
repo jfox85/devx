@@ -108,7 +108,7 @@ try{
  await page.getByRole('button',{name:'Close subagent activity',exact:true}).click();
  await composer.fill('/new');await page.getByRole('button',{name:'Send',exact:true}).click();
  await expect.poll(async()=> {const state=await snapshot();return !!state?.session_id&&state.session_id!==idleBefore.session_id},{timeout:20000}).toBe(true);
- await expect(page.getByText('Started a new conversation',{exact:true})).toBeVisible();
+ await expect(page.getByText('Ask Pi anything.',{exact:true})).toBeVisible();
  await live();
  expect((await items()).some(item=>/reviewer|fixture-foreground|PARENT_SECRET/.test(item.agent))).toBe(false);
  setControl({jobs:[...backgroundJobs,{id:'new-current',agent:'new-session-reviewer',status:'running',owner:'current',progress:'Only current parent work'}]});

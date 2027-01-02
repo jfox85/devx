@@ -432,7 +432,7 @@ try {
  await submit('/new');
  await expect.poll(async()=>{const current=await snapshot();return current?.session_id&&current.session_id!==previous.session_id},{timeout:15000}).toBe(true);
  await expect.poll(async()=> (await snapshot())?.messages.length,{timeout:15000}).toBe(0);
- await expect(page.getByText('Started a new conversation',{exact:true})).toBeVisible({timeout:15000});
+ await expect(page.getByText('Ask Pi anything.',{exact:true})).toBeVisible({timeout:15000});
  await expect(page.getByRole('article',{name:'Your message',exact:true}).locator('img')).toHaveCount(0);
  await composer.fill('after the new session');
  await expectComposerValue(composer,'after the new session');

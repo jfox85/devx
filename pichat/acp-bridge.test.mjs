@@ -160,7 +160,9 @@ test('commands: mode, new conversation, agy slash commands and rejections', asyn
   assert.equal(cmd('command', { text: '/mode nope' }).state, 'rejected');
   assert.equal(cmd('command', { text: '/unknown' }).state, 'rejected');
   chat.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'Compact' }] });
-  assert.equal(cmd('command', { text: '/compact' }).state, 'accepted');
+  const compact = cmd('command', { text: '/compact' });
+  assert.equal(compact.state, 'accepted');
+  assert.equal(compact.result, undefined, 'a sent command leaves no result to dismiss');
   assert.equal(chat.snapshot().state, 'running');
   acp.finishPrompt({ stopReason: 'end_turn' }); await tick(); await tick();
 
@@ -178,6 +180,7 @@ test('commands: mode, new conversation, agy slash commands and rejections', asyn
   const fresh = cmd('command', { text: '/new' });
   await tick(); await tick();
   assert.equal(chat.receipt(fresh.request_id).state, 'accepted');
+  assert.equal(chat.receipt(fresh.request_id).result, undefined);
   assert.equal(chat.sessionId, 'fresh-1');
   assert.equal(chat.snapshot().messages.length, 0);
   assert.equal(chat.snapshot().history_generation, generation + 1);

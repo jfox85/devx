@@ -620,6 +620,11 @@ export class ChatSession {
     try{this.persist()}catch{/* A live result is still valid; disk remains conservative. */}
     this.revision++;
   }
+  acceptSubmitted(id) {
+    // An unknown receipt with an error already says to check Terminal; keep it.
+    const receipt=this.receipt(id);
+    if(receipt?.state==='unknown'&&!receipt.error)this.complete(id,'accepted');
+  }
   async dispatch(id,commandCtx) {
     const job=this.jobs.get(id);
     if(!job||job.dispatched) return;
@@ -628,7 +633,7 @@ export class ChatSession {
       await this.execute(job.command,commandCtx);
       // Admission is not completion: asynchronous model/auth failures must
       // remain observable through the original request's receipt.
-      if(this.receipt(id)?.state==='unknown')this.complete(id,'accepted');
+      this.acceptSubmitted(id);
     } catch(error) {this.complete(id,'rejected',String(error?.message??error).slice(0,1000));}
     finally {this.jobs.delete(id);if(this.controlPending===id)this.controlPending=null;this.revision++;}
   }
@@ -676,7 +681,9 @@ export class ChatSession {
       this.origin.run(c.request_id,()=>this.pi.sendUserMessage(c.text,{expandPromptTemplates:true}));
       // The public API is fire-and-forget. Acceptance confirms submission,
       // never successful completion; later notifications retain their outcome.
-      if(this.receipt(c.request_id)?.state==='unknown')this.complete(c.request_id,'accepted',undefined,{text:`Submitted /${command.name}${command.args?' '+command.args:''}. Pi will show command results or questions in Chat.`});
+      // Accept before returning so the original POST already says so. There is
+      // no result text: the command's own output and questions appear in Chat.
+      this.acceptSubmitted(c.request_id);
       return;
     }
     throw new Error('Unsupported native Pi operation');

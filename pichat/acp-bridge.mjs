@@ -581,12 +581,12 @@ export class AcpChat {
         }
         if (name === 'new') {
           if (this.followups.length) return reject('Send or remove the queued messages before starting a new conversation.');
-          return this.control(c, () => this.newConversation(cwd), receipt => { receipt.result = { text: 'Started a new Antigravity conversation.' }; });
+          return this.control(c, () => this.newConversation(cwd));
         }
         if (!this.commands.some(x => x.name === name)) return reject('This slash command needs the agy terminal or is unknown');
         this.push({ id: `u:${c.request_id}`, role: 'user', text: `/${name}${args ? ' ' + args : ''}`, timestamp: new Date().toISOString() });
         this.runPrompt([{ type: 'text', text: `/${name}${args ? ' ' + args : ''}` }]);
-        const receipt = this.record(c, 'accepted', undefined, { text: `Sent /${name} to Antigravity.` }); this.changed(); return receipt;
+        const receipt = this.record(c, 'accepted'); this.changed(); return receipt;
       }
       if (c.action === 'set_thinking') return reject('Pick a model with the effort you want (Low/Medium/High) instead.');
       return reject('Unsupported command');
